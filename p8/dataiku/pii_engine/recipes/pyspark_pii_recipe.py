@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """Dataiku PySpark recipe consolidada: muestrea e infiere PII en una sola receta.
 
-Reemplaza el flujo de dos pasos `pyspark_sample_recipe.py` +
-`python_inference_recipe.py`. Spark lee y muestrea; la inferencia corre en el
-driver con `pii_engine` sobre una muestra acotada. Soporta dos modos con el
-switch `MODE`:
+Combina el muestreo de `pyspark_sample_recipe.py` con la inferencia directa de
+`python_inference_recipe_v2.py`. Spark lee y muestrea; el analisis corre en el
+driver sobre una muestra acotada. No usa `DataikuAdapter`: resuelve los
+`model.pkl` con rutas explicitas y llama directamente a `PIIAnalyzer` o
+`MetadataNameAnalyzer`.
 
 - `MODE = "content"`: una fila por columna con el contrato `ColumnResult`.
 - `MODE = "metadata"`: una fila por nombre con `MetadataPrediction`.
@@ -15,10 +16,11 @@ dependencias del motor (`scikit-learn==1.6.1`, `lightgbm`, `polars`, `joblib`,
 debe coincidir con la usada al serializar los `model.pkl`; de lo contrario la
 carga en el driver puede terminar en SIGSEGV.
 
-Si Spark falla o la muestra queda vacia, el modo `content` cae automaticamente
-al lector por chunks de Dataiku. El modo `metadata` no usa Spark para evitar
-shuffles: lee nombres de columna del esquema o, si `NAME_COLUMN` esta definido,
-los valores unicos de esa columna con la API de Dataiku.
+Si Spark falla o la muestra queda vacia, el modo `content` cae a un lector por
+chunks de Dataiku (`iter_dataframes` + reservoir), sin adaptador. El modo
+`metadata` no usa Spark para evitar shuffles: lee nombres de columna del
+esquema o, si `NAME_COLUMN` esta definido, los valores unicos de esa columna
+con la API de Dataiku.
 
 Variables de configuracion al inicio del archivo.
 """
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 import pandas as pd
+import yaml
 
 import dataiku
 from dataiku import spark as dkuspark
@@ -45,8 +48,12 @@ from pyspark.sql.types import (
     StructType,
 )
 
-from pii_engine.adapters.dataiku_adapter import DataikuAdapter
+from pii_engine.core.analyzer import PIIAnalyzer
+from pii_engine.core.metadata import MetadataNameAnalyzer
+from pii_engine.core.name_models import NameModelPredictor
+from pii_engine.core.row_sampling import reservoir_sample, sample_dataframe
 from pii_engine.core.schema import ENGINE_VERSION
+from pii_engine.recognizers.registry import DEFAULT_CONFIG_DIR
 
 INPUT_DATASET = "data_test_final_2_copy"
 OUTPUT_DATASET = "pii_results_test"
@@ -67,17 +74,25 @@ ROW_MIN_ROWS: Optional[int] = None
 ROW_MAX_ROWS: Optional[int] = 5000
 USE_EXACT_ROW_COUNT = False
 SAMPLING_SEED = 42
+CHUNK_SIZE = 50_000
 
 COLUMN_SAMPLE_SIZE = 500
 CONVERT_MODE = "collect"
 DISABLE_ARROW = True
 PREFER_SPARK = True
 
-MODEL_PROJECT_KEY = os.environ.get("PII_MODEL_PROJECT", "")
-BINARY_FOLDER = os.environ.get("PII_BINARY_FOLDER", "model_binary_v1")
-ENTITY_FOLDER = os.environ.get("PII_ENTITY_FOLDER", "model_entity_v1")
-CONTENT_FOLDER = os.environ.get("PII_CONTENT_FOLDER", "model_content_v1")
-MODEL_FILENAME = os.environ.get("PII_MODEL_FILENAME", "model.pkl")
+BINARY_MODEL_PATH = os.environ.get(
+    "PII_BINARY_MODEL_PATH",
+    "/dataiku/dss_data/managed_folders/DSS_PII/sv35BzIv/model.pkl",
+)
+ENTITY_MODEL_PATH = os.environ.get(
+    "PII_ENTITY_MODEL_PATH",
+    "/dataiku/dss_data/managed_folders/DSS_PII/26orYG1j/model.pkl",
+)
+CONTENT_MODEL_PATH = os.environ.get(
+    "PII_CONTENT_MODEL_PATH",
+    "/dataiku/dss_data/managed_folders/DSS_PII/2TvdM00q/model.pkl",
+)
 STRICT_MODELS = os.environ.get("PII_STRICT_MODELS", "1").strip().lower() not in {
     "0",
     "false",
@@ -86,6 +101,12 @@ STRICT_MODELS = os.environ.get("PII_STRICT_MODELS", "1").strip().lower() not in 
 
 NAME_COLUMN = os.environ.get("PII_NAME_COLUMN", "")
 TABLE_COLUMN = os.environ.get("PII_TABLE_COLUMN", "dataset")
+METADATA_USE_ENTITY_MODEL = os.environ.get(
+    "PII_METADATA_USE_ENTITY_MODEL", "1"
+).strip().lower() not in {"0", "false", "no"}
+METADATA_ALLOW_REGEX_FALLBACK = os.environ.get(
+    "PII_METADATA_ALLOW_REGEX_FALLBACK", "1"
+).strip().lower() not in {"0", "false", "no"}
 
 OUTPUT_WRITER = "pandas"
 LOG_SPARK_PLAN = True
@@ -152,6 +173,19 @@ RESULT_SPARK_SCHEMA = StructType(
 _BOOL_RESULT_COLUMNS = {"pii", "needs_review"}
 _FLOAT_RESULT_COLUMNS = {"prob_pii", "prob_entity", "match_rate"}
 _INT_RESULT_COLUMNS = {"sample_size", "classification"}
+_MODEL_FILENAMES = ("model.pkl", "model.joblib")
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if value is None or str(value).strip() == "":
+        return int(default)
+    return int(str(value).strip())
+
+
+COLUMN_SAMPLE_SIZE = _env_int("PII_COLUMN_SAMPLE_SIZE", COLUMN_SAMPLE_SIZE)
+SAMPLING_SEED = _env_int("PII_SAMPLE_SEED", SAMPLING_SEED)
+CHUNK_SIZE = _env_int("PII_CHUNK_SIZE", CHUNK_SIZE)
 
 
 def _log(message: str) -> None:
@@ -184,102 +218,95 @@ def _validate_config() -> None:
         raise ValueError("OUTPUT_WRITER debe ser 'pandas', 'spark' o 'auto'")
 
 
-def _managed_folders(project_key: str) -> List[dict]:
-    try:
-        client = dataiku.api_client()
-        project = (
-            client.get_project(project_key)
-            if project_key
-            else client.get_default_project()
+def _resolve_model_path(
+    raw_path: str,
+    label: str,
+    strict: Optional[bool] = None,
+) -> Optional[Path]:
+    enforce = STRICT_MODELS if strict is None else bool(strict)
+    text = str(raw_path or "").strip()
+    if not text:
+        if enforce:
+            raise FileNotFoundError("%s esta vacio; configure la ruta del modelo" % label)
+        _log("%s vacio; se omite" % label)
+        return None
+
+    candidate = Path(text).expanduser()
+    if candidate.is_dir():
+        for name in _MODEL_FILENAMES:
+            model_file = candidate / name
+            if model_file.is_file():
+                return model_file
+        candidate = candidate / _MODEL_FILENAMES[0]
+
+    if candidate.is_file():
+        return candidate
+
+    if enforce:
+        raise FileNotFoundError(
+            "%s no existe o no contiene %s: %r"
+            % (label, _MODEL_FILENAMES[0], text)
         )
-        return list(project.list_managed_folders() or [])
+    _log("%s no encontrado (%r); se omite" % (label, text))
+    return None
+
+
+def _load_thresholds_config() -> dict:
+    path = DEFAULT_CONFIG_DIR / "thresholds.yaml"
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as exc:
         _log(
-            "no se pudieron listar managed folders (%s: %s)"
+            "no se pudo cargar thresholds.yaml (%s: %s)"
             % (type(exc).__name__, exc)
         )
-        return []
+        return {}
 
 
-def _folder_id_for(ref: str, folders: List[dict]) -> str:
-    for item in folders:
-        folder_id = str(item.get("id") or "")
-        folder_name = str(item.get("name") or "")
-        if ref in {folder_id, folder_name}:
-            return folder_id
-    return ""
-
-
-def _resolve_folder(ref: str, folders: List[dict]) -> tuple:
-    project_prefix = "%s." % MODEL_PROJECT_KEY if MODEL_PROJECT_KEY else ""
-    candidates = [ref]
-    folder_id = _folder_id_for(ref, folders)
-    if folder_id and folder_id != ref:
-        candidates.append(folder_id)
-
-    last_ref = ""
-    for candidate in candidates:
-        qualified = project_prefix + candidate
-        try:
-            folder = dataiku.Folder(qualified)
-            last_ref = qualified
-            get_path = getattr(folder, "get_path", None)
-            if callable(get_path):
-                root = Path(get_path())
-                model_file = root if root.is_file() else root / MODEL_FILENAME
-                if model_file.is_file():
-                    return str(model_file), qualified
-        except Exception as exc:
-            _log(
-                "folder %r no se pudo abrir (%s: %s)"
-                % (qualified, type(exc).__name__, exc)
-            )
-    return None, last_ref or (project_prefix + ref)
-
-
-def _resolve_model_refs() -> dict:
-    folders = _managed_folders(MODEL_PROJECT_KEY)
-    candidates = {
-        "binary": BINARY_FOLDER,
-        "entity": ENTITY_FOLDER,
-        "content": CONTENT_FOLDER,
-    }
-    resolved = {}
-    unresolved = []
-    for label, ref in candidates.items():
-        path, folder_ref = _resolve_folder(ref, folders)
-        if path is not None:
-            resolved[label] = path
-            _log("modelo %s resuelto: %s" % (label, path))
-        else:
-            resolved[label] = folder_ref
-            unresolved.append("%s=%r" % (label, folder_ref))
-
-    if unresolved:
-        _log("modelos no resueltos por ruta: %s" % ", ".join(unresolved))
-        available = [
-            "%s(%s)" % (item.get("name"), item.get("id"))
-            for item in folders
-        ]
-        if available:
-            _log("managed folders disponibles: %s" % ", ".join(available))
-    return resolved
-
-
-def _build_adapter() -> DataikuAdapter:
-    refs = _resolve_model_refs()
-    return DataikuAdapter(
-        binary_folder=refs["binary"],
-        entity_folder=refs["entity"],
-        content_folder=refs["content"],
-        model_filename=MODEL_FILENAME,
-        sampling_mode=SAMPLING_MODE,
-        sampling_seed=SAMPLING_SEED,
-        row_ratio=ROW_RATIO,
-        row_min_rows=ROW_MIN_ROWS,
-        row_max_rows=ROW_MAX_ROWS,
-        strict_models=STRICT_MODELS,
+def _build_content_analyzer() -> PIIAnalyzer:
+    binary = _resolve_model_path(BINARY_MODEL_PATH, "BINARY_MODEL_PATH")
+    entity = _resolve_model_path(ENTITY_MODEL_PATH, "ENTITY_MODEL_PATH")
+    content = _resolve_model_path(CONTENT_MODEL_PATH, "CONTENT_MODEL_PATH")
+    _log(
+        "modelos content: binary=%s entity=%s content=%s"
+        % (binary, entity, content)
     )
+    return PIIAnalyzer(
+        binary_model_bundle=binary,
+        entity_model_bundle=entity,
+        content_model_path=content,
+    )
+
+
+def _build_metadata_analyzer() -> MetadataNameAnalyzer:
+    binary = _resolve_model_path(
+        BINARY_MODEL_PATH, "BINARY_MODEL_PATH", strict=False
+    )
+    entity = _resolve_model_path(
+        ENTITY_MODEL_PATH, "ENTITY_MODEL_PATH", strict=False
+    )
+    if not METADATA_USE_ENTITY_MODEL:
+        entity = None
+
+    if binary is None and entity is None and not METADATA_ALLOW_REGEX_FALLBACK:
+        raise FileNotFoundError(
+            "No se encontraron modelos de nombre (binario/entidad) y "
+            "PII_METADATA_ALLOW_REGEX_FALLBACK esta deshabilitado"
+        )
+
+    cfg = _load_thresholds_config()
+    name_cfg = cfg.get("name_models", {}) or {}
+    name_resolution_cfg = cfg.get("name_resolution", {}) or {}
+
+    predictor = NameModelPredictor(
+        binary_bundle=binary,
+        entity_bundle=entity,
+        binary_threshold=float(name_cfg.get("binary_threshold", 0.409)),
+        entity_min_confidence=float(name_cfg.get("entity_min_confidence", 0.45)),
+        name_resolution_cfg=name_resolution_cfg,
+    )
+    _log("modelos metadata: binary=%s entity=%s" % (binary, entity))
+    return MetadataNameAnalyzer(predictor)
 
 
 def _target_rows(total_rows: int) -> int:
@@ -412,6 +439,64 @@ def _dataset_column_names(dataset: Any) -> List[str]:
             % (type(exc).__name__, exc)
         )
         return []
+
+
+def _extract_record_count(payload: Any) -> Optional[int]:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("recordCount", "record_count", "recordsCount", "nbRecords", "rows"):
+        value = payload.get(key)
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _dataset_total_rows(dataset: Any) -> Optional[int]:
+    for method_name in ("get_info", "get_metadata"):
+        method = getattr(dataset, method_name, None)
+        if not callable(method):
+            continue
+        try:
+            count = _extract_record_count(method())
+        except Exception:
+            count = None
+        if count is not None:
+            return count
+    return None
+
+
+def _read_dataiku_sample(dataset: Any) -> pd.DataFrame:
+    total_rows = _dataset_total_rows(dataset)
+    if total_rows is not None:
+        target_rows = _target_rows(total_rows)
+    else:
+        target_rows = int(ROW_MAX_ROWS or 50_000)
+
+    if target_rows <= 0:
+        return pd.DataFrame()
+
+    iterator = getattr(dataset, "iter_dataframes", None)
+    if callable(iterator):
+        try:
+            chunks = iterator(chunksize=int(CHUNK_SIZE))
+        except TypeError:
+            try:
+                chunks = iterator()
+            except TypeError:
+                chunks = None
+        if chunks is not None:
+            return reservoir_sample(chunks, target_rows, seed=int(SAMPLING_SEED))
+
+    frame = dataset.get_dataframe()
+    return sample_dataframe(
+        frame,
+        max_rows=target_rows,
+        mode="random",
+        seed=int(SAMPLING_SEED),
+    )
 
 
 def _results_to_dataframe(results: List[Any]) -> pd.DataFrame:
@@ -555,28 +640,32 @@ def _write_output(spark: Any, output_df: pd.DataFrame) -> None:
         output_dataset.write_with_schema(frame)
 
 
-def _content_output(sample_df: Optional[pd.DataFrame], adapter: DataikuAdapter) -> pd.DataFrame:
-    if sample_df is not None and not sample_df.empty:
-        results = adapter.analyze_dataframe(
-            sample_df,
-            table_name=ORIGINAL_DATASET,
-            sample_size=COLUMN_SAMPLE_SIZE,
-            seed=SAMPLING_SEED,
-            apply_row_sampling=False,
-        )
-    elif INPUT_MODE != "dataiku":
-        _log(
-            "sin muestra Spark y INPUT_MODE=%s; no hay fallback Dataiku"
-            % INPUT_MODE
-        )
-        results = []
-    else:
+def _content_output(
+    sample_df: Optional[pd.DataFrame],
+    analyzer: PIIAnalyzer,
+    dataset: Any,
+) -> pd.DataFrame:
+    data = sample_df
+    if data is None or data.empty:
+        if INPUT_MODE != "dataiku":
+            _log(
+                "sin muestra Spark y INPUT_MODE=%s; no hay fallback Dataiku"
+                % INPUT_MODE
+            )
+            return _results_to_dataframe([])
         _log("muestra vacia o Spark no disponible; fallback Dataiku")
-        results = adapter.analyze_dataset(
-            INPUT_DATASET,
-            sample_size=COLUMN_SAMPLE_SIZE,
-            seed=SAMPLING_SEED,
-        )
+        data = _read_dataiku_sample(dataset)
+
+    if data is None or data.empty:
+        _log("muestra vacia; se escribira salida vacia")
+        return _results_to_dataframe([])
+
+    results = analyzer.analyze(
+        data=data,
+        table_meta=ORIGINAL_DATASET,
+        sample_size=COLUMN_SAMPLE_SIZE,
+        seed=SAMPLING_SEED,
+    )
     _log("results: %d" % len(results))
     return _results_to_dataframe(results)
 
@@ -591,17 +680,19 @@ def main() -> None:
     _log("sklearn: %s" % sklearn.__version__)
 
     input_dataset = dataiku.Dataset(INPUT_DATASET)
-    adapter = _build_adapter()
     spark = None
 
     if MODE == "metadata":
-        analyzer = adapter.build_metadata_analyzer()
+        analyzer = _build_metadata_analyzer()
         if NAME_COLUMN:
             frame = input_dataset.get_dataframe()
+            _log("metadata (dataiku): %s" % (frame.shape,))
         else:
             frame = pd.DataFrame(columns=_dataset_column_names(input_dataset))
+            _log("metadata columns: %d" % len(frame.columns))
         output_df = _metadata_to_dataframe(frame, analyzer)
     else:
+        analyzer = _build_content_analyzer()
         sample_df = None
         if PREFER_SPARK:
             try:
@@ -626,7 +717,7 @@ def main() -> None:
                     % (type(exc).__name__, exc)
                 )
                 sample_df = None
-        output_df = _content_output(sample_df, adapter)
+        output_df = _content_output(sample_df, analyzer, input_dataset)
 
     _log("output shape: %s" % (output_df.shape,))
     _write_output(spark, output_df)

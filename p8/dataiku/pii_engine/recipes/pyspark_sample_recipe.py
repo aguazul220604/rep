@@ -6,6 +6,11 @@ consumen las recetas Python de inferencia (modo `content` y modo `metadata`).
 Esta receta no importa `pii_engine` ni carga modelos, por lo que evita el
 conflicto entre el driver Spark y sklearn.
 
+`SAMPLING_STRATEGY="fraction"` calcula el total con `count()` (job map-only) y
+muestrea con `sample(fraction)`, sin `limit()` global, para evitar el shuffle de
+una sola particion que introduce `CollectLimitExec`. `legacy_limit` conserva el
+comportamiento anterior (`sample().limit()`) para clusters con shuffle funcional.
+
 Variables de configuracion al inicio del archivo.
 """
 from __future__ import annotations
@@ -14,7 +19,7 @@ import math
 import os
 import sys
 import traceback
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import dataiku
 from dataiku import spark as dkuspark
@@ -32,11 +37,15 @@ INPUT_MODE = "dataiku"
 PARQUET_PATH = ""
 
 SAMPLING_MODE = "random"
+SAMPLING_STRATEGY = "fraction"
 ROW_RATIO = 0.02
 ROW_MIN_ROWS: Optional[int] = None
 ROW_MAX_ROWS: Optional[int] = 5000
 USE_EXACT_ROW_COUNT = False
 SAMPLING_SEED = 42
+
+LOG_SAMPLE_ROWS = False
+LOG_SPARK_PLAN = True
 
 
 def _log(message: str) -> None:
@@ -47,6 +56,11 @@ def _validate_config() -> None:
     mode = str(SAMPLING_MODE).strip().lower()
     if mode not in {"head", "random"}:
         raise ValueError("SAMPLING_MODE debe ser 'head' o 'random'")
+    strategy = str(SAMPLING_STRATEGY).strip().lower()
+    if strategy not in {"fraction", "legacy_limit"}:
+        raise ValueError(
+            "SAMPLING_STRATEGY debe ser 'fraction' o 'legacy_limit'"
+        )
     if not 0 < float(ROW_RATIO) <= 1:
         raise ValueError("ROW_RATIO debe estar en (0, 1]")
     if INPUT_MODE not in {"dataiku", "parquet"}:
@@ -77,7 +91,26 @@ def _prepare_spark_sample(spark_df: Any) -> Any:
     mode = str(SAMPLING_MODE).strip().lower()
     if mode == "head":
         limit = int(ROW_MAX_ROWS or 50_000)
-        return spark_df.limit(limit)
+        return spark_df.coalesce(1).limit(limit)
+
+    strategy = str(SAMPLING_STRATEGY).strip().lower()
+    if strategy == "fraction":
+        total_rows = int(spark_df.count())
+        _log("input rows: %d" % total_rows)
+        if total_rows <= 0:
+            return spark_df.limit(0)
+        target_rows = _target_rows(total_rows)
+        _log("target rows: %d" % target_rows)
+        if target_rows <= 0:
+            return spark_df.limit(0)
+        if target_rows >= total_rows:
+            return spark_df
+        fraction = min(1.0, float(target_rows) / float(total_rows))
+        return spark_df.sample(
+            withReplacement=False,
+            fraction=fraction,
+            seed=int(SAMPLING_SEED),
+        )
 
     if USE_EXACT_ROW_COUNT:
         total_rows = int(spark_df.count())
@@ -102,25 +135,99 @@ def _prepare_spark_sample(spark_df: Any) -> Any:
     ).limit(target_rows)
 
 
+def _dataset_info(dataset: Any) -> Dict[str, Any]:
+    info: Dict[str, Any] = {}
+    for method_name in ("get_info", "get_summary"):
+        method = getattr(dataset, method_name, None)
+        if not callable(method):
+            continue
+        try:
+            payload = method()
+        except Exception as exc:
+            info[method_name + "_error"] = "%s: %s" % (
+                type(exc).__name__,
+                exc,
+            )
+            continue
+        if not isinstance(payload, dict):
+            continue
+        selected = {}
+        for key in (
+            "type",
+            "formatType",
+            "format",
+            "locationInfo",
+            "partitioning",
+        ):
+            if key in payload:
+                selected[key] = payload[key]
+        if selected:
+            return selected
+        info["keys"] = sorted(payload.keys())
+        return info
+    return info
+
+
+def _log_spark_plan(spark_df: Any) -> None:
+    try:
+        plan = spark_df._jdf.queryExecution().executedPlan().toString()
+    except Exception:
+        try:
+            plan = spark_df._jdf.queryExecution().toString()
+        except Exception as exc:
+            _log(
+                "no se pudo obtener el plan fisico (%s: %s)"
+                % (type(exc).__name__, exc)
+            )
+            return
+    _log("plan fisico:\n%s" % plan)
+
+
 def main() -> None:
     _validate_config()
     _log("pii_engine spark sample recipe: inicio")
     _log("python: %s" % sys.version.replace("\n", " "))
+    _log(
+        "config: input_mode=%s sampling_mode=%s strategy=%s "
+        "ratio=%s min=%s max=%s seed=%s"
+        % (
+            INPUT_MODE,
+            SAMPLING_MODE,
+            SAMPLING_STRATEGY,
+            ROW_RATIO,
+            ROW_MIN_ROWS,
+            ROW_MAX_ROWS,
+            SAMPLING_SEED,
+        )
+    )
 
     input_dataset = dataiku.Dataset(INPUT_DATASET)
+    _log("dataset info: %s" % _dataset_info(input_dataset))
+
     spark = SparkSession.builder.getOrCreate()
     _log("spark: %s" % spark.version)
+    try:
+        _log(
+            "spark.sql.shuffle.partitions: %s"
+            % spark.conf.get("spark.sql.shuffle.partitions")
+        )
+    except Exception:
+        pass
 
     spark_df = _load_spark_dataframe(spark, input_dataset)
     _log("spark columns: %d" % len(spark_df.columns))
+    _log("spark partitions: %d" % spark_df.rdd.getNumPartitions())
 
     sampled = _prepare_spark_sample(spark_df)
-    sample_rows = int(sampled.count())
-    _log("sample rows: %d" % sample_rows)
+    _log("sample partitions: %d" % sampled.rdd.getNumPartitions())
+    if LOG_SPARK_PLAN:
+        _log_spark_plan(sampled)
+    if LOG_SAMPLE_ROWS:
+        _log("sample rows: %d" % int(sampled.count()))
 
     output_dataset = dataiku.Dataset(OUTPUT_SAMPLE_DATASET)
     dkuspark.write_with_schema(output_dataset, sampled)
-    _log("written sample: %d" % sample_rows)
+    _log("sample written")
 
 
 try:

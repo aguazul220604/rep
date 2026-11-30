@@ -2,8 +2,9 @@
 """Dataiku PySpark recipe: muestrea un dataset para el motor PII.
 
 Spark solo lee y muestrea. La muestra se escribe en un dataset intermedio que
-consume la receta Python de inferencia. Esta receta no importa `pii_engine` ni
-carga modelos, por lo que evita el conflicto entre el driver Spark y sklearn.
+consumen las recetas Python de inferencia (modo `content` y modo `metadata`).
+Esta receta no importa `pii_engine` ni carga modelos, por lo que evita el
+conflicto entre el driver Spark y sklearn.
 
 Variables de configuracion al inicio del archivo.
 """

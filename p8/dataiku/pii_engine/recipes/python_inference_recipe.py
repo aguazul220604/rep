@@ -1,10 +1,21 @@
 # -*- coding: utf-8 -*-
-"""Dataiku Python recipe: infiere PII por columna sobre una muestra.
+"""Dataiku Python recipe: infiere PII por contenido o por nombre de columna.
 
 Lee el dataset intermedio generado por `pyspark_sample_recipe.py`, resuelve los
 modelos desde managed folders con `DataikuAdapter` y escribe los resultados.
-Debe ejecutarse en un code env compatible con los `model.pkl` (scikit-learn
-1.6.1). No usa Spark.
+Soporta dos modos:
+
+- `MODE = "content"`: analiza el contenido de cada columna y escribe el
+  contrato `ColumnResult` (una fila por columna).
+- `MODE = "metadata"`: analiza los nombres de columna/elemento y escribe el
+  contrato `MetadataPrediction` (una fila por nombre).
+
+Ambos modos consumen la misma muestra generada por Spark; en `metadata` los
+nombres de columna se conservan aunque la muestra tenga pocas filas. Por
+defecto se analizan los nombres de columna; para una tabla de metadata con una
+columna de nombres, definir `PII_NAME_COLUMN` (por ejemplo `name`). Debe
+ejecutarse en un code env compatible con los `model.pkl` (scikit-learn 1.6.1).
+No usa Spark.
 """
 from __future__ import annotations
 
@@ -18,6 +29,7 @@ import pandas as pd
 import dataiku
 
 from pii_engine.adapters.dataiku_adapter import DataikuAdapter
+from pii_engine.core.schema import ENGINE_VERSION
 
 INPUT_SAMPLE_DATASET = "pii_sample_data_test_final_2_copy"
 ORIGINAL_DATASET = "data_test_final_2_copy"
@@ -27,16 +39,29 @@ INPUT_SAMPLE_DATASET = os.environ.get(
     "DKU_INPUT_0_DATASET_ID", INPUT_SAMPLE_DATASET
 )
 OUTPUT_DATASET = os.environ.get("DKU_OUTPUT_0_DATASET_ID", OUTPUT_DATASET)
+MODE = os.environ.get("PII_RECIPE_MODE", "content").strip().lower()
+ORIGINAL_DATASET = os.environ.get("PII_ORIGINAL_DATASET", ORIGINAL_DATASET)
 
-MODEL_PROJECT_KEY = ""
+MODEL_PROJECT_KEY = os.environ.get("PII_MODEL_PROJECT", "")
 BINARY_FOLDER = "model_binary_v1"
 ENTITY_FOLDER = "model_entity_v1"
 CONTENT_FOLDER = "model_content_v1"
 MODEL_FILENAME = "model.pkl"
 STRICT_MODELS = True
 
-COLUMN_SAMPLE_SIZE = 500
-SAMPLING_SEED = 42
+
+def _env_int(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if value is None or str(value).strip() == "":
+        return int(default)
+    return int(str(value).strip())
+
+
+COLUMN_SAMPLE_SIZE = _env_int("PII_COLUMN_SAMPLE_SIZE", 500)
+SAMPLING_SEED = _env_int("PII_SAMPLE_SEED", 42)
+
+NAME_COLUMN = os.environ.get("PII_NAME_COLUMN", "")
+TABLE_COLUMN = os.environ.get("PII_TABLE_COLUMN", "dataset")
 
 RESULT_COLUMNS = [
     "table",
@@ -54,6 +79,26 @@ RESULT_COLUMNS = [
     "model_version",
     "config_version",
     "schema_version",
+]
+
+METADATA_COLUMNS = [
+    "table",
+    "column",
+    "pii",
+    "prob_pii",
+    "entity",
+    "prob_entity",
+    "needs_review",
+    "source",
+    "score_binary",
+    "regex_entity",
+    "entity_top1",
+    "abstained",
+    "classification",
+    "evaluable",
+    "normalized_name",
+    "engine_version",
+    "model_version",
 ]
 
 
@@ -84,8 +129,84 @@ def _results_to_dataframe(results: List[Any]) -> pd.DataFrame:
     return pd.DataFrame(rows).reindex(columns=RESULT_COLUMNS)
 
 
+def _metadata_row(prediction: Any, analyzer: Any, table: str) -> dict:
+    item = prediction.to_dict()
+    item["table"] = table
+    item["column"] = item.pop("element")
+    item["pii"] = item.pop("is_pii")
+    item["engine_version"] = ENGINE_VERSION
+    item["model_version"] = analyzer.model_version_tag
+    return item
+
+
+def _metadata_from_names(
+    source: pd.DataFrame,
+    column: str,
+    analyzer: Any,
+) -> pd.DataFrame:
+    if TABLE_COLUMN and TABLE_COLUMN in source.columns:
+        unique = source[[TABLE_COLUMN, column]].dropna().drop_duplicates()
+    else:
+        unique = source[[column]].dropna().drop_duplicates()
+        unique[TABLE_COLUMN or "table"] = ORIGINAL_DATASET
+
+    names = [str(value).strip() for value in unique[column].tolist()]
+    predictions = analyzer.predict(names)
+    rows = []
+    for _, record in unique.iterrows():
+        name = str(record[column]).strip()
+        prediction = predictions.get(name)
+        if prediction is None:
+            continue
+        if TABLE_COLUMN and TABLE_COLUMN in unique.columns:
+            table = str(record[TABLE_COLUMN])
+        else:
+            table = ORIGINAL_DATASET
+        rows.append(_metadata_row(prediction, analyzer, table))
+
+    if not rows:
+        return pd.DataFrame(columns=METADATA_COLUMNS)
+    return pd.DataFrame(rows).reindex(columns=METADATA_COLUMNS)
+
+
+def _metadata_to_dataframe(frame: pd.DataFrame, analyzer: Any) -> pd.DataFrame:
+    if frame is None:
+        return pd.DataFrame(columns=METADATA_COLUMNS)
+    if NAME_COLUMN and NAME_COLUMN in frame.columns:
+        return _metadata_from_names(frame, NAME_COLUMN, analyzer)
+
+    rows = []
+    for column in [str(name) for name in frame.columns]:
+        prediction = analyzer.predict([column]).get(column)
+        if prediction is None:
+            continue
+        rows.append(_metadata_row(prediction, analyzer, ORIGINAL_DATASET))
+    if not rows:
+        return pd.DataFrame(columns=METADATA_COLUMNS)
+    return pd.DataFrame(rows).reindex(columns=METADATA_COLUMNS)
+
+
+def _content_to_dataframe(sample_df: pd.DataFrame, adapter: DataikuAdapter) -> pd.DataFrame:
+    if sample_df.empty:
+        _log("muestra vacia; se escribira salida vacia")
+        return pd.DataFrame(columns=RESULT_COLUMNS)
+
+    results = adapter.analyze_dataframe(
+        sample_df,
+        table_name=ORIGINAL_DATASET,
+        sample_size=COLUMN_SAMPLE_SIZE,
+        seed=SAMPLING_SEED,
+        apply_row_sampling=False,
+    )
+    _log("results: %d" % len(results))
+    return _results_to_dataframe(results)
+
+
 def main() -> None:
-    _log("pii_engine python inference recipe: inicio")
+    if MODE not in {"content", "metadata"}:
+        raise ValueError("MODE debe ser 'content' o 'metadata'")
+
+    _log("pii_engine python inference recipe: inicio (mode=%s)" % MODE)
     _log("python: %s" % sys.version.replace("\n", " "))
 
     import sklearn
@@ -95,20 +216,12 @@ def main() -> None:
     sample_df = dataiku.Dataset(INPUT_SAMPLE_DATASET).get_dataframe()
     _log("sample: %s" % (sample_df.shape,))
 
-    if sample_df.empty:
-        _log("muestra vacia; se escribira salida vacia")
-        output_df = pd.DataFrame(columns=RESULT_COLUMNS)
+    adapter = _build_adapter()
+    if MODE == "metadata":
+        analyzer = adapter.build_metadata_analyzer()
+        output_df = _metadata_to_dataframe(sample_df, analyzer)
     else:
-        adapter = _build_adapter()
-        results = adapter.analyze_dataframe(
-            sample_df,
-            table_name=ORIGINAL_DATASET,
-            sample_size=COLUMN_SAMPLE_SIZE,
-            seed=SAMPLING_SEED,
-            apply_row_sampling=False,
-        )
-        _log("results: %d" % len(results))
-        output_df = _results_to_dataframe(results)
+        output_df = _content_to_dataframe(sample_df, adapter)
 
     dataiku.Dataset(OUTPUT_DATASET).write_with_schema(output_df)
     _log("written: %d" % len(output_df))

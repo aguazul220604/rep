@@ -43,10 +43,10 @@ MODE = os.environ.get("PII_RECIPE_MODE", "content").strip().lower()
 ORIGINAL_DATASET = os.environ.get("PII_ORIGINAL_DATASET", ORIGINAL_DATASET)
 
 MODEL_PROJECT_KEY = os.environ.get("PII_MODEL_PROJECT", "")
-BINARY_FOLDER = "model_binary_v1"
-ENTITY_FOLDER = "model_entity_v1"
-CONTENT_FOLDER = "model_content_v1"
-MODEL_FILENAME = "model.pkl"
+BINARY_FOLDER = os.environ.get("PII_BINARY_FOLDER", "sv35BzIv")
+ENTITY_FOLDER = os.environ.get("PII_ENTITY_FOLDER", "26orYGij")
+CONTENT_FOLDER = os.environ.get("PII_CONTENT_FOLDER", "2TvdM80q")
+MODEL_FILENAME = os.environ.get("PII_MODEL_FILENAME", "model.pkl")
 STRICT_MODELS = True
 
 
@@ -215,6 +215,16 @@ def main() -> None:
 
     sample_df = dataiku.Dataset(INPUT_SAMPLE_DATASET).get_dataframe()
     _log("sample: %s" % (sample_df.shape,))
+    _log(
+        "model folders: project=%r binary=%r entity=%r content=%r file=%r"
+        % (
+            MODEL_PROJECT_KEY,
+            BINARY_FOLDER,
+            ENTITY_FOLDER,
+            CONTENT_FOLDER,
+            MODEL_FILENAME,
+        )
+    )
 
     adapter = _build_adapter()
     if MODE == "metadata":

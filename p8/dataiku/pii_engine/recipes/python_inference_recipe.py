@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
+from pathlib import Path
 from typing import Any, List
 
 import pandas as pd
@@ -43,9 +44,9 @@ MODE = os.environ.get("PII_RECIPE_MODE", "content").strip().lower()
 ORIGINAL_DATASET = os.environ.get("PII_ORIGINAL_DATASET", ORIGINAL_DATASET)
 
 MODEL_PROJECT_KEY = os.environ.get("PII_MODEL_PROJECT", "")
-BINARY_FOLDER = os.environ.get("PII_BINARY_FOLDER", "sv35BzIv")
-ENTITY_FOLDER = os.environ.get("PII_ENTITY_FOLDER", "26orYGij")
-CONTENT_FOLDER = os.environ.get("PII_CONTENT_FOLDER", "2TvdM80q")
+BINARY_FOLDER = os.environ.get("PII_BINARY_FOLDER", "model_binary_v1")
+ENTITY_FOLDER = os.environ.get("PII_ENTITY_FOLDER", "model_entity_v1")
+CONTENT_FOLDER = os.environ.get("PII_CONTENT_FOLDER", "model_content_v1")
 MODEL_FILENAME = os.environ.get("PII_MODEL_FILENAME", "model.pkl")
 STRICT_MODELS = True
 
@@ -106,17 +107,96 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def _folder_ref(folder_name: str) -> str:
-    if MODEL_PROJECT_KEY:
-        return "%s.%s" % (MODEL_PROJECT_KEY, folder_name)
-    return folder_name
+def _managed_folders(project_key: str) -> List[dict]:
+    try:
+        client = dataiku.api_client()
+        project = (
+            client.get_project(project_key)
+            if project_key
+            else client.get_default_project()
+        )
+        return list(project.list_managed_folders() or [])
+    except Exception as exc:
+        _log(
+            "no se pudieron listar managed folders (%s: %s)"
+            % (type(exc).__name__, exc)
+        )
+        return []
+
+
+def _folder_id_for(ref: str, folders: List[dict]) -> str:
+    for item in folders:
+        folder_id = str(item.get("id") or "")
+        folder_name = str(item.get("name") or "")
+        if ref in {folder_id, folder_name}:
+            return folder_id
+    return ""
+
+
+def _resolve_folder(ref: str, folders: List[dict]) -> tuple:
+    project_prefix = "%s." % MODEL_PROJECT_KEY if MODEL_PROJECT_KEY else ""
+    candidates = [ref]
+    folder_id = _folder_id_for(ref, folders)
+    if folder_id and folder_id != ref:
+        candidates.append(folder_id)
+
+    last_ref = ""
+    for candidate in candidates:
+        qualified = project_prefix + candidate
+        try:
+            folder = dataiku.Folder(qualified)
+            last_ref = qualified
+            get_path = getattr(folder, "get_path", None)
+            if callable(get_path):
+                root = Path(get_path())
+                model_file = root if root.is_file() else root / MODEL_FILENAME
+                if model_file.is_file():
+                    return str(model_file), qualified
+        except Exception as exc:
+            _log(
+                "folder %r no se pudo abrir (%s: %s)"
+                % (qualified, type(exc).__name__, exc)
+            )
+    return None, last_ref or (project_prefix + ref)
+
+
+def _resolve_model_refs() -> dict:
+    folders = _managed_folders(MODEL_PROJECT_KEY)
+    candidates = {
+        "binary": BINARY_FOLDER,
+        "entity": ENTITY_FOLDER,
+        "content": CONTENT_FOLDER,
+    }
+    resolved = {}
+    unresolved = []
+    for label, ref in candidates.items():
+        path, folder_ref = _resolve_folder(ref, folders)
+        if path is not None:
+            resolved[label] = path
+            _log("modelo %s resuelto: %s" % (label, path))
+        else:
+            resolved[label] = folder_ref
+            unresolved.append("%s=%r" % (label, folder_ref))
+
+    if unresolved:
+        _log(
+            "modelos no resueltos por ruta: %s" % ", ".join(unresolved)
+        )
+        available = [
+            "%s(%s)" % (item.get("name"), item.get("id"))
+            for item in folders
+        ]
+        if available:
+            _log("managed folders disponibles: %s" % ", ".join(available))
+    return resolved
 
 
 def _build_adapter() -> DataikuAdapter:
+    refs = _resolve_model_refs()
     return DataikuAdapter(
-        binary_folder=_folder_ref(BINARY_FOLDER),
-        entity_folder=_folder_ref(ENTITY_FOLDER),
-        content_folder=_folder_ref(CONTENT_FOLDER),
+        binary_folder=refs["binary"],
+        entity_folder=refs["entity"],
+        content_folder=refs["content"],
         model_filename=MODEL_FILENAME,
         strict_models=STRICT_MODELS,
     )

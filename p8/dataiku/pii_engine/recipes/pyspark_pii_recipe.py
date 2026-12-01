@@ -1,26 +1,26 @@
 # -*- coding: utf-8 -*-
-"""Dataiku PySpark recipe consolidada: muestrea e infiere PII en una sola receta.
+"""Dataiku recipe consolidada de muestreo e inferencia de PII.
 
-Combina el muestreo de `pyspark_sample_recipe.py` con la inferencia directa de
-`python_inference_recipe_v2.py`. Spark lee y muestrea; el analisis corre en el
-driver sobre una muestra acotada. No usa `DataikuAdapter`: resuelve los
-`model.pkl` con rutas explicitas y llama directamente a `PIIAnalyzer` o
-`MetadataNameAnalyzer`.
+Puede ejecutarse como receta Python estandar (sin Spark) o como receta PySpark.
+Si Spark esta disponible, lee y muestrea con Spark y el analisis corre en el
+driver sobre una muestra acotada. Si Spark no esta disponible (`PREFER_SPARK`
+desactivado o `pyspark` no instalado), el modo `content` usa el lector por chunks
+de Dataiku (`iter_dataframes` + reservoir). El modo `metadata` nunca usa Spark:
+lee nombres de columna del esquema o, si `NAME_COLUMN` esta definido, los valores
+unicos de esa columna con la API de Dataiku.
+
+No usa `DataikuAdapter`: resuelve los `model.pkl` con rutas explicitas y llama
+directamente a `PIIAnalyzer` o `MetadataNameAnalyzer`.
 
 - `MODE = "content"`: una fila por columna con el contrato `ColumnResult`.
-- `MODE = "metadata"`: una fila por nombre con `MetadataPrediction`.
+- `MODE = "metadata"`: una fila por nombre con el contrato `MetadataPrediction`.
 
-Requisito de entorno: el code env PySpark debe incluir `pyspark` y las
-dependencias del motor (`scikit-learn==1.6.1`, `lightgbm`, `polars`, `joblib`,
-`PyYAML`, `cloudpickle`, `numpy`, `scipy`, `pandas`). La version de scikit-learn
-debe coincidir con la usada al serializar los `model.pkl`; de lo contrario la
-carga en el driver puede terminar en SIGSEGV.
-
-Si Spark falla o la muestra queda vacia, el modo `content` cae a un lector por
-chunks de Dataiku (`iter_dataframes` + reservoir), sin adaptador. El modo
-`metadata` no usa Spark para evitar shuffles: lee nombres de columna del
-esquema o, si `NAME_COLUMN` esta definido, los valores unicos de esa columna
-con la API de Dataiku.
+Requisito de entorno: el code env que ejecuta la inferencia debe incluir las
+dependencias del motor (`scikit-learn==1.6.1`, `lightgbm`, `joblib`, `PyYAML`,
+`cloudpickle`, `numpy`, `scipy`, `pandas`) y ejecutarse con la misma version de
+Python usada al serializar los `model.pkl` (cloudpickle por valor no es portable
+entre versiones menores de Python). En DSS 14.3.x Spark 3.5.3 solo corre en
+Python 3.9, por lo que en ese caso se usa esta receta como Python 3.12 sin Spark.
 
 Variables de configuracion al inicio del archivo.
 """
@@ -37,16 +37,26 @@ import pandas as pd
 import yaml
 
 import dataiku
-from dataiku import spark as dkuspark
-from pyspark.sql import SparkSession
-from pyspark.sql.types import (
-    BooleanType,
-    DoubleType,
-    LongType,
-    StringType,
-    StructField,
-    StructType,
-)
+
+# Spark es opcional: la receta puede correr como Python recipe sin `pyspark`.
+try:
+    from dataiku import spark as dkuspark
+    from pyspark.sql import SparkSession
+    from pyspark.sql.types import (
+        BooleanType,
+        DoubleType,
+        LongType,
+        StringType,
+        StructField,
+        StructType,
+    )
+    _SPARK_AVAILABLE = True
+except ImportError:  # pragma: no cover - depende del code env
+    dkuspark = None
+    SparkSession = None
+    BooleanType = DoubleType = LongType = StringType = None
+    StructField = StructType = None
+    _SPARK_AVAILABLE = False
 
 from pii_engine.core.analyzer import PIIAnalyzer
 from pii_engine.core.metadata import MetadataNameAnalyzer
@@ -79,7 +89,8 @@ CHUNK_SIZE = 50_000
 COLUMN_SAMPLE_SIZE = 500
 CONVERT_MODE = "collect"
 DISABLE_ARROW = True
-PREFER_SPARK = True
+_PREFER_SPARK_ENV = os.environ.get("PII_PREFER_SPARK", "").strip().lower()
+PREFER_SPARK = _SPARK_AVAILABLE and _PREFER_SPARK_ENV not in {"0", "false", "no"}
 
 BINARY_MODEL_PATH = os.environ.get(
     "PII_BINARY_MODEL_PATH",
@@ -150,25 +161,27 @@ METADATA_COLUMNS = [
     "model_version",
 ]
 
-RESULT_SPARK_SCHEMA = StructType(
-    [
-        StructField("table", StringType(), True),
-        StructField("column", StringType(), True),
-        StructField("pii", BooleanType(), True),
-        StructField("prob_pii", DoubleType(), True),
-        StructField("entity", StringType(), True),
-        StructField("prob_entity", DoubleType(), True),
-        StructField("evidence", StringType(), True),
-        StructField("match_rate", DoubleType(), True),
-        StructField("sample_size", LongType(), True),
-        StructField("needs_review", BooleanType(), True),
-        StructField("classification", LongType(), True),
-        StructField("engine_version", StringType(), True),
-        StructField("model_version", StringType(), True),
-        StructField("config_version", StringType(), True),
-        StructField("schema_version", StringType(), True),
-    ]
-)
+RESULT_SPARK_SCHEMA = None
+if _SPARK_AVAILABLE:
+    RESULT_SPARK_SCHEMA = StructType(
+        [
+            StructField("table", StringType(), True),
+            StructField("column", StringType(), True),
+            StructField("pii", BooleanType(), True),
+            StructField("prob_pii", DoubleType(), True),
+            StructField("entity", StringType(), True),
+            StructField("prob_entity", DoubleType(), True),
+            StructField("evidence", StringType(), True),
+            StructField("match_rate", DoubleType(), True),
+            StructField("sample_size", LongType(), True),
+            StructField("needs_review", BooleanType(), True),
+            StructField("classification", LongType(), True),
+            StructField("engine_version", StringType(), True),
+            StructField("model_version", StringType(), True),
+            StructField("config_version", StringType(), True),
+            StructField("schema_version", StringType(), True),
+        ]
+    )
 
 _BOOL_RESULT_COLUMNS = {"pii", "needs_review"}
 _FLOAT_RESULT_COLUMNS = {"prob_pii", "prob_entity", "match_rate"}
@@ -672,8 +685,9 @@ def _content_output(
 
 def main() -> None:
     _validate_config()
-    _log("pii_engine pyspark recipe consolidada: inicio (mode=%s)" % MODE)
+    _log("pii_engine recipe consolidada: inicio (mode=%s)" % MODE)
     _log("python: %s" % sys.version.replace("\n", " "))
+    _log("spark disponible: %s (PREFER_SPARK=%s)" % (_SPARK_AVAILABLE, PREFER_SPARK))
 
     import sklearn
 
@@ -694,7 +708,7 @@ def main() -> None:
     else:
         analyzer = _build_content_analyzer()
         sample_df = None
-        if PREFER_SPARK:
+        if PREFER_SPARK and _SPARK_AVAILABLE:
             try:
                 spark = SparkSession.builder.getOrCreate()
                 _log("spark: %s" % spark.version)
@@ -717,6 +731,8 @@ def main() -> None:
                     % (type(exc).__name__, exc)
                 )
                 sample_df = None
+        else:
+            _log("Spark deshabilitado o no disponible; usando lector Dataiku")
         output_df = _content_output(sample_df, analyzer, input_dataset)
 
     _log("output shape: %s" % (output_df.shape,))

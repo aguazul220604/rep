@@ -174,9 +174,6 @@ class RecognizerRegistry:
         return self
 
     def get(self, entity: str) -> Optional[Recognizer]:
-        # Normalizar alias histórico 'estado civil' -> 'estado_civil'
-        if entity == "estado civil":
-            entity = "estado_civil"
         return self.recognizers.get(entity)
 
     def all_entities(self) -> List[str]:

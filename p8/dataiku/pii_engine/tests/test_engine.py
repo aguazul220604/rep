@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from pii_engine import NO_ENTITY, OTRO_PII, PIIAnalyzer, RecognizerRegistry, TableMeta, analyze
-from pii_engine.core.name_models import NameModelPredictor
+from pii_engine.core.name_models import NameModelPredictor, _canonical_entity_label
 from pii_engine.core.sampling import sample_column
 from pii_engine.recognizers.model_recognizer import ContentModelLoader, ContentModelScorer
 from pii_engine.recognizers.validators import (
@@ -213,6 +213,16 @@ class TestRegistryAndSampling(unittest.TestCase):
             rec = reg.get(name)
             counts[rec.group] += 1
         self.assertEqual(counts, {"A": 11, "B": 20, "C": 4, "D": 4, "E": 1})
+
+    def test_estado_civil_uses_canonical_key_only(self):
+        reg = RecognizerRegistry()
+        self.assertIsNotNone(reg.get("estado_civil"))
+        self.assertIsNone(reg.get("estado civil"))
+
+    def test_model_class_labels_are_canonicalized_generically(self):
+        self.assertEqual(_canonical_entity_label("estado civil"), "estado_civil")
+        self.assertEqual(_canonical_entity_label("no aplica"), NO_ENTITY)
+        self.assertEqual(_canonical_entity_label("  curp  "), "curp")
 
     def test_allow_content_without_name_requires_validator(self):
         base_entity = {

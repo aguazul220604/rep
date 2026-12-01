@@ -26,6 +26,13 @@ from pii_engine.recognizers.context import (
     normalize_column_name,
 )
 
+
+def _canonical_entity_label(label: Any) -> str:
+    """Normaliza etiquetas del modelo a las claves canónicas de entidad."""
+    text = str(label).strip()
+    return text if text == NO_ENTITY else text.replace(" ", "_")
+
+
 # ---------------------------------------------------------------------------
 # Reglas ordenadas de `regex.txt` (40 entidades) como respaldo y refuerzo
 # ---------------------------------------------------------------------------
@@ -313,7 +320,7 @@ class NameModelPredictor:
             for row, i in enumerate(need_entity):
                 top_idx = int(np.argmax(P[row]))
                 class_raw = str(classes[top_idx])
-                class_norm = "estado_civil" if class_raw == "estado civil" else class_raw
+                class_norm = _canonical_entity_label(class_raw)
                 prob_value = float(P[row, top_idx])
                 ent_top1[i] = class_norm
                 ent_prob[i] = prob_value

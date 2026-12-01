@@ -5,7 +5,7 @@ Contratos de datos y esquemas del motor de detección PII.
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
-ENGINE_VERSION = "0.1.0"
+ENGINE_VERSION = "0.2.0"
 SCHEMA_VERSION = "1.0"
 NO_ENTITY = "no aplica"
 OTRO_PII = "otro_pii"

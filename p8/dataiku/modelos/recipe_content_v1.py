@@ -12,24 +12,17 @@ import base64
 import html
 import io
 import json
-import pickle
 import platform
 import re
-import sys
 import time
-import unicodedata
-import zlib
 
-import cloudpickle
 import joblib
 import numpy as np
 import pandas as pd
 import scipy
-import scipy.sparse as sp
 import sklearn
 import dataiku
 from scipy.optimize import minimize_scalar
-from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (accuracy_score, classification_report,
@@ -38,53 +31,7 @@ from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import MaxAbsScaler
 
-_DIGIT = re.compile(r"\d")
-_WS = re.compile(r"\s+")
-
-
-def canonical(s):
-    s = unicodedata.normalize("NFKD", str(s))
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    return _WS.sub(" ", s).strip().casefold()
-
-
-def normalize_text(s):
-    return _DIGIT.sub("0", canonical(s))
-
-
-class ValueShapeFeatures(BaseEstimator, TransformerMixin):
-    NAMES = [
-        "log_len", "n_tokens", "mean_token_len", "digit_ratio",
-        "alpha_ratio", "punct_ratio", "n_digit_groups", "has_comma",
-    ]
-
-    def fit(self, X, y=None):
-        return self
-
-    def transform(self, X):
-        rows = []
-        for s in X:
-            s = str(s)
-            n = len(s) or 1
-            toks = s.split()
-            nt = len(toks)
-            letters = sum(c.isalpha() for c in s)
-            digits = sum(c.isdigit() for c in s)
-            punct = sum((not c.isalnum()) and (not c.isspace()) for c in s)
-            rows.append([
-                np.log1p(len(s)),
-                min(nt, 15),
-                float(np.mean([len(t) for t in toks])) if nt else 0.0,
-                digits / n,
-                letters / n,
-                punct / n,
-                min(len(re.findall(r"\d+", s)), 10),
-                1.0 if "," in s else 0.0,
-            ])
-        return sp.csr_matrix(np.asarray(rows, dtype=np.float64))
-
-    def get_feature_names_out(self, input_features=None):
-        return np.asarray(self.NAMES, dtype=object)
+from pii_engine.models import ValueShapeFeatures, canonical, normalize_text
 
 
 def apply_temperature(proba, T):
@@ -149,14 +96,10 @@ def put_bytes(path, data):
     folder.upload_stream(path, io.BytesIO(data))
 
 
-def _artifact_bytes(obj):
-    module = sys.modules.get(__name__)
-    if module is not None:
-        cloudpickle.register_pickle_by_value(module)
-    return zlib.compress(
-        cloudpickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL),
-        3,
-    )
+def _model_bytes(obj):
+    buffer = io.BytesIO()
+    joblib.dump(obj, buffer)
+    return buffer.getvalue()
 
 
 def cleanup_output_folder(keep):
@@ -487,7 +430,7 @@ metrics = {
 bundle = dict(config)
 bundle["model"] = final
 bundle["classes"] = labels          # alias que usa ModelRecognizer
-put_bytes("model.pkl", _artifact_bytes(bundle))
+put_bytes("model.pkl", _model_bytes(bundle))
 
 try:
     import matplotlib

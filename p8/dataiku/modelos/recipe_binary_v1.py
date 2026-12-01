@@ -20,15 +20,9 @@ import base64
 import html
 import io
 import json
-import pickle
 import platform
-import re
-import sys
 import time
-import unicodedata
-import zlib
 
-import cloudpickle
 import dataiku
 import joblib
 import lightgbm
@@ -59,24 +53,7 @@ from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import FunctionTransformer
 
-_CAMEL = re.compile(r"([a-z0-9])([A-Z])")
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
-
-
-def normalize_name(name):
-    if name is None:
-        return ""
-    s = str(name)
-    s = _CAMEL.sub(r"\1 \2", s)
-    s = unicodedata.normalize("NFKD", s)
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    s = s.lower()
-    s = _NON_ALNUM.sub(" ", s)
-    return s.strip()
-
-
-def normalize_names(names):
-    return [normalize_name(n) for n in names]
+from pii_engine.models import normalize_name, normalize_names
 
 
 # ----------------------------------------------------------------------------
@@ -651,17 +628,13 @@ def save(filename, data):
     folder.upload_data(filename, data)
 
 
-def _artifact_bytes(obj):
-    module = sys.modules.get(__name__)
-    if module is not None:
-        cloudpickle.register_pickle_by_value(module)
-    return zlib.compress(
-        cloudpickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL),
-        3,
-    )
+def _model_bytes(obj):
+    buffer = io.BytesIO()
+    joblib.dump(obj, buffer)
+    return buffer.getvalue()
 
 
-save("model.pkl", _artifact_bytes(bundle))
+save("model.pkl", _model_bytes(bundle))
 save("report.html", build_html_report())
 
 o = metrics["overall_oof"]

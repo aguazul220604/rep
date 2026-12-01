@@ -45,7 +45,7 @@ try:
         read_csv_sample,
         read_excel_sample,
     )
-    from pii_engine.core.schema import NO_ENTITY
+    from pii_engine.core.schema import ENGINE_VERSION, NO_ENTITY
     _ENGINE_IMPORT_ERROR = None
 except Exception as _exc_engine:
     DataikuAdapter = None
@@ -54,12 +54,20 @@ except Exception as _exc_engine:
     _CFG_ROW_RATIO = 0.02
     _CFG_ROW_MIN_ROWS = None
     _CFG_ROW_MAX_ROWS = None
+    ENGINE_VERSION = "unknown"
     NO_ENTITY = "no aplica"
 
     class ModelArtifactError(RuntimeError):
         pass
 
     _ENGINE_IMPORT_ERROR = f"{type(_exc_engine).__name__}: {_exc_engine}"
+
+try:
+    from pii_engine import service as pii_service
+    _SERVICE_IMPORT_ERROR = None
+except Exception as _exc_service:
+    pii_service = None
+    _SERVICE_IMPORT_ERROR = f"{type(_exc_service).__name__}: {_exc_service}"
 
 try:
     from pii_deep_scan import DeepScanOptions, scan_column_chunks
@@ -253,19 +261,28 @@ def get_adapter() -> Any:
                 raise RuntimeError(
                     f"No se pudo importar pii_engine: {_ENGINE_IMPORT_ERROR}"
                 )
-            _adapter = DataikuAdapter(
-                binary_folder=os.getenv("PII_BINARY_FOLDER", "model_binary_v1"),
-                entity_folder=os.getenv("PII_ENTITY_FOLDER", "model_entity_v1"),
-                content_folder=os.getenv("PII_CONTENT_FOLDER", "model_content_v1"),
-                model_filename=os.getenv("PII_MODEL_FILENAME", "model.pkl"),
-                max_read_rows=_MAX_READ_ROWS,
-                sampling_mode=_SAMPLING_MODE,
-                sampling_seed=_SAMPLING_SEED,
-                row_ratio=_SAMPLE_RATIO,
-                row_min_rows=_ROW_MIN_ROWS,
-                row_max_rows=_MAX_READ_ROWS,
-                strict_models=True,
-            )
+            if pii_service is not None:
+                settings = pii_service.EngineSettings.from_env()
+                settings.row_max_rows = _MAX_READ_ROWS
+                settings.sampling_mode = _SAMPLING_MODE
+                settings.sampling_seed = _SAMPLING_SEED
+                settings.row_ratio = _SAMPLE_RATIO
+                settings.row_min_rows = _ROW_MIN_ROWS
+                _adapter = pii_service.build_adapter(settings)
+            else:
+                _adapter = DataikuAdapter(
+                    binary_folder=os.getenv("PII_BINARY_FOLDER", "model_binary_v1"),
+                    entity_folder=os.getenv("PII_ENTITY_FOLDER", "model_entity_v1"),
+                    content_folder=os.getenv("PII_CONTENT_FOLDER", "model_content_v1"),
+                    model_filename=os.getenv("PII_MODEL_FILENAME", "model.pkl"),
+                    max_read_rows=_MAX_READ_ROWS,
+                    sampling_mode=_SAMPLING_MODE,
+                    sampling_seed=_SAMPLING_SEED,
+                    row_ratio=_SAMPLE_RATIO,
+                    row_min_rows=_ROW_MIN_ROWS,
+                    row_max_rows=_MAX_READ_ROWS,
+                    strict_models=True,
+                )
         return _adapter
 
 
@@ -1496,4 +1513,259 @@ def export_xlsx():
     except Exception as e:
         traceback.print_exc()
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+def _infer_unavailable() -> bool:
+    return _ENGINE_IMPORT_ERROR is not None or pii_service is None
+
+
+def _infer_unavailable_message() -> str:
+    if _ENGINE_IMPORT_ERROR:
+        return f"Motor PII no disponible: {_ENGINE_IMPORT_ERROR}"
+    if _SERVICE_IMPORT_ERROR:
+        return f"Servicio PII no disponible: {_SERVICE_IMPORT_ERROR}"
+    return "Servicio PII no disponible."
+
+
+def _coerce_int(value: Any) -> Optional[int]:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Se esperaba un entero, recibido %r" % (value,)) from exc
+
+
+def _payload_to_dataframe(payload: Any) -> pd.DataFrame:
+    if not isinstance(payload, dict):
+        raise ValueError("El cuerpo JSON debe ser un objeto.")
+    records = payload.get("records")
+    columns = payload.get("columns")
+    if records is not None:
+        if not isinstance(records, list):
+            raise ValueError("'records' debe ser una lista de objetos.")
+        return pd.DataFrame.from_records(records)
+    if columns is not None:
+        if not isinstance(columns, dict):
+            raise ValueError("'columns' debe ser un objeto columna->lista.")
+        return pd.DataFrame(columns)
+    raise ValueError("Debe enviar 'records' o 'columns'.")
+
+
+@app.route("/infer/content", methods=["POST"])
+def infer_content():
+    if _infer_unavailable():
+        return _error(_infer_unavailable_message(), 503)
+
+    try:
+        adapter = get_adapter()
+    except Exception as exc:
+        logger.exception("No se pudo inicializar el adaptador")
+        return _error(
+            "No se pudo inicializar el motor PII: "
+            f"{type(exc).__name__}: {exc}",
+            503,
+        )
+
+    warnings: List[str] = []
+    try:
+        if request.is_json:
+            payload = request.get_json(silent=True) or {}
+            table_name = str(payload.get("table_name") or "json")
+            sample_size = _coerce_int(payload.get("sample_size"))
+            seed = _coerce_int(payload.get("seed"))
+            df = _prepare_dataframe(_payload_to_dataframe(payload))
+            if df.shape[1] == 0:
+                return _error("El payload no tiene columnas válidas.", 400)
+            frame = pii_service.run_content_dataframe(
+                adapter,
+                df,
+                table_name=table_name,
+                sample_size=sample_size,
+                seed=seed,
+                apply_row_sampling=False,
+            )
+        else:
+            files = request.files.getlist("file")
+            if not files:
+                return _error("No se recibió ningún archivo.", 400)
+            sample_size = _coerce_int(request.form.get("sample_size"))
+            seed = _coerce_int(request.form.get("seed"))
+            sheet = request.form.get("sheet") or None
+            frames = []
+            for file in files:
+                if not file.filename:
+                    continue
+                _rewind_upload(file)
+                try:
+                    frames.append(
+                        pii_service.run_content_file(
+                            adapter,
+                            file.stream,
+                            file.filename,
+                            sample_size=sample_size,
+                            seed=seed,
+                            sheet=sheet,
+                        )
+                    )
+                except Exception as exc:
+                    logger.exception("Error al analizar '%s'", file.filename)
+                    warnings.append(
+                        "No se pudo analizar '%s': %s: %s"
+                        % (file.filename, type(exc).__name__, exc)
+                    )
+            if not frames:
+                return _error(
+                    " | ".join(warnings) if warnings else "Ningún archivo pudo procesarse.",
+                    400,
+                )
+            frame = pd.concat(frames, ignore_index=True)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    except ModelArtifactError as exc:
+        return _error(str(exc), 503)
+    except Exception as exc:
+        logger.exception("Error en /infer/content")
+        return _error(
+            f"No se pudo completar la inferencia: {type(exc).__name__}: {exc}",
+            500,
+        )
+
+    response = {
+        "status": "success",
+        "analysis_mode": "content",
+        "engine_version": ENGINE_VERSION,
+        "result_columns": list(frame.columns),
+        "results": frame.to_dict("records"),
+    }
+    if warnings:
+        response["warnings"] = warnings
+    return jsonify(response)
+
+
+@app.route("/infer/metadata", methods=["POST"])
+def infer_metadata():
+    if _infer_unavailable():
+        return _error(_infer_unavailable_message(), 503)
+
+    try:
+        adapter = get_adapter()
+    except Exception as exc:
+        logger.exception("No se pudo inicializar el adaptador")
+        return _error(
+            "No se pudo inicializar el motor PII: "
+            f"{type(exc).__name__}: {exc}",
+            503,
+        )
+
+    warnings: List[str] = []
+    frames: List[pd.DataFrame] = []
+    try:
+        if request.is_json:
+            payload = request.get_json(silent=True) or {}
+            table_name = str(payload.get("table_name") or "metadata")
+            names = payload.get("names")
+            if names is None:
+                df = _prepare_dataframe(_payload_to_dataframe(payload))
+                elem_column = payload.get("elem_column")
+                if elem_column:
+                    if elem_column not in df.columns:
+                        return _error(
+                            "La columna %r no existe en el payload." % elem_column,
+                            400,
+                        )
+                    names = df[elem_column].tolist()
+                else:
+                    names = [str(column) for column in df.columns]
+            if not isinstance(names, list):
+                return _error("'names' debe ser una lista.", 400)
+            frames.append(pii_service.run_metadata(adapter, names, table_name=table_name))
+        else:
+            files = request.files.getlist("file")
+            if not files:
+                return _error("No se recibió ningún archivo.", 400)
+            elem_column = request.form.get("elem_column") or None
+            sheet = request.form.get("sheet") or None
+            for file in files:
+                if not file.filename:
+                    continue
+                try:
+                    if elem_column:
+                        df = _read_metadata_frame(
+                            file, sheet=sheet, max_rows=_METADATA_MAX_ROWS
+                        )
+                        df = _prepare_dataframe(df)
+                        if elem_column not in df.columns:
+                            warnings.append(
+                                "La columna %r no existe en '%s'."
+                                % (elem_column, file.filename)
+                            )
+                            continue
+                        names = [str(value).strip() for value in df[elem_column].tolist()]
+                    else:
+                        header = _read_header_columns(file, sheet=sheet)
+                        names = [str(column) for column in header]
+                    frames.append(
+                        pii_service.run_metadata(
+                            adapter, names, table_name=file.filename
+                        )
+                    )
+                except ValueError as exc:
+                    warnings.append(str(exc))
+                    continue
+                except Exception as exc:
+                    logger.exception("Error al analizar metadata de '%s'", file.filename)
+                    warnings.append(
+                        "No se pudo analizar '%s': %s: %s"
+                        % (file.filename, type(exc).__name__, exc)
+                    )
+                    continue
+            if not frames:
+                return _error(
+                    " | ".join(warnings) if warnings else "Ningún archivo pudo procesarse.",
+                    400,
+                )
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    except ModelArtifactError as exc:
+        return _error(str(exc), 503)
+    except Exception as exc:
+        logger.exception("Error en /infer/metadata")
+        return _error(
+            f"No se pudo completar la inferencia: {type(exc).__name__}: {exc}",
+            500,
+        )
+
+    frame = (
+        pd.concat(frames, ignore_index=True)
+        if frames
+        else pd.DataFrame(columns=pii_service.METADATA_COLUMNS)
+    )
+    response = {
+        "status": "success",
+        "analysis_mode": "metadata",
+        "engine_version": ENGINE_VERSION,
+        "result_columns": list(frame.columns),
+        "results": frame.to_dict("records"),
+    }
+    if warnings:
+        response["warnings"] = warnings
+    return jsonify(response)
+
+
+@app.route("/infer/health", methods=["GET"])
+def infer_health():
+    if _infer_unavailable():
+        return _error(_infer_unavailable_message(), 503)
+    try:
+        adapter = get_adapter()
+    except Exception as exc:
+        logger.exception("No se pudo inicializar el adaptador")
+        return _error(
+            f"No se pudo inicializar el motor PII: {type(exc).__name__}: {exc}",
+            503,
+        )
+    info = pii_service.health(adapter)
+    status = 200 if info.get("status") == "ok" else 503
+    return jsonify(info), status
 

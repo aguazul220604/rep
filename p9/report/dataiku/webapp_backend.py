@@ -9,15 +9,17 @@ debe ejecutar app.run() ni crear otro Dash().
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
 import re
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from dash import (
@@ -32,7 +34,7 @@ from dash import (
 )
 from dash.exceptions import PreventUpdate
 
-from incidentes_lib import charts, config, parsing, styles
+from incidentes_lib import charts, config, duckdb_engine, parsing, styles
 
 
 MESES_ES = {
@@ -62,6 +64,8 @@ DIAS_ES = [
 DASH_OUTPUT_COUNT = 20
 MAIN_OUTPUT_COUNT = 24
 CACHE: Dict[str, Any] = {"job_id": None, "frame": None}
+START_LOCK = threading.Lock()
+STATE_LOCK = threading.Lock()
 
 INDEX_TEMPLATE = """<!DOCTYPE html>
 <html>
@@ -220,6 +224,21 @@ def build_layout():
                         n_clicks=0,
                         disabled=True,
                     ),
+                ],
+            ),
+            html.Div(
+                className="force-reprocess",
+                children=[
+                    dcc.Checklist(
+                        id="force-reprocess",
+                        options=[
+                            {
+                                "label": "Forzar reproceso",
+                                "value": "force",
+                            }
+                        ],
+                        value=[],
+                    )
                 ],
             ),
             html.Div(
@@ -622,7 +641,7 @@ def build_layout():
     return html.Div(
         className="app-shell",
         children=[
-            dcc.Store(id="dataset-store", storage_type="session"),
+            dcc.Store(id="dataset-store"),
             dcc.Interval(
                 id="poll-interval",
                 interval=config.POLL_INTERVAL_MS,
@@ -661,7 +680,113 @@ def _get_project():
     return dataiku.api_client().get_default_project()
 
 
-def _upload_and_start(contents: str, filename: str) -> Tuple[Dict[str, Any], str]:
+def _now_text() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _read_job_state(folder) -> Optional[Dict[str, Any]]:
+    with STATE_LOCK:
+        try:
+            with folder.get_download_stream(config.JOB_STATE_POINTER) as stream:
+                data = json.loads(stream.read().decode("utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+
+def _write_job_state(folder, state: Dict[str, Any]) -> None:
+    payload = json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8")
+    with STATE_LOCK:
+        folder.upload_stream(
+            config.JOB_STATE_POINTER,
+            io.BytesIO(payload),
+        )
+
+
+def _recent(state: Dict[str, Any], now: datetime, seconds: int) -> bool:
+    value = state.get("updated_at") or state.get("created_at")
+    if not value:
+        return False
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return (now - moment).total_seconds() <= seconds
+
+
+def _within_window(state: Dict[str, Any], now: datetime) -> bool:
+    value = (
+        state.get("finished_at")
+        or state.get("updated_at")
+        or state.get("created_at")
+    )
+    if not value:
+        return False
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return False
+    return (
+        now - moment
+    ).total_seconds() <= config.IDEMPOTENCY_WINDOW_SECONDS
+
+
+def _job_end_text(status: Dict[str, Any]) -> Optional[str]:
+    value = status.get("endTime")
+    if not value:
+        return None
+    try:
+        return datetime.fromtimestamp(float(value) / 1000.0).isoformat(
+            timespec="seconds"
+        )
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _job_info(
+    state: Dict[str, Any], reused: bool, status: str
+) -> Dict[str, Any]:
+    return {
+        "job_id": state.get("job_id"),
+        "file_name": state.get("file_name"),
+        "file_path": state.get("file_path"),
+        "content_hash": state.get("content_hash"),
+        "status": status,
+        "reused": reused,
+    }
+
+
+def _has_running_output_job(project) -> bool:
+    try:
+        for item in project.list_running_jobs():
+            definition = item.get("def") or item
+            for output in definition.get("outputs") or []:
+                if output.get("targetDataset") == config.OUTPUT_DATASET:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def _mark_job_state(store: Dict[str, Any], status: str) -> None:
+    try:
+        with START_LOCK:
+            folder = _get_folder()
+            state = _read_job_state(folder) or {}
+            if state.get("job_id") != store.get("job_id"):
+                return
+            state["status"] = status
+            state["updated_at"] = _now_text()
+            if status in ("done", "failed"):
+                state["finished_at"] = state.get("finished_at") or _now_text()
+            _write_job_state(folder, state)
+    except Exception:
+        pass
+
+
+def _upload_and_start(
+    contents: str, filename: str, force: bool = False
+) -> Dict[str, Any]:
     raw = base64.b64decode(contents.split(",", 1)[1])
     if len(raw) > config.MAX_UPLOAD_BYTES:
         raise ValueError(
@@ -669,34 +794,138 @@ def _upload_and_start(contents: str, filename: str) -> Tuple[Dict[str, Any], str
                 config.MAX_UPLOAD_BYTES // (1024 * 1024)
             )
         )
-    safe_name = _safe_filename(filename)
-    upload_id = uuid.uuid4().hex
-    upload_path = "{}/{}/{}".format(config.UPLOAD_PREFIX, upload_id, safe_name)
-    folder = _get_folder()
-    folder.upload_stream(upload_path, io.BytesIO(raw))
-    pointer = {
-        "path": upload_path,
-        "original_name": filename,
-        "uploaded_at": datetime.now().isoformat(timespec="seconds"),
-        "run_id": upload_id,
-    }
-    folder.upload_stream(
-        config.LATEST_POINTER,
-        io.BytesIO(json.dumps(pointer, ensure_ascii=False).encode("utf-8")),
-    )
 
+    content_hash = hashlib.sha256(raw).hexdigest()
+    safe_name = _safe_filename(filename)
+    folder = _get_folder()
     project = _get_project()
-    try:
-        builder = project.new_job(config.BUILD_JOB_TYPE)
-        builder.with_output(config.OUTPUT_DATASET, object_type="DATASET")
-        builder.with_output(config.STATUS_DATASET, object_type="DATASET")
-        job = builder.start()
-    except (AttributeError, TypeError):
-        job = project.get_dataset(config.OUTPUT_DATASET).build(
-            job_type=config.BUILD_JOB_TYPE,
-            wait=False,
+
+    with START_LOCK:
+        state = _read_job_state(folder) or {}
+        same_hash = state.get("content_hash") == content_hash
+        now = datetime.now()
+        now_text = now.isoformat(timespec="seconds")
+
+        if same_hash:
+            job_id = state.get("job_id")
+            if job_id:
+                dataiku_state = None
+                job_status = None
+                try:
+                    job = project.get_job(job_id)
+                    job_status = job.get_status()
+                    dataiku_state = _job_state(job_status)
+                except Exception:
+                    dataiku_state = None
+                if dataiku_state and dataiku_state not in (
+                    "DONE",
+                    "FAILED",
+                    "ABORTED",
+                ):
+                    return _job_info(state, reused=True, status="running")
+                if dataiku_state == "DONE":
+                    if not state.get("finished_at"):
+                        state["status"] = "done"
+                        state["finished_at"] = (
+                            _job_end_text(job_status) if job_status else None
+                        ) or now_text
+                        state["updated_at"] = now_text
+                        _write_job_state(folder, state)
+                    if not force and _within_window(state, now):
+                        return _job_info(state, reused=True, status="done")
+            elif (
+                state.get("status") == "starting"
+                and _recent(state, now, config.STALE_STARTING_SECONDS)
+            ):
+                raise RuntimeError(
+                    "El análisis está iniciando. Espera unos segundos."
+                )
+        else:
+            active = False
+            if state.get("job_id"):
+                try:
+                    active = _job_state(
+                        project.get_job(state["job_id"]).get_status()
+                    ) not in ("DONE", "FAILED", "ABORTED")
+                except Exception:
+                    active = False
+            starting = (
+                state.get("status") == "starting"
+                and _recent(state, now, config.STALE_STARTING_SECONDS)
+            )
+            if active or starting:
+                raise RuntimeError(
+                    "Ya hay un análisis en curso. Espera a que termine."
+                )
+
+        if _has_running_output_job(project):
+            raise RuntimeError(
+                "Ya hay un análisis en curso. Espera a que termine."
+            )
+
+        upload_id = uuid.uuid4().hex
+        upload_path = "{}/{}/{}".format(
+            config.UPLOAD_PREFIX, content_hash[:16], safe_name
         )
-    return pointer, job.id
+        folder.upload_stream(upload_path, io.BytesIO(raw))
+        pointer = {
+            "path": upload_path,
+            "original_name": filename,
+            "uploaded_at": now_text,
+            "run_id": upload_id,
+            "content_hash": content_hash,
+        }
+        folder.upload_stream(
+            config.LATEST_POINTER,
+            io.BytesIO(
+                json.dumps(pointer, ensure_ascii=False).encode("utf-8")
+            ),
+        )
+
+        state = {
+            "content_hash": content_hash,
+            "job_id": None,
+            "file_path": upload_path,
+            "file_name": filename,
+            "status": "starting",
+            "created_at": now_text,
+            "updated_at": now_text,
+            "finished_at": None,
+        }
+        _write_job_state(folder, state)
+
+        try:
+            builder = project.new_job(config.BUILD_JOB_TYPE)
+            builder.with_output(config.OUTPUT_DATASET, object_type="DATASET")
+            builder.with_output(config.STATUS_DATASET, object_type="DATASET")
+            job = builder.start()
+        except (AttributeError, TypeError):
+            try:
+                job = project.get_dataset(config.OUTPUT_DATASET).build(
+                    job_type=config.BUILD_JOB_TYPE,
+                    wait=False,
+                )
+            except Exception:
+                state["status"] = "failed"
+                state["updated_at"] = _now_text()
+                state["finished_at"] = state["updated_at"]
+                _write_job_state(folder, state)
+                raise
+        except Exception:
+            state["status"] = "failed"
+            state["updated_at"] = _now_text()
+            state["finished_at"] = state["updated_at"]
+            _write_job_state(folder, state)
+            raise
+
+        state["job_id"] = job.id
+        state["status"] = "running"
+        state["updated_at"] = _now_text()
+        try:
+            _write_job_state(folder, state)
+        except Exception:
+            pass
+        return _job_info(state, reused=False, status="running")
 
 
 def _job_state(status: Dict[str, Any]) -> str:
@@ -807,7 +1036,7 @@ def _render(
     groups: Optional[List[str]],
     exclude_peak: bool,
 ) -> List[Any]:
-    filtered = parsing.apply_filters(
+    filtered = duckdb_engine.apply_filters(
         frame, start_date, end_date, priorities, apps, groups
     )
     if filtered.empty:
@@ -829,7 +1058,7 @@ def _render(
             False,
         ]
 
-    kpis = parsing.make_kpis(filtered)
+    kpis = duckdb_engine.make_kpis(filtered)
     figures = [
         charts.daily_figure(filtered, exclude_peak=exclude_peak),
         charts.priority_figure(filtered),
@@ -849,7 +1078,7 @@ def _render(
         _fmt_decimal(kpis["reassign_avg"]),
         _fmt_int(kpis["groups"]),
         *figures,
-        parsing.table_records(filtered),
+        duckdb_engine.table_records(filtered),
         "{:,} de {:,} registros".format(len(filtered), len(frame)),
         parsing.analysis_meta(filtered, source),
         False,
@@ -894,17 +1123,37 @@ def _triggered_id() -> Optional[str]:
 def register_callbacks(dash_app) -> None:
     @dash_app.callback(
         Output("upload-filename", "children"),
-        Output("btn-analyze", "disabled"),
         Input("upload-data", "filename"),
         prevent_initial_call=True,
     )
     def show_selected_file(filename):
         if not filename:
-            return "Ningún archivo seleccionado", True
+            return "Ningún archivo seleccionado"
         valid = filename.lower().endswith((".csv", ".xlsx"))
         if not valid:
-            return "{} · formato no soportado; usa CSV o XLSX".format(filename), True
-        return filename, False
+            return "{} · formato no soportado; usa CSV o XLSX".format(filename)
+        return filename
+
+    @dash_app.callback(
+        Output("btn-analyze", "disabled"),
+        Input("upload-data", "filename"),
+        Input("dataset-store", "data"),
+        prevent_initial_call=True,
+    )
+    def toggle_analyze_button(filename, store):
+        valid = bool(filename) and filename.lower().endswith((".csv", ".xlsx"))
+        running = bool(store) and store.get("status") == "running"
+        return (not valid) or running
+
+    @dash_app.callback(
+        Output("force-reprocess", "value"),
+        Input("dataset-store", "data"),
+        prevent_initial_call=True,
+    )
+    def reset_force_reprocess(store):
+        if store and store.get("status") == "running":
+            return []
+        return no_update
 
     @dash_app.callback(
         Output("dataset-store", "data"),
@@ -942,6 +1191,7 @@ def register_callbacks(dash_app) -> None:
         State("upload-data", "contents"),
         State("upload-data", "filename"),
         State("dataset-store", "data"),
+        State("force-reprocess", "value"),
         prevent_initial_call=True,
     )
     def main_callback(
@@ -956,6 +1206,7 @@ def register_callbacks(dash_app) -> None:
         contents,
         filename,
         store,
+        force_value,
     ):
         triggered = _triggered_id()
         store = store or {}
@@ -967,17 +1218,20 @@ def register_callbacks(dash_app) -> None:
                 return _error_outputs(
                     "Selecciona un archivo CSV o XLSX antes de continuar.", store
                 )
+            force = "force" in (force_value or [])
             try:
-                pointer, job_id = _upload_and_start(contents, filename)
+                info = _upload_and_start(contents, filename, force=force)
             except Exception as exc:
                 return _error_outputs(
                     "No se pudo iniciar el procesamiento: {}".format(exc), store
                 )
             new_store = {
                 "status": "running",
-                "job_id": job_id,
-                "file_name": pointer.get("original_name"),
-                "upload_path": pointer.get("path"),
+                "job_id": info.get("job_id"),
+                "file_name": info.get("file_name"),
+                "upload_path": info.get("file_path"),
+                "content_hash": info.get("content_hash"),
+                "reused": info.get("reused", False),
                 "started_at_epoch": time.time(),
                 "started_at": datetime.now().isoformat(timespec="seconds"),
             }
@@ -1013,6 +1267,7 @@ def register_callbacks(dash_app) -> None:
             if state not in ("DONE", "FAILED", "ABORTED"):
                 return _running_outputs()
             if state != "DONE":
+                _mark_job_state(store, "failed")
                 return _error_outputs(
                     _job_error_message(job, state, store), store
                 )
@@ -1023,9 +1278,11 @@ def register_callbacks(dash_app) -> None:
                     "upload_path"
                 )
                 if status_code == "FAILED" and status_matches:
+                    _mark_job_state(store, "failed")
                     message = status.get("message") or "El procesamiento falló."
                     return _error_outputs(message, store)
                 frame = _read_output()
+                _mark_job_state(store, "done")
                 _cache_set(store.get("job_id"), frame)
                 new_store = dict(store)
                 new_store["status"] = "done"
@@ -1077,6 +1334,27 @@ def register_callbacks(dash_app) -> None:
         return _no_updates(4) + dash_outputs
 
     @dash_app.callback(
+        Output("filter-priority", "options"),
+        Output("filter-app", "options"),
+        Output("filter-group", "options"),
+        Input("dataset-store", "data"),
+        prevent_initial_call=True,
+    )
+    def populate_filter_options(store):
+        if not store or store.get("status") != "done":
+            return no_update, no_update, no_update
+        try:
+            frame = _load_cached_or_dataset(store)
+            options = duckdb_engine.filter_options(frame)
+        except Exception:
+            return no_update, no_update, no_update
+        return (
+            [{"label": value, "value": value} for value in options["priorities"]],
+            [{"label": value, "value": value} for value in options["apps"]],
+            [{"label": value, "value": value} for value in options["groups"]],
+        )
+
+    @dash_app.callback(
         Output("filter-dates", "start_date"),
         Output("filter-dates", "end_date"),
         Output("filter-priority", "value"),
@@ -1112,7 +1390,7 @@ def register_callbacks(dash_app) -> None:
             frame = _load_cached_or_dataset(store)
         except Exception:
             raise PreventUpdate
-        filtered = parsing.apply_filters(
+        filtered = duckdb_engine.apply_filters(
             frame, start_date, end_date, priorities, apps, groups
         )
         if filtered.empty:

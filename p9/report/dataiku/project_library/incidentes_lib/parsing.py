@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -80,9 +82,60 @@ def _clean_columns(columns: List[Any]) -> List[str]:
     return cleaned
 
 
+def _duckdb_read_csv(contents: bytes, filename: str) -> Optional[pd.DataFrame]:
+    """Intenta leer un CSV con DuckDB. Devuelve None si no es posible."""
+    try:
+        import duckdb
+    except Exception:
+        return None
+
+    suffix = os.path.splitext(filename)[1] or ".csv"
+    handle, path = tempfile.mkstemp(suffix=suffix)
+    connection = None
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(contents)
+
+        connection = duckdb.connect(database=":memory:")
+        literal = path.replace("\\", "/").replace("'", "''")
+        for encoding in ("utf-8", "latin-1"):
+            for separator in (None, ";"):
+                options = [
+                    "header = true",
+                    "sample_size = -1",
+                    "ignore_errors = true",
+                    "encoding = '{}'".format(encoding),
+                ]
+                if separator:
+                    options.append("delim = '{}'".format(separator))
+                sql = "SELECT * FROM read_csv_auto('{}', {})".format(
+                    literal, ", ".join(options)
+                )
+                try:
+                    frame = connection.execute(sql).df()
+                except Exception:
+                    continue
+                if frame is not None and len(frame.columns) > 0:
+                    return frame
+        return None
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _read_bytes(contents: bytes, filename: str) -> pd.DataFrame:
     lower = filename.lower()
     if lower.endswith(".csv") or lower.endswith(".txt"):
+        duck_frame = _duckdb_read_csv(contents, filename)
+        if duck_frame is not None:
+            return duck_frame
         last_error: Optional[Exception] = None
         for encoding in ("utf-8-sig", "utf-8", "latin-1"):
             try:

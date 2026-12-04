@@ -62,6 +62,7 @@ def _write_status(
                 "message": message[:2000],
                 "file_name": pointer.get("original_name"),
                 "file_path": pointer.get("path"),
+                "content_hash": pointer.get("content_hash"),
                 "run_id": pointer.get("run_id"),
                 "uploaded_at": pointer.get("uploaded_at"),
                 "processed_at": datetime.now().isoformat(timespec="seconds"),

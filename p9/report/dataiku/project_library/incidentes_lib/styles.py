@@ -254,6 +254,23 @@ body {
   font-size: 10px;
 }
 
+.force-reprocess {
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.force-reprocess label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.force-reprocess input[type="checkbox"] {
+  accent-color: var(--red);
+}
+
 .btn-analyze {
   height: 48px;
   padding: 0 26px;

@@ -410,7 +410,8 @@ def _chart(
         labels.show_category_name = False
         labels.font.size = Pt(9)
         labels.font.color.rgb = TEXTO
-        labels.position = XL_LABEL_POSITION.BEST_FIT
+        if tipo != XL_CHART_TYPE.DOUGHNUT:
+            labels.position = XL_LABEL_POSITION.BEST_FIT
         if colores_puntos:
             for index, punto_color in enumerate(colores_puntos):
                 if index < len(series.points):
@@ -1143,6 +1144,20 @@ _PPT_STYLE_RE = re.compile(
     rb"<p:style\b[^>]*/>|<p:style\b[^>]*>.*?</p:style>", re.DOTALL
 )
 _PPT_JPG_MIME = (b'ContentType="image/jpg"', b'ContentType="image/jpeg"')
+_PPT_DOUGHNUT_RE = re.compile(
+    rb"(<c:doughnutChart\b[^>]*>)(.*?)(</c:doughnutChart>)", re.DOTALL
+)
+_PPT_DLBLPOS_RE = re.compile(
+    rb"<c:dLblPos\b[^>]*/>|<c:dLblPos\b[^>]*>\s*</c:dLblPos>"
+)
+
+
+def _strip_doughnut_dlblpos(match) -> bytes:
+    return (
+        match.group(1)
+        + _PPT_DLBLPOS_RE.sub(b"", match.group(2))
+        + match.group(3)
+    )
 
 
 def _sanitize_pptx(data: bytes) -> bytes:
@@ -1150,6 +1165,8 @@ def _sanitize_pptx(data: bytes) -> bytes:
 
     - Elimina <p:style> de las diapositivas; python-pptx lo inyecta en cada
       forma con ``effectRef idx="2"`` y PowerPoint pide reparar el archivo.
+    - Elimina <c:dLblPos> de los graficos de doughnut; para ese tipo de grafico
+      la especificacion (MS-OI29500) prohibe dLblPos y PowerPoint repara.
     - Corrige el MIME ``image/jpg`` (no oficial) a ``image/jpeg``.
     """
     try:
@@ -1169,6 +1186,13 @@ def _sanitize_pptx(data: bytes) -> bytes:
                     and item.filename.endswith(".xml")
                 ):
                     contenido = _PPT_STYLE_RE.sub(b"", contenido)
+                elif (
+                    item.filename.startswith("ppt/charts/chart")
+                    and item.filename.endswith(".xml")
+                ):
+                    contenido = _PPT_DOUGHNUT_RE.sub(
+                        _strip_doughnut_dlblpos, contenido
+                    )
                 destino.writestr(item, contenido)
     except Exception:
         return data

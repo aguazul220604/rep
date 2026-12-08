@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import io
+import re
+import zipfile
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -1137,6 +1139,42 @@ def _anexo(prs: Presentation, metadata: Dict[str, Any], frame: pd.DataFrame, num
     )
 
 
+_PPT_STYLE_RE = re.compile(
+    rb"<p:style\b[^>]*/>|<p:style\b[^>]*>.*?</p:style>", re.DOTALL
+)
+_PPT_JPG_MIME = (b'ContentType="image/jpg"', b'ContentType="image/jpeg"')
+
+
+def _sanitize_pptx(data: bytes) -> bytes:
+    """Quita disparadores de reparacion de PowerPoint.
+
+    - Elimina <p:style> de las diapositivas; python-pptx lo inyecta en cada
+      forma con ``effectRef idx="2"`` y PowerPoint pide reparar el archivo.
+    - Corrige el MIME ``image/jpg`` (no oficial) a ``image/jpeg``.
+    """
+    try:
+        origen = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return data
+
+    buffer = io.BytesIO()
+    try:
+        with origen, zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as destino:
+            for item in origen.infolist():
+                contenido = origen.read(item.filename)
+                if item.filename == "[Content_Types].xml":
+                    contenido = contenido.replace(_PPT_JPG_MIME[0], _PPT_JPG_MIME[1])
+                elif (
+                    item.filename.startswith("ppt/slides/slide")
+                    and item.filename.endswith(".xml")
+                ):
+                    contenido = _PPT_STYLE_RE.sub(b"", contenido)
+                destino.writestr(item, contenido)
+    except Exception:
+        return data
+    return buffer.getvalue()
+
+
 def construir_ppt(
     frame: pd.DataFrame,
     metadata: Optional[Dict[str, Any]] = None,
@@ -1187,7 +1225,7 @@ def construir_ppt(
 
     buffer = io.BytesIO()
     prs.save(buffer)
-    return buffer.getvalue()
+    return _sanitize_pptx(buffer.getvalue())
 
 
 def construir_excel(frame: pd.DataFrame, metadata: Optional[Dict[str, Any]] = None) -> bytes:

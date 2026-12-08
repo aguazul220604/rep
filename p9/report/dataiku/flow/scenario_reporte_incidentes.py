@@ -55,6 +55,21 @@ def _destinatarios(scenario: Scenario) -> str:
     )
 
 
+def _folder_item(folder_id: str, path: str) -> Dict[str, Any]:
+    return {
+        "type": "FOLDER_ITEM",
+        "params": {
+            "folderId": folder_id,
+            "attachedItemPath": str(path).lstrip("/"),
+        },
+    }
+
+
+def _validar_adjunto(folder, path: str) -> None:
+    with folder.get_download_stream(path) as stream:
+        stream.read(1)
+
+
 def _fmt_int(valor: Any) -> str:
     if valor is None:
         return "—"
@@ -131,22 +146,22 @@ def main() -> None:
                 )
             )
 
+        for ruta in (latest["ppt_path"], latest["xlsx_path"]):
+            _validar_adjunto(folder, ruta)
+
+        folder_id = folder.get_info()["id"]
         adjuntos = [
-            {
-                "type": "FOLDER_ITEM",
-                "params": {
-                    "folderId": config.REPORT_FOLDER_ID,
-                    "attachedItemPath": latest["ppt_path"],
-                },
-            },
-            {
-                "type": "FOLDER_ITEM",
-                "params": {
-                    "folderId": config.REPORT_FOLDER_ID,
-                    "attachedItemPath": latest["xlsx_path"],
-                },
-            },
+            _folder_item(folder_id, latest["ppt_path"]),
+            _folder_item(folder_id, latest["xlsx_path"]),
         ]
+        print(
+            "Adjuntos: folderId={} ppt={} xlsx={}".format(
+                folder_id,
+                adjuntos[0]["params"]["attachedItemPath"],
+                adjuntos[1]["params"]["attachedItemPath"],
+            )
+        )
+
         asunto = "Reporte de incidentes · {}".format(latest.get("periodo", ""))
         sender = Scenario().get_message_sender(config.REPORT_EMAIL_CHANNEL)
         sender.send(
@@ -154,6 +169,7 @@ def main() -> None:
             message=_mensaje(latest),
             recipient=destinatarios,
             attachments=adjuntos,
+            sendAsHTML=True,
         )
 
         _escribir_estado(

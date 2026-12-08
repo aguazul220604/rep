@@ -550,3 +550,76 @@ def analysis_meta(frame: pd.DataFrame, source: str) -> str:
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def cargar(ruta: Any) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Lee un CSV/XLSX desde disco y devuelve el frame normalizado y metadatos."""
+    ruta_normalizada = os.fspath(ruta)
+    with open(ruta_normalizada, "rb") as stream:
+        contenido = stream.read()
+    return read_dataset(contenido, os.path.basename(ruta_normalizada))
+
+
+def cargar_bytes(
+    contenido: bytes, nombre: str
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """Lee un CSV/XLSX en memoria y devuelve el frame normalizado y metadatos."""
+    return read_dataset(contenido, nombre)
+
+
+def a_csv(frame: pd.DataFrame, index: bool = False) -> bytes:
+    """Serializa un frame a CSV UTF-8 con BOM (compatible con Excel)."""
+    return frame.to_csv(index=index).encode("utf-8-sig")
+
+
+def a_excel(frame: pd.DataFrame, metadata: Dict[str, Any]) -> bytes:
+    """Reutiliza el exportador Excel existente y devuelve los bytes."""
+    buffer = export_excel(frame, metadata)
+    return buffer.getvalue()
+
+
+def export_tabular_excel(
+    frame: pd.DataFrame, source: str = ""
+) -> io.BytesIO:
+    """Exporta cualquier frame a Excel sin exigir el esquema del reporte."""
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    resumen = pd.DataFrame(
+        {
+            "Indicador": ["Archivo", "Filas", "Columnas"],
+            "Valor": [
+                source or "",
+                "{:,}".format(len(frame)),
+                int(len(frame.columns)),
+            ],
+        }
+    )
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        frame.to_excel(writer, sheet_name="Resultado", index=False)
+        resumen.to_excel(writer, sheet_name="Resumen", index=False)
+
+        workbook = writer.book
+        header_fill = PatternFill("solid", fgColor="003B49")
+        header_font = Font(bold=True, color="FFFFFF")
+        for worksheet in workbook.worksheets:
+            worksheet.freeze_panes = "A2"
+            worksheet.auto_filter.ref = worksheet.dimensions
+            for cell in worksheet[1]:
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(vertical="center")
+            for column_cells in worksheet.columns:
+                max_length = max(
+                    len(str(cell.value)) if cell.value is not None else 0
+                    for cell in column_cells
+                )
+                letter = get_column_letter(column_cells[0].column)
+                worksheet.column_dimensions[letter].width = min(
+                    max(max_length + 2, 12), 60
+                )
+
+    buffer.seek(0)
+    return buffer
+

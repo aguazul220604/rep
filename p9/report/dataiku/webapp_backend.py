@@ -18,11 +18,13 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from dash import (
+    ALL,
     Input,
     Output,
     State,
@@ -34,7 +36,7 @@ from dash import (
 )
 from dash.exceptions import PreventUpdate
 
-from incidentes_lib import charts, config, duckdb_engine, parsing, styles
+from incidentes_lib import charts, config, duckdb_engine, parsing, pasos, pipeline, styles
 
 
 MESES_ES = {
@@ -61,11 +63,57 @@ DIAS_ES = [
     "domingo",
 ]
 
-DASH_OUTPUT_COUNT = 20
-MAIN_OUTPUT_COUNT = 24
+DASH_OUTPUT_COUNT = 21
+MAIN_OUTPUT_COUNT = 25
 CACHE: Dict[str, Any] = {"job_id": None, "frame": None}
 START_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
+
+PIPELINE_CACHE: "OrderedDict[str, Any]" = OrderedDict()
+PIPELINE_CACHE_LOCK = threading.Lock()
+PIPELINE_CACHE_LIMIT = 4
+
+DASHBOARD_REQUIRED_COLUMNS = {
+    "opened_at",
+    "opened_date",
+    "priority",
+    "contact_type",
+    "app",
+    "assignment_group",
+    "mttr_hours",
+    "resolution_category",
+    "tsa",
+    "reassignment_count",
+    "weekday_num",
+    "hour",
+    "is_closed",
+}
+
+TABLE_REQUIRED_COLUMNS = {
+    "number",
+    "short_description",
+    "app",
+    "priority",
+    "assignment_group",
+    "contact_type",
+    "opened_at",
+    "mttr_hours",
+    "resolution_category",
+    "tsa",
+    "city",
+}
+
+CATALOGO = {entrada["op"]: entrada for entrada in pasos.catalogo()}
+OPCIONES_CATALOGO = [
+    {"label": entrada["etiqueta"], "value": entrada["op"]}
+    for entrada in sorted(pasos.catalogo(), key=lambda item: item["etiqueta"])
+    if entrada["op"] not in ("sql", "unir")
+]
+MODOS = [
+    {"label": "Bloqueado", "value": "bloqueado"},
+    {"label": "Parametrizado", "value": "parametrizado"},
+    {"label": "Libre", "value": "libre"},
+]
 
 INDEX_TEMPLATE = """<!DOCTYPE html>
 <html>
@@ -147,6 +195,583 @@ def _chart_card(
             ),
             children,
         ],
+    )
+
+
+def _parametros_catalogo(op: str) -> List[Dict[str, Any]]:
+    entrada = CATALOGO.get(op) or {}
+    return entrada.get("parametros") or []
+
+
+def _widget_param(op: str, nombre: str) -> str:
+    for meta in _parametros_catalogo(op):
+        if meta.get("nombre") == nombre:
+            return meta.get("widget") or meta.get("tipo") or "valor"
+    return "valor"
+
+
+def _defaults_paso(op: str) -> Dict[str, Any]:
+    defaults: Dict[str, Any] = {}
+    for meta in _parametros_catalogo(op):
+        valor = meta.get("default")
+        if valor not in (None, "", [], {}):
+            defaults[meta["nombre"]] = valor
+    return defaults
+
+
+def _nuevo_paso(op: str) -> Dict[str, Any]:
+    entrada = CATALOGO.get(op) or {}
+    return {
+        "id": uuid.uuid4().hex[:8],
+        "op": op,
+        "etiqueta": entrada.get("etiqueta") or op,
+        "params": _defaults_paso(op),
+    }
+
+
+def _modo_permite(modo: str, accion: str) -> bool:
+    reglas = {
+        "bloqueado": set(),
+        "parametrizado": {"editar"},
+        "libre": {"editar", "agregar", "eliminar", "reordenar"},
+    }
+    return accion in reglas.get(str(modo or "libre").lower(), reglas["libre"])
+
+
+def _id_param(paso_id: str, nombre: str) -> Dict[str, str]:
+    return {"type": "p", "paso": paso_id, "param": nombre}
+
+
+def _id_dir(paso_id: str, nombre: str) -> Dict[str, str]:
+    return {"type": "dir", "paso": paso_id, "param": nombre}
+
+
+def _id_accion(paso_id: str, accion: str) -> Dict[str, str]:
+    return {"type": "accion", "paso": paso_id, "accion": accion}
+
+
+def _valor_orden(valor: Any):
+    columnas: List[str] = []
+    direccion = "asc"
+    if isinstance(valor, list):
+        for item in valor:
+            if isinstance(item, dict):
+                columna = item.get("columna") or item.get("col")
+                if columna:
+                    columnas.append(str(columna))
+                sentido = str(item.get("orden") or "asc").lower()
+                if sentido in ("desc", "descendente", "d", "-1", "descend"):
+                    direccion = "desc"
+            elif item:
+                columnas.append(str(item))
+    elif isinstance(valor, str) and valor:
+        columnas = [valor]
+    return columnas, direccion
+
+
+def _coerce_param(widget: str, valor: Any) -> Any:
+    if widget in ("columnas", "lista"):
+        if isinstance(valor, list):
+            return [str(item) for item in valor if str(item).strip()]
+        if isinstance(valor, str):
+            return [item.strip() for item in valor.split(",") if item.strip()]
+        return []
+    if widget == "agg":
+        if isinstance(valor, (dict, list)):
+            return valor
+        if valor is None or str(valor).strip() == "":
+            return {}
+        try:
+            data = json.loads(valor)
+        except Exception:
+            return str(valor)
+        return data if isinstance(data, (dict, list)) else str(valor)
+    if widget == "mapa":
+        if isinstance(valor, dict):
+            return valor
+        if valor is None or str(valor).strip() == "":
+            return {}
+        try:
+            data = json.loads(valor)
+        except Exception:
+            return str(valor)
+        return data if isinstance(data, dict) else str(valor)
+    if widget == "numero":
+        if valor is None or valor == "":
+            return None
+        try:
+            return int(valor)
+        except (TypeError, ValueError):
+            try:
+                return float(valor)
+            except (TypeError, ValueError):
+                return valor
+    return valor
+
+
+def _opciones_columnas(columnas: List[str]) -> List[Dict[str, str]]:
+    return [{"label": str(columna), "value": str(columna)} for columna in columnas]
+
+
+def _frame_dataset(store: Optional[Dict[str, Any]]):
+    if not store or store.get("status") != "done":
+        return None
+    try:
+        return _load_cached_or_dataset(store)
+    except Exception:
+        return None
+
+
+def _columnas_dataset(store: Optional[Dict[str, Any]]) -> List[str]:
+    frame = _frame_dataset(store)
+    return list(frame.columns) if frame is not None else []
+
+
+def _validar_pasos(lista, columnas, frame=None):
+    if not lista:
+        return []
+    try:
+        return pipeline.validar_cadena(lista, columnas, frame=frame)
+    except Exception:
+        return []
+
+
+def _cadena_con_sql(lista, sql_store, modo):
+    cadena = [dict(paso) for paso in (lista or [])]
+    if str(modo or "").lower() != "libre":
+        return cadena
+    sql_store = sql_store or {}
+    if not sql_store.get("activo"):
+        return cadena
+    consulta = str(sql_store.get("consulta") or "").strip()
+    if not consulta:
+        return cadena
+    cadena.append(
+        {
+            "id": "sql-libre",
+            "op": "sql",
+            "etiqueta": "SQL libre",
+            "params": {"consulta": consulta},
+        }
+    )
+    return cadena
+
+
+def _sql_estado(resultado) -> str:
+    if not resultado:
+        return "Escribe una consulta y presiona Validar SQL."
+    if resultado.get("ok"):
+        return "Consulta válida."
+    errores = resultado.get("errores") or []
+    return "Consulta con error: " + " | ".join(str(error) for error in errores)
+
+
+def _sql_columnas(resultado) -> str:
+    if not resultado or not resultado.get("ok"):
+        return ""
+    columnas = resultado.get("columnas") or []
+    if not columnas:
+        return "Columnas: (sin inferir)"
+    return "Columnas: " + ", ".join(str(columna) for columna in columnas)
+
+
+def _hash_pasos(cadena) -> str:
+    payload = json.dumps(
+        cadena or [], sort_keys=True, ensure_ascii=False, default=str
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _pipeline_clave(store, cadena) -> str:
+    datos = str(
+        (store or {}).get("content_hash")
+        or (store or {}).get("job_id")
+        or "sin-datos"
+    )
+    return "{0}:{1}".format(datos, _hash_pasos(cadena))
+
+
+def _pipeline_cache_get(clave):
+    if not clave:
+        return None
+    with PIPELINE_CACHE_LOCK:
+        frame = PIPELINE_CACHE.get(clave)
+        if frame is not None:
+            PIPELINE_CACHE.move_to_end(clave)
+        return frame
+
+
+def _pipeline_cache_set(clave, frame):
+    if not clave or frame is None:
+        return
+    with PIPELINE_CACHE_LOCK:
+        PIPELINE_CACHE[clave] = frame
+        PIPELINE_CACHE.move_to_end(clave)
+        while len(PIPELINE_CACHE) > PIPELINE_CACHE_LIMIT:
+            PIPELINE_CACHE.popitem(last=False)
+
+
+def _dashboard_compatible(frame) -> bool:
+    return DASHBOARD_REQUIRED_COLUMNS.issubset(set(frame.columns))
+
+
+def _table_compatible(frame) -> bool:
+    return TABLE_REQUIRED_COLUMNS.issubset(set(frame.columns))
+
+
+def _apply_filters_safe(
+    frame, start_date, end_date, priorities, apps, groups
+):
+    columnas = set(frame.columns)
+    try:
+        return duckdb_engine.apply_filters(
+            frame,
+            start_date if "opened_at" in columnas else None,
+            end_date if "opened_at" in columnas else None,
+            priorities if "priority" in columnas else None,
+            apps if "app" in columnas else None,
+            groups if "assignment_group" in columnas else None,
+        )
+    except Exception:
+        return frame.copy()
+
+
+def _generic_table_columns(frame):
+    return [{"name": str(columna), "id": str(columna)} for columna in frame.columns]
+
+
+def _generic_table_records(frame, limit=500):
+    vista = frame.head(limit).copy()
+    for columna in vista.columns:
+        if pd.api.types.is_datetime64_any_dtype(vista[columna]):
+            vista[columna] = vista[columna].dt.strftime("%Y-%m-%d %H:%M")
+    vista = vista.astype(object).where(pd.notna(vista), None)
+    return vista.to_dict("records")
+
+
+def _analysis_valido(store, analysis) -> bool:
+    if not analysis or not analysis.get("activo"):
+        return False
+    datos = str(
+        (store or {}).get("content_hash")
+        or (store or {}).get("job_id")
+        or ""
+    )
+    return bool(datos) and analysis.get("hash_datos") == datos
+
+
+def _frame_para_render(store, analysis):
+    if _analysis_valido(store, analysis):
+        frame = _pipeline_cache_get((analysis or {}).get("hash"))
+        if frame is not None:
+            return frame
+        try:
+            base = _load_cached_or_dataset(store)
+            resultado = pipeline.ejecutar(
+                base,
+                (analysis or {}).get("pasos") or [],
+                list(base.columns),
+            )
+            resultado = _normalize_output(resultado)
+            _pipeline_cache_set((analysis or {}).get("hash"), resultado)
+            return resultado
+        except Exception:
+            pass
+    return _load_cached_or_dataset(store)
+
+
+def _componente_param(meta, widget, valor, opciones, paso_id, editable):
+    componente_id = _id_param(paso_id, meta["nombre"])
+    disabled = not editable
+
+    if widget == "columna":
+        if opciones:
+            return dcc.Dropdown(
+                id=componente_id,
+                options=opciones,
+                value=valor if isinstance(valor, str) or valor is None else str(valor),
+                disabled=disabled,
+                className="dark-dropdown",
+                clearable=True,
+            )
+        return dcc.Input(
+            id=componente_id,
+            value=valor if valor is not None else "",
+            disabled=disabled,
+            className="step-input",
+            type="text",
+        )
+
+    if widget == "columnas":
+        if opciones:
+            valores = valor if isinstance(valor, list) else ([valor] if valor else [])
+            return dcc.Dropdown(
+                id=componente_id,
+                options=opciones,
+                value=[str(item) for item in valores if item],
+                multi=True,
+                disabled=disabled,
+                className="dark-dropdown",
+            )
+        texto = ", ".join(str(item) for item in valor) if isinstance(valor, list) else (valor or "")
+        return dcc.Input(
+            id=componente_id,
+            value=texto,
+            disabled=disabled,
+            className="step-input",
+            type="text",
+        )
+
+    if widget == "lista":
+        texto = ", ".join(str(item) for item in valor) if isinstance(valor, list) else (valor or "")
+        return dcc.Input(
+            id=componente_id,
+            value=texto,
+            disabled=disabled,
+            className="step-input",
+            type="text",
+        )
+
+    if widget == "opcion":
+        opciones_meta = [
+            {"label": str(opcion), "value": opcion}
+            for opcion in (meta.get("opciones") or [])
+        ]
+        return dcc.Dropdown(
+            id=componente_id,
+            options=opciones_meta,
+            value=valor,
+            disabled=disabled,
+            className="dark-dropdown",
+            clearable=False,
+        )
+
+    if widget == "numero":
+        return dcc.Input(
+            id=componente_id,
+            value=valor,
+            disabled=disabled,
+            className="step-input",
+            type="number",
+        )
+
+    if widget == "expresion":
+        return dcc.Textarea(
+            id=componente_id,
+            value=valor or "",
+            disabled=disabled,
+            className="step-textarea",
+        )
+
+    if widget in ("agg", "mapa"):
+        texto = (
+            json.dumps(valor, ensure_ascii=False, indent=2)
+            if isinstance(valor, (dict, list))
+            else (valor or "")
+        )
+        return dcc.Textarea(
+            id=componente_id,
+            value=texto,
+            disabled=disabled,
+            className="step-textarea",
+        )
+
+    if widget == "orden":
+        columnas, direccion = _valor_orden(valor)
+        if opciones:
+            selector = dcc.Dropdown(
+                id=componente_id,
+                options=opciones,
+                value=columnas,
+                multi=True,
+                disabled=disabled,
+                className="dark-dropdown",
+            )
+        else:
+            selector = dcc.Input(
+                id=componente_id,
+                value=", ".join(columnas),
+                disabled=disabled,
+                className="step-input",
+                type="text",
+            )
+        direccion_input = dcc.Dropdown(
+            id=_id_dir(paso_id, meta["nombre"]),
+            options=[
+                {"label": "Ascendente", "value": "asc"},
+                {"label": "Descendente", "value": "desc"},
+            ],
+            value=direccion,
+            clearable=False,
+            disabled=disabled,
+            className="dark-dropdown step-dir",
+        )
+        return html.Div(
+            className="step-order",
+            children=[selector, direccion_input],
+        )
+
+    if widget == "fuente":
+        return dcc.Input(
+            id=componente_id,
+            value=valor or "",
+            disabled=disabled,
+            className="step-input",
+            type="text",
+        )
+
+    return dcc.Input(
+        id=componente_id,
+        value="" if valor is None else str(valor),
+        disabled=disabled,
+        className="step-input",
+        type="text",
+    )
+
+
+def _form_paso(paso, entrada_columnas, modo):
+    op = paso.get("op")
+    params = paso.get("params") or {}
+    paso_id = paso.get("id")
+    opciones = _opciones_columnas(entrada_columnas)
+    editable = _modo_permite(modo, "editar")
+    campos = []
+    for meta in _parametros_catalogo(op):
+        widget = meta.get("widget") or meta.get("tipo") or "valor"
+        valor = params.get(meta["nombre"], meta.get("default"))
+        children = [
+            html.Label(meta.get("etiqueta") or meta["nombre"], className="step-label"),
+            _componente_param(meta, widget, valor, opciones, paso_id, editable),
+        ]
+        if meta.get("ayuda"):
+            children.append(html.Span(meta["ayuda"], className="step-help"))
+        campos.append(html.Div(className="step-field", children=children))
+    return html.Div(className="step-form", children=campos)
+
+
+def _resumen_pasos(lista, reporte, modo) -> str:
+    if not lista:
+        return "Sin pasos. Agrega uno desde el catálogo para comenzar."
+    ok = sum(1 for resultado in reporte if resultado.get("ok"))
+    errores = len(reporte) - ok
+    return "{0} pasos · {1} ok · {2} con error · modo {3}".format(
+        len(lista), ok, errores, modo or "libre"
+    )
+
+
+def _indice_paso(lista, paso_id):
+    for indice, paso in enumerate(lista):
+        if paso.get("id") == paso_id:
+            return indice
+    return None
+
+
+def _mismo(valor_a, valor_b) -> bool:
+    return valor_a == valor_b
+
+
+def _step_card(paso, indice, entrada_columnas, resultado, modo, total):
+    paso_id = paso.get("id")
+    ok = bool(resultado and resultado.get("ok"))
+    errores = (resultado or {}).get("errores") or []
+    badge = html.Span(
+        "OK" if ok else "Roto",
+        className="step-badge step-badge--ok" if ok else "step-badge step-badge--error",
+    )
+    acciones = html.Div(
+        className="step-actions",
+        children=[
+            html.Button(
+                "↑",
+                id=_id_accion(paso_id, "subir"),
+                n_clicks=0,
+                className="btn-step",
+                disabled=(not _modo_permite(modo, "reordenar") or indice == 0),
+            ),
+            html.Button(
+                "↓",
+                id=_id_accion(paso_id, "bajar"),
+                n_clicks=0,
+                className="btn-step",
+                disabled=(not _modo_permite(modo, "reordenar") or indice == total - 1),
+            ),
+            html.Button(
+                "Eliminar",
+                id=_id_accion(paso_id, "eliminar"),
+                n_clicks=0,
+                className="btn-step btn-step--danger",
+                disabled=not _modo_permite(modo, "eliminar"),
+            ),
+        ],
+    )
+    children = [
+        html.Div(
+            className="step-card-head",
+            children=[
+                html.Div(
+                    className="step-title",
+                    children=[
+                        html.Span("{0}. ".format(indice + 1)),
+                        html.Span(paso.get("etiqueta") or paso.get("op")),
+                    ],
+                ),
+                html.Div(className="step-meta", children=[badge, acciones]),
+            ],
+        ),
+        _form_paso(paso, entrada_columnas, modo),
+    ]
+    if errores:
+        children.insert(
+            1,
+            html.Ul(
+                className="step-errors",
+                children=[html.Li(error) for error in errores],
+            ),
+        )
+    return html.Div(className="step-card", children=children)
+
+
+def _render_constructor(store, dataset_store, modo, sql_store=None):
+    lista = (store or {}).get("pasos") or []
+    frame = _frame_dataset(dataset_store)
+    columnas = list(frame.columns) if frame is not None else []
+    cadena = _cadena_con_sql(lista, sql_store, modo)
+    reporte = _validar_pasos(cadena, columnas, frame=frame)
+
+    tarjetas = []
+    entrada = columnas
+    for indice, paso in enumerate(lista):
+        resultado = reporte[indice] if indice < len(reporte) else None
+        tarjetas.append(
+            _step_card(paso, indice, entrada, resultado, modo, len(lista))
+        )
+        entrada = (resultado or {}).get("columnas", entrada)
+    if not tarjetas:
+        tarjetas = [
+            html.Div(
+                "Aún no hay pasos. Agrega uno desde el catálogo.",
+                className="steps-empty",
+            )
+        ]
+
+    incluye_sql = len(cadena) > len(lista)
+    resultado_sql = (
+        reporte[len(lista)]
+        if incluye_sql and len(reporte) > len(lista)
+        else None
+    )
+    es_libre = str(modo or "").lower() == "libre"
+    toggle_style = {"display": "block"} if es_libre else {"display": "none"}
+    activo = es_libre and bool((sql_store or {}).get("activo"))
+    panel_style = {"display": "block"} if activo else {"display": "none"}
+
+    return (
+        tarjetas,
+        _resumen_pasos(cadena, reporte, modo),
+        toggle_style,
+        panel_style,
+        _sql_estado(resultado_sql),
+        _sql_columnas(resultado_sql),
     )
 
 
@@ -599,26 +1224,274 @@ def build_layout():
         ],
     )
 
-    tabs = dcc.Tabs(
-        id="area-tabs",
-        value="incidentes",
-        parent_className="area-tabs",
-        className="area-tabs-list",
-        content_className="area-tabs-content",
+    constructor_content = html.Div(
+        className="tab-content",
         children=[
-            dcc.Tab(
-                label="Incidentes",
-                value="incidentes",
-                className="area-tab",
-                selected_className="area-tab--selected",
-                children=incidentes_content,
+            html.Div(
+                className="section-head",
+                children=[
+                    html.H2("Análisis editable"),
+                    html.P(
+                        "Construye la cadena de pasos sin código. La ejecución y "
+                        "las gráficas se conectarán en una fase posterior."
+                    ),
+                ],
             ),
-            dcc.Tab(
-                label="Cambios",
-                value="cambios",
+            html.Div(
+                className="constructor-toolbar",
+                children=[
+                    html.Div(
+                        className="constructor-mode",
+                        children=[
+                            html.Label("Modo", className="filter-label"),
+                            dcc.Dropdown(
+                                id="modo-editor",
+                                options=MODOS,
+                                value="libre",
+                                clearable=False,
+                                className="dark-dropdown",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="constructor-add",
+                        children=[
+                            dcc.Dropdown(
+                                id="nuevo-op",
+                                options=OPCIONES_CATALOGO,
+                                placeholder="Agregar paso...",
+                                className="dark-dropdown",
+                            ),
+                            html.Button(
+                                "Agregar paso",
+                                id="btn-agregar-paso",
+                                n_clicks=0,
+                                className="btn-analyze",
+                            ),
+                            html.Button(
+                                "Limpiar",
+                                id="btn-limpiar-pasos",
+                                n_clicks=0,
+                                className="btn-ghost",
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+            html.Div(
+                className="constructor-exec",
+                children=[
+                    html.Button(
+                        "Ejecutar análisis",
+                        id="btn-ejecutar-analisis",
+                        n_clicks=0,
+                        className="btn-analyze",
+                    ),
+                    html.Button(
+                        "Descargar SQL",
+                        id="btn-descargar-sql",
+                        n_clicks=0,
+                        className="btn-ghost",
+                    ),
+                    html.Button(
+                        "Exportar resultado",
+                        id="btn-exportar-resultado",
+                        n_clicks=0,
+                        className="btn-ghost",
+                    ),
+                    html.Button(
+                        "Volver al dataset base",
+                        id="btn-reset-analisis",
+                        n_clicks=0,
+                        className="btn-ghost",
+                    ),
+                    dcc.Download(id="download-sql"),
+                    dcc.Download(id="download-resultado"),
+                ],
+            ),
+            html.Div(id="analisis-status", className="analisis-status"),
+            html.Div(id="steps-resumen", className="steps-resumen"),
+            html.Div(id="steps-editor", className="steps-editor"),
+            html.Div(
+                id="sql-libre-toggle-wrap",
+                className="sql-toggle",
+                style={"display": "none"},
+                children=[
+                    dcc.Checklist(
+                        id="sql-libre-toggle",
+                        options=[{"label": "SQL libre", "value": "sql"}],
+                        value=[],
+                        className="sql-toggle-control",
+                    )
+                ],
+            ),
+            html.Div(
+                id="sql-libre-panel",
+                className="sql-panel",
+                style={"display": "none"},
+                children=[
+                    html.Label(
+                        "Consulta SQL (usa input o anterior)",
+                        className="step-label",
+                    ),
+                    dcc.Textarea(
+                        id="sql-libre-query",
+                        className="step-textarea sql-textarea",
+                        value="",
+                    ),
+                    html.Div(
+                        className="sql-actions",
+                        children=[
+                            html.Button(
+                                "Validar SQL",
+                                id="btn-validar-sql",
+                                n_clicks=0,
+                                className="btn-analyze",
+                            )
+                        ],
+                    ),
+                    html.Div(id="sql-libre-status", className="sql-status"),
+                    html.Div(
+                        id="sql-libre-columnas", className="sql-columnas"
+                    ),
+                ],
+            ),
+        ],
+    )
+
+    reportes_content = html.Div(
+        className="tab-content",
+        children=[
+            html.Div(
+                className="section-head",
+                children=[
+                    html.H2("Reporte ejecutivo"),
+                    html.P(
+                        "Genera el PowerPoint editable y el Excel del dataset completo "
+                        "y envíalos por correo mediante el escenario de Dataiku."
+                    ),
+                ],
+            ),
+            html.Div(
+                className="report-grid",
+                children=[
+                    html.Div(
+                        className="report-card",
+                        children=[
+                            html.H3("Generación"),
+                            html.P(
+                                "El reporte usa incidentes_limpios y los destinatarios "
+                                "configurados en el escenario (variable "
+                                "reporte_destinatarios)."
+                            ),
+                            html.Button(
+                                "Generar y enviar ahora",
+                                id="btn-generar-reporte",
+                                n_clicks=0,
+                                className="btn-analyze",
+                            ),
+                            html.Div(id="reporte-status", className="analisis-status"),
+                            html.Div(id="reporte-files", className="report-files"),
+                        ],
+                    ),
+                    html.Div(
+                        className="report-card",
+                        children=[
+                            html.H3("Último reporte"),
+                            html.Div(id="reporte-meta", className="report-meta"),
+                            html.Div(
+                                className="report-downloads",
+                                children=[
+                                    html.Button(
+                                        "Descargar PPT",
+                                        id="btn-descargar-ppt",
+                                        n_clicks=0,
+                                        className="btn-download",
+                                        disabled=True,
+                                    ),
+                                    html.Button(
+                                        "Descargar Excel",
+                                        id="btn-descargar-xlsx",
+                                        n_clicks=0,
+                                        className="btn-download",
+                                        disabled=True,
+                                    ),
+                                ],
+                            ),
+                            dcc.Download(id="download-reporte-ppt"),
+                            dcc.Download(id="download-reporte-xlsx"),
+                        ],
+                    ),
+                ],
+            ),
+            html.Div(
+                className="report-note",
+                children=[
+                    html.Span("Programación sugerida: 3 veces por semana."),
+                    html.Span("Adjuntos: PPT editable y Excel de detalle."),
+                    html.Span("Los destinatarios se administran en el escenario."),
+                ],
+            ),
+        ],
+    )
+
+    area_tabs = html.Div(
+        className="area-tabs-list",
+        children=[
+            html.Button(
+                "Incidentes",
+                id="tab-incidentes",
+                n_clicks=0,
+                className="area-tab area-tab--selected",
+            ),
+            html.Button(
+                "Cambios",
+                id="tab-cambios",
+                n_clicks=0,
                 className="area-tab",
-                selected_className="area-tab--selected",
-                children=cambios_content,
+            ),
+            html.Button(
+                "Análisis editable",
+                id="tab-constructor",
+                n_clicks=0,
+                className="area-tab",
+            ),
+            html.Button(
+                "Reportes",
+                id="tab-reportes",
+                n_clicks=0,
+                className="area-tab",
+            ),
+        ],
+    )
+
+    tabs = html.Div(
+        className="area-tabs",
+        children=[
+            area_tabs,
+            html.Div(
+                incidentes_content,
+                id="area-incidentes",
+                className="area-tabs-content",
+                style={"display": "block"},
+            ),
+            html.Div(
+                cambios_content,
+                id="area-cambios",
+                className="area-tabs-content",
+                style={"display": "none"},
+            ),
+            html.Div(
+                constructor_content,
+                id="area-constructor",
+                className="area-tabs-content",
+                style={"display": "none"},
+            ),
+            html.Div(
+                reportes_content,
+                id="area-reportes",
+                className="area-tabs-content",
+                style={"display": "none"},
             ),
         ],
     )
@@ -642,6 +1515,25 @@ def build_layout():
         className="app-shell",
         children=[
             dcc.Store(id="dataset-store"),
+            dcc.Store(id="steps-store", data={"pasos": []}),
+            dcc.Store(id="analysis-store", data={"activo": False}),
+            dcc.Store(
+                id="sql-store",
+                data={
+                    "activo": False,
+                    "consulta": "",
+                    "columnas": [],
+                    "ok": None,
+                    "errores": [],
+                },
+            ),
+            dcc.Store(id="reporte-store", data={"status": "idle"}),
+            dcc.Interval(
+                id="reporte-poll",
+                interval=2000,
+                n_intervals=0,
+                disabled=True,
+            ),
             dcc.Interval(
                 id="poll-interval",
                 interval=config.POLL_INTERVAL_MS,
@@ -678,6 +1570,100 @@ def _get_project():
     import dataiku
 
     return dataiku.api_client().get_default_project()
+
+
+def _get_report_folder():
+    import dataiku
+
+    return dataiku.Folder(config.REPORT_FOLDER_ID)
+
+
+def _get_report_scenario():
+    return _get_project().get_scenario(config.REPORT_SCENARIO_ID)
+
+
+def _read_report_json(folder, path: str) -> Optional[Dict[str, Any]]:
+    try:
+        with folder.get_download_stream(path) as stream:
+            data = json.loads(stream.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _reporte_info() -> Dict[str, Any]:
+    try:
+        folder = _get_report_folder()
+        latest = _read_report_json(folder, config.REPORT_LATEST_POINTER) or {}
+        estado = _read_report_json(folder, config.REPORT_STATE_POINTER) or {}
+        return {"latest": latest, "estado": estado}
+    except Exception:
+        return {"latest": {}, "estado": {}}
+
+
+def _reporte_meta(info: Dict[str, Any]) -> str:
+    latest = info.get("latest") or {}
+    estado = info.get("estado") or {}
+    if not latest:
+        return "Aún no hay un reporte generado."
+    partes = []
+    periodo = latest.get("periodo")
+    if periodo:
+        partes.append("Periodo: {}".format(periodo))
+    filas = latest.get("rows")
+    if filas is not None:
+        partes.append("{:,} filas".format(int(filas)))
+    generado = latest.get("generated_at")
+    if generado:
+        partes.append("Generado: {}".format(str(generado).replace("T", " ")))
+    estado_txt = estado.get("status") or latest.get("status")
+    if estado_txt:
+        partes.append("Estado: {}".format(estado_txt))
+    return " · ".join(partes)
+
+
+def _reporte_archivos(info: Dict[str, Any]) -> str:
+    latest = info.get("latest") or {}
+    if not latest:
+        return ""
+    partes = []
+    if latest.get("ppt_path"):
+        partes.append("PPT: {}".format(os.path.basename(str(latest["ppt_path"]))))
+    if latest.get("xlsx_path"):
+        partes.append("Excel: {}".format(os.path.basename(str(latest["xlsx_path"]))))
+    return "\n".join(partes)
+
+
+def _reporte_scenario_estado(baseline_run_id: Optional[str] = None) -> Dict[str, Any]:
+    scenario = _get_report_scenario()
+    current = scenario.get_current_run()
+    if current is not None:
+        return {"running": True, "outcome": None, "run_id": current.id}
+    runs = scenario.get_last_runs(limit=1)
+    if not runs:
+        return {"running": False, "outcome": None, "run_id": None}
+    run = runs[0]
+    if baseline_run_id is not None and run.id == baseline_run_id:
+        return {"running": False, "outcome": None, "run_id": run.id}
+    outcome = None if run.running else run.outcome
+    return {"running": bool(run.running), "outcome": outcome, "run_id": run.id}
+
+
+def _download_report_file(path: str):
+    folder = _get_report_folder()
+    with folder.get_download_stream(path) as stream:
+        contenido = stream.read()
+    nombre = os.path.basename(path)
+    if hasattr(dcc, "send_bytes"):
+        return dcc.send_bytes(contenido, nombre)
+    fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(nombre)[1])
+    os.close(fd)
+    with open(tmp, "wb") as stream:
+        stream.write(contenido)
+    try:
+        return dcc.send_file(tmp, filename=nombre)
+    except TypeError:
+        return dcc.send_file(tmp)
 
 
 def _now_text() -> str:
@@ -1036,11 +2022,20 @@ def _render(
     groups: Optional[List[str]],
     exclude_peak: bool,
 ) -> List[Any]:
-    filtered = duckdb_engine.apply_filters(
+    frame = _normalize_output(frame)
+    filtered = _apply_filters_safe(
         frame, start_date, end_date, priorities, apps, groups
     )
+    compatible = _dashboard_compatible(filtered)
+    tabla_compatible = _table_compatible(filtered)
+    columnas_tabla = (
+        parsing.TABLE_COLUMNS
+        if tabla_compatible
+        else _generic_table_columns(filtered)
+    )
+
     if filtered.empty:
-        empty = [
+        vacias = [
             charts.empty_figure("Sin datos para los filtros seleccionados")
             for _ in range(10)
         ]
@@ -1050,37 +2045,67 @@ def _render(
             "—",
             "—",
             "0",
-            *empty,
+            *vacias,
             [],
+            columnas_tabla,
             "0 de {:,} registros".format(len(frame)),
             "Sin resultados para los filtros seleccionados",
             True,
             False,
         ]
 
-    kpis = duckdb_engine.make_kpis(filtered)
-    figures = [
-        charts.daily_figure(filtered, exclude_peak=exclude_peak),
-        charts.priority_figure(filtered),
-        charts.contact_figure(filtered),
-        charts.apps_figure(filtered),
-        charts.mttr_distribution_figure(filtered),
-        charts.mttr_by_group_figure(filtered),
-        charts.resolution_figure(filtered),
-        charts.tsa_figure(filtered),
-        charts.reassignments_figure(filtered),
-        charts.heatmap_figure(filtered),
-    ]
+    if compatible:
+        kpis = duckdb_engine.make_kpis(filtered)
+        figures = [
+            charts.daily_figure(filtered, exclude_peak=exclude_peak),
+            charts.priority_figure(filtered),
+            charts.contact_figure(filtered),
+            charts.apps_figure(filtered),
+            charts.mttr_distribution_figure(filtered),
+            charts.mttr_by_group_figure(filtered),
+            charts.resolution_figure(filtered),
+            charts.tsa_figure(filtered),
+            charts.reassignments_figure(filtered),
+            charts.heatmap_figure(filtered),
+        ]
+        total = _fmt_int(kpis["total"])
+        mttr_median = _fmt_hours(kpis["mttr_median"])
+        mttr_p90 = _fmt_hours(kpis["mttr_p90"])
+        reassign = _fmt_decimal(kpis["reassign_avg"])
+        groups_value = _fmt_int(kpis["groups"])
+        meta = parsing.analysis_meta(filtered, source)
+    else:
+        total = _fmt_int(len(filtered))
+        mttr_median = "—"
+        mttr_p90 = "—"
+        reassign = "—"
+        groups_value = "—"
+        figures = [
+            charts.empty_figure(
+                "El análisis editable no conserva las columnas del dashboard"
+            )
+            for _ in range(10)
+        ]
+        meta = "{0} · {1:,} filas · {2:,} columnas".format(
+            source or "Resultado", len(filtered), len(filtered.columns)
+        )
+
+    datos_tabla = (
+        duckdb_engine.table_records(filtered)
+        if tabla_compatible
+        else _generic_table_records(filtered)
+    )
     return [
-        _fmt_int(kpis["total"]),
-        _fmt_hours(kpis["mttr_median"]),
-        _fmt_hours(kpis["mttr_p90"]),
-        _fmt_decimal(kpis["reassign_avg"]),
-        _fmt_int(kpis["groups"]),
+        total,
+        mttr_median,
+        mttr_p90,
+        reassign,
+        groups_value,
         *figures,
-        duckdb_engine.table_records(filtered),
+        datos_tabla,
+        columnas_tabla,
         "{:,} de {:,} registros".format(len(filtered), len(frame)),
-        parsing.analysis_meta(filtered, source),
+        meta,
         False,
         False,
     ]
@@ -1095,8 +2120,8 @@ def _error_outputs(message: str, store: Optional[Dict[str, Any]] = None) -> List
     new_store["status"] = "error"
     new_store["message"] = message
     dash_outputs = _no_updates(DASH_OUTPUT_COUNT)
-    dash_outputs[18] = True
     dash_outputs[19] = True
+    dash_outputs[20] = True
     return [
         new_store,
         {"display": "none"},
@@ -1176,6 +2201,7 @@ def register_callbacks(dash_app) -> None:
         Output("chart-reassign", "figure"),
         Output("chart-heatmap", "figure"),
         Output("analysis-table", "data"),
+        Output("analysis-table", "columns"),
         Output("table-meta", "children"),
         Output("analysis-meta", "children"),
         Output("btn-download", "disabled"),
@@ -1188,6 +2214,7 @@ def register_callbacks(dash_app) -> None:
         Input("filter-app", "value"),
         Input("filter-group", "value"),
         Input("toggle-peak", "value"),
+        Input("analysis-store", "data"),
         State("upload-data", "contents"),
         State("upload-data", "filename"),
         State("dataset-store", "data"),
@@ -1203,6 +2230,7 @@ def register_callbacks(dash_app) -> None:
         apps,
         groups,
         peak,
+        analysis,
         contents,
         filename,
         store,
@@ -1210,6 +2238,7 @@ def register_callbacks(dash_app) -> None:
     ):
         triggered = _triggered_id()
         store = store or {}
+        analysis = analysis or {}
 
         if triggered == "btn-analyze":
             if store.get("status") == "running":
@@ -1236,8 +2265,8 @@ def register_callbacks(dash_app) -> None:
                 "started_at": datetime.now().isoformat(timespec="seconds"),
             }
             dash_outputs = _no_updates(DASH_OUTPUT_COUNT)
-            dash_outputs[18] = True
             dash_outputs[19] = True
+            dash_outputs[20] = True
             return [
                 new_store,
                 {"display": "flex"},
@@ -1315,7 +2344,7 @@ def register_callbacks(dash_app) -> None:
             return _no_updates(MAIN_OUTPUT_COUNT)
 
         try:
-            frame = _load_cached_or_dataset(store)
+            frame = _frame_para_render(store, analysis)
         except Exception as exc:
             return _error_outputs(
                 "No se pudo leer el dataset procesado: {}".format(exc), store
@@ -1415,6 +2444,603 @@ def register_callbacks(dash_app) -> None:
             return dcc.send_file(path, filename=filename)
         except TypeError:
             return dcc.send_file(path)
+
+    @dash_app.callback(
+        Output("area-incidentes", "style"),
+        Output("area-cambios", "style"),
+        Output("area-constructor", "style"),
+        Output("area-reportes", "style"),
+        Output("tab-incidentes", "className"),
+        Output("tab-cambios", "className"),
+        Output("tab-constructor", "className"),
+        Output("tab-reportes", "className"),
+        Input("tab-incidentes", "n_clicks"),
+        Input("tab-cambios", "n_clicks"),
+        Input("tab-constructor", "n_clicks"),
+        Input("tab-reportes", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def cambiar_area(n_incidentes, n_cambios, n_constructor, n_reportes):
+        triggered = callback_context.triggered_id
+        activo = {
+            "tab-cambios": "cambios",
+            "tab-constructor": "constructor",
+            "tab-reportes": "reportes",
+        }.get(triggered, "incidentes")
+
+        def clase(valor):
+            if valor == activo:
+                return "area-tab area-tab--selected"
+            return "area-tab"
+
+        def estilo(valor):
+            if valor == activo:
+                return {"display": "block"}
+            return {"display": "none"}
+
+        return (
+            estilo("incidentes"),
+            estilo("cambios"),
+            estilo("constructor"),
+            estilo("reportes"),
+            clase("incidentes"),
+            clase("cambios"),
+            clase("constructor"),
+            clase("reportes"),
+        )
+
+    @dash_app.callback(
+        Output("steps-editor", "children"),
+        Output("steps-resumen", "children"),
+        Output("sql-libre-toggle-wrap", "style"),
+        Output("sql-libre-panel", "style"),
+        Output("sql-libre-status", "children"),
+        Output("sql-libre-columnas", "children"),
+        Input("steps-store", "data"),
+        Input("dataset-store", "data"),
+        Input("modo-editor", "value"),
+        Input("sql-store", "data"),
+    )
+    def render_constructor(store, dataset_store, modo, sql_store):
+        return _render_constructor(store, dataset_store, modo, sql_store)
+
+    @dash_app.callback(
+        Output("sql-store", "data"),
+        Input("sql-libre-toggle", "value"),
+        Input("btn-validar-sql", "n_clicks"),
+        State("sql-libre-query", "value"),
+        State("sql-store", "data"),
+        prevent_initial_call=True,
+    )
+    def actualizar_sql_libre(
+        toggle_value, n_clicks, consulta, sql_store
+    ):
+        triggered = callback_context.triggered_id
+        store = dict(sql_store or {})
+        if triggered == "sql-libre-toggle":
+            store["activo"] = "sql" in (toggle_value or [])
+            return store
+        if triggered == "btn-validar-sql":
+            if not n_clicks:
+                return no_update
+            store["consulta"] = consulta or ""
+            return store
+        return no_update
+
+    @dash_app.callback(
+        Output("steps-store", "data"),
+        Input("btn-agregar-paso", "n_clicks"),
+        Input("btn-limpiar-pasos", "n_clicks"),
+        Input({"type": "accion", "paso": ALL, "accion": ALL}, "n_clicks"),
+        Input({"type": "p", "paso": ALL, "param": ALL}, "value"),
+        Input({"type": "dir", "paso": ALL, "param": ALL}, "value"),
+        State("nuevo-op", "value"),
+        State("steps-store", "data"),
+        State("modo-editor", "value"),
+        prevent_initial_call=True,
+    )
+    def editar_pasos(
+        n_agregar,
+        n_limpiar,
+        n_acciones,
+        valores_params,
+        valores_dir,
+        nuevo_op,
+        store,
+        modo,
+    ):
+        triggered = callback_context.triggered_id
+        store = store or {}
+        lista = [
+            {
+                "id": paso.get("id"),
+                "op": paso.get("op"),
+                "etiqueta": paso.get("etiqueta"),
+                "params": dict(paso.get("params") or {}),
+            }
+            for paso in (store.get("pasos") or [])
+        ]
+        modo = modo or "libre"
+
+        if triggered == "btn-limpiar-pasos":
+            if not n_limpiar:
+                return no_update
+            return {"pasos": []}
+
+        if triggered == "btn-agregar-paso":
+            if not n_agregar or not nuevo_op:
+                return no_update
+            if not _modo_permite(modo, "agregar"):
+                return no_update
+            lista.append(_nuevo_paso(nuevo_op))
+            return {"pasos": lista}
+
+        if isinstance(triggered, dict) and triggered.get("type") == "accion":
+            accion = triggered.get("accion")
+            permiso = "reordenar" if accion in ("subir", "bajar") else "eliminar"
+            if not _modo_permite(modo, permiso):
+                return no_update
+            indice = _indice_paso(lista, triggered.get("paso"))
+            if indice is None:
+                return no_update
+            if accion == "eliminar":
+                lista.pop(indice)
+            elif accion == "subir" and indice > 0:
+                lista[indice - 1], lista[indice] = lista[indice], lista[indice - 1]
+            elif accion == "bajar" and indice < len(lista) - 1:
+                lista[indice + 1], lista[indice] = lista[indice], lista[indice + 1]
+            else:
+                return no_update
+            return {"pasos": lista}
+
+        if isinstance(triggered, dict) and triggered.get("type") == "dir":
+            if not _modo_permite(modo, "editar"):
+                return no_update
+            indice = _indice_paso(lista, triggered.get("paso"))
+            if indice is None:
+                return no_update
+            parametro = triggered.get("param")
+            direccion = callback_context.triggered[0].get("value") or "asc"
+            actual = lista[indice]["params"].get(parametro)
+            columnas, _ = _valor_orden(actual)
+            nuevo = [
+                {"columna": columna, "orden": direccion} for columna in columnas
+            ]
+            if _mismo(actual, nuevo):
+                return no_update
+            lista[indice]["params"][parametro] = nuevo
+            return {"pasos": lista}
+
+        if isinstance(triggered, dict) and triggered.get("type") == "p":
+            if not _modo_permite(modo, "editar"):
+                return no_update
+            indice = _indice_paso(lista, triggered.get("paso"))
+            if indice is None:
+                return no_update
+            parametro = triggered.get("param")
+            op = lista[indice]["op"]
+            widget = _widget_param(op, parametro)
+            valor = callback_context.triggered[0].get("value")
+            if widget == "orden":
+                columnas, _ = _valor_orden(valor if isinstance(valor, list) else [])
+                _, direccion = _valor_orden(lista[indice]["params"].get(parametro))
+                nuevo = [
+                    {"columna": columna, "orden": direccion}
+                    for columna in columnas
+                ]
+            else:
+                nuevo = _coerce_param(widget, valor)
+            actual = lista[indice]["params"].get(parametro)
+            if _mismo(actual, nuevo):
+                return no_update
+            lista[indice]["params"][parametro] = nuevo
+            return {"pasos": lista}
+
+        return no_update
+
+    @dash_app.callback(
+        Output("analysis-store", "data"),
+        Output("analisis-status", "children"),
+        Input("btn-ejecutar-analisis", "n_clicks"),
+        Input("btn-reset-analisis", "n_clicks"),
+        State("steps-store", "data"),
+        State("sql-store", "data"),
+        State("modo-editor", "value"),
+        State("dataset-store", "data"),
+        prevent_initial_call=True,
+    )
+    def aplicar_analisis(n_ejecutar, n_reset, steps, sql_store, modo, store):
+        triggered = callback_context.triggered_id
+        if triggered == "btn-reset-analisis":
+            if not n_reset:
+                return no_update, no_update
+            return {"activo": False}, "Dashboard restaurado al dataset base."
+        if not n_ejecutar:
+            return no_update, no_update
+        store = store or {}
+        if store.get("status") != "done":
+            return (
+                no_update,
+                "Carga y procesa un archivo antes de ejecutar el análisis.",
+            )
+        cadena = _cadena_con_sql(
+            (steps or {}).get("pasos") or [], sql_store, modo
+        )
+        if not cadena:
+            return no_update, "Agrega al menos un paso o activa SQL libre."
+        try:
+            base = _load_cached_or_dataset(store)
+        except Exception as exc:
+            return no_update, "No se pudo leer el dataset: {0}".format(exc)
+
+        columnas = list(base.columns)
+        reporte = pipeline.validar_cadena(cadena, columnas, frame=base)
+        errores = [
+            error
+            for resultado in reporte
+            if not resultado.get("ok")
+            for error in (resultado.get("errores") or [])
+        ]
+        if errores:
+            return no_update, "Revisa los pasos: " + " | ".join(errores[:3])
+
+        inicio = time.time()
+        try:
+            resultado = pipeline.ejecutar(base, cadena, columnas)
+        except Exception as exc:
+            return no_update, "No se pudo ejecutar el análisis: {0}".format(exc)
+        resultado = _normalize_output(resultado)
+
+        clave = _pipeline_clave(store, cadena)
+        _pipeline_cache_set(clave, resultado)
+        hash_datos = str(
+            store.get("content_hash") or store.get("job_id") or ""
+        )
+        analysis = {
+            "activo": True,
+            "hash": clave,
+            "hash_datos": hash_datos,
+            "pasos": cadena,
+            "filas": int(len(resultado)),
+            "columnas": list(resultado.columns),
+            "origen": "Análisis editable",
+            "aplicado_en": datetime.now().isoformat(timespec="seconds"),
+        }
+        segundos = round(time.time() - inicio, 3)
+        mensaje = (
+            "Análisis aplicado: {0:,} filas · {1:,} columnas · "
+            "{2:.2f} s".format(
+                len(resultado), len(resultado.columns), segundos
+            )
+        )
+        if not _dashboard_compatible(resultado):
+            mensaje += " (vista genérica)"
+        return analysis, mensaje
+
+    @dash_app.callback(
+        Output("download-sql", "data"),
+        Input("btn-descargar-sql", "n_clicks"),
+        State("steps-store", "data"),
+        State("sql-store", "data"),
+        State("modo-editor", "value"),
+        State("dataset-store", "data"),
+        prevent_initial_call=True,
+    )
+    def descargar_sql(n_clicks, steps, sql_store, modo, store):
+        if not n_clicks:
+            raise PreventUpdate
+        cadena = _cadena_con_sql(
+            (steps or {}).get("pasos") or [], sql_store, modo
+        )
+        if not cadena:
+            raise PreventUpdate
+        columnas = _columnas_dataset(store) or None
+        try:
+            sql = pipeline.a_sql(cadena, columnas)
+        except Exception:
+            raise PreventUpdate
+        contenido = (
+            "-- Análisis editable\n"
+            "-- Vistas requeridas: input_df\n\n"
+            + sql
+            + "\n"
+        )
+        nombre = "analisis_incidentes_{}.sql".format(
+            datetime.now().strftime("%Y%m%d_%H%M")
+        )
+        if hasattr(dcc, "send_bytes"):
+            return dcc.send_bytes(contenido.encode("utf-8"), nombre)
+        fd, path = tempfile.mkstemp(suffix=".sql")
+        os.close(fd)
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write(contenido)
+        try:
+            return dcc.send_file(path, filename=nombre)
+        except TypeError:
+            return dcc.send_file(path)
+
+    @dash_app.callback(
+        Output("download-resultado", "data"),
+        Input("btn-exportar-resultado", "n_clicks"),
+        State("analysis-store", "data"),
+        State("dataset-store", "data"),
+        prevent_initial_call=True,
+    )
+    def exportar_resultado(n_clicks, analysis, store):
+        if not n_clicks:
+            raise PreventUpdate
+        frame = None
+        if analysis and analysis.get("activo"):
+            frame = _pipeline_cache_get(analysis.get("hash"))
+            if frame is None:
+                try:
+                    base = _load_cached_or_dataset(store)
+                    frame = pipeline.ejecutar(
+                        base,
+                        analysis.get("pasos") or [],
+                        list(base.columns),
+                    )
+                    frame = _normalize_output(frame)
+                    _pipeline_cache_set(analysis.get("hash"), frame)
+                except Exception:
+                    frame = None
+        if frame is None:
+            try:
+                frame = _load_cached_or_dataset(store)
+            except Exception:
+                raise PreventUpdate
+        source = (analysis or {}).get("origen") or (store or {}).get(
+            "file_name", ""
+        )
+        buffer = parsing.export_tabular_excel(frame, source)
+        nombre = "resultado_analisis_{}.xlsx".format(
+            datetime.now().strftime("%Y%m%d_%H%M")
+        )
+        if hasattr(dcc, "send_bytes"):
+            return dcc.send_bytes(buffer.getvalue(), nombre)
+        fd, path = tempfile.mkstemp(suffix=".xlsx")
+        os.close(fd)
+        with open(path, "wb") as stream:
+            stream.write(buffer.getvalue())
+        try:
+            return dcc.send_file(path, filename=nombre)
+        except TypeError:
+            return dcc.send_file(path)
+
+    @dash_app.callback(
+        Output("reporte-store", "data"),
+        Output("reporte-status", "children"),
+        Output("reporte-poll", "disabled"),
+        Output("btn-generar-reporte", "disabled"),
+        Output("reporte-meta", "children"),
+        Output("btn-descargar-ppt", "disabled"),
+        Output("btn-descargar-xlsx", "disabled"),
+        Output("reporte-files", "children"),
+        Input("btn-generar-reporte", "n_clicks"),
+        Input("reporte-poll", "n_intervals"),
+        Input("tab-reportes", "n_clicks"),
+        State("reporte-store", "data"),
+        prevent_initial_call=True,
+    )
+    def controlar_reporte(n_clicks, n_intervals, n_tab, store):
+        triggered = callback_context.triggered_id
+        store = store or {}
+
+        if triggered == "tab-reportes":
+            info = _reporte_info()
+            latest = info.get("latest") or {}
+            return (
+                no_update,
+                no_update,
+                no_update,
+                no_update,
+                _reporte_meta(info),
+                not bool(latest.get("ppt_path")),
+                not bool(latest.get("xlsx_path")),
+                _reporte_archivos(info),
+            )
+
+        if triggered == "btn-generar-reporte":
+            if not n_clicks:
+                raise PreventUpdate
+            if store.get("status") == "running":
+                return (
+                    no_update,
+                    "El reporte ya se está generando.",
+                    no_update,
+                    True,
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                )
+            try:
+                scenario = _get_report_scenario()
+                current = scenario.get_current_run()
+                if current is not None:
+                    return (
+                        no_update,
+                        "Ya hay una ejecución en curso. Espera a que termine e intenta de nuevo.",
+                        True,
+                        False,
+                        no_update,
+                        no_update,
+                        no_update,
+                        no_update,
+                    )
+                runs = scenario.get_last_runs(limit=1)
+                baseline = runs[0].id if runs else None
+                scenario.run()
+            except Exception as exc:
+                return (
+                    {"status": "error", "message": str(exc)},
+                    "No se pudo iniciar el reporte: {}".format(exc),
+                    True,
+                    False,
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                )
+            return (
+                {
+                    "status": "running",
+                    "started_at_epoch": time.time(),
+                    "started_at": datetime.now().isoformat(timespec="seconds"),
+                    "baseline_run_id": baseline,
+                },
+                "Generando reporte... esto puede tardar unos segundos.",
+                False,
+                True,
+                no_update,
+                True,
+                True,
+                "",
+            )
+
+        if triggered == "reporte-poll":
+            if store.get("status") != "running":
+                return _no_updates(8)
+            inicio = float(store.get("started_at_epoch") or 0)
+            if inicio and time.time() - inicio > config.JOB_TIMEOUT_SECONDS:
+                return (
+                    {
+                        "status": "error",
+                        "message": "El reporte excedió el tiempo máximo de espera.",
+                    },
+                    "El reporte excedió el tiempo máximo de espera. Revisa el escenario en Dataiku.",
+                    True,
+                    False,
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                )
+            try:
+                estado_scenario = _reporte_scenario_estado(
+                    store.get("baseline_run_id")
+                )
+            except Exception as exc:
+                return (
+                    {"status": "error", "message": str(exc)},
+                    "No se pudo consultar el escenario: {}".format(exc),
+                    True,
+                    False,
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                )
+
+            info = _reporte_info()
+            latest = info.get("latest") or {}
+            meta = _reporte_meta(info)
+            archivos = _reporte_archivos(info)
+            ppt_disabled = not bool(latest.get("ppt_path"))
+            xlsx_disabled = not bool(latest.get("xlsx_path"))
+
+            if estado_scenario.get("running"):
+                return (
+                    no_update,
+                    "Generando reporte... esto puede tardar unos segundos.",
+                    False,
+                    True,
+                    no_update,
+                    no_update,
+                    no_update,
+                    no_update,
+                )
+
+            outcome = estado_scenario.get("outcome")
+            if outcome == "SUCCESS":
+                estado_local = info.get("estado") or {}
+                mensaje = (
+                    estado_local.get("message")
+                    or "Reporte enviado correctamente."
+                )
+                return (
+                    {
+                        "status": "done",
+                        "finished_at": datetime.now().isoformat(
+                            timespec="seconds"
+                        ),
+                        "outcome": outcome,
+                    },
+                    mensaje,
+                    True,
+                    False,
+                    meta,
+                    ppt_disabled,
+                    xlsx_disabled,
+                    archivos,
+                )
+            if outcome:
+                estado_local = info.get("estado") or {}
+                mensaje = (
+                    estado_local.get("message")
+                    or "El escenario terminó con estado {}.".format(outcome)
+                )
+                return (
+                    {"status": "error", "message": mensaje, "outcome": outcome},
+                    mensaje,
+                    True,
+                    False,
+                    meta,
+                    ppt_disabled,
+                    xlsx_disabled,
+                    archivos,
+                )
+
+            return (
+                no_update,
+                "Preparando la ejecución del reporte...",
+                False,
+                True,
+                meta,
+                ppt_disabled,
+                xlsx_disabled,
+                archivos,
+            )
+
+        return _no_updates(8)
+
+    @dash_app.callback(
+        Output("download-reporte-ppt", "data"),
+        Input("btn-descargar-ppt", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def descargar_reporte_ppt(n_clicks):
+        if not n_clicks:
+            raise PreventUpdate
+        try:
+            info = _reporte_info()
+            path = (info.get("latest") or {}).get("ppt_path")
+            if not path:
+                raise PreventUpdate
+            return _download_report_file(path)
+        except PreventUpdate:
+            raise
+        except Exception:
+            raise PreventUpdate
+
+    @dash_app.callback(
+        Output("download-reporte-xlsx", "data"),
+        Input("btn-descargar-xlsx", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def descargar_reporte_xlsx(n_clicks):
+        if not n_clicks:
+            raise PreventUpdate
+        try:
+            info = _reporte_info()
+            path = (info.get("latest") or {}).get("xlsx_path")
+            if not path:
+                raise PreventUpdate
+            return _download_report_file(path)
+        except PreventUpdate:
+            raise
+        except Exception:
+            raise PreventUpdate
 
 
 def configure(dash_app) -> None:

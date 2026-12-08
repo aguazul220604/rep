@@ -23,3 +23,13 @@ STALE_STARTING_SECONDS = 60
 
 # Opcional: conservar solo las ultimas N cargas.
 KEEP_UPLOADS = 5
+
+# Entregables de negocio (fase 7).
+REPORT_FOLDER_ID = "reportes_incidentes"
+REPORT_TEMPLATE_PATH = "/plantillas/plantilla_mvp.pptx"
+REPORT_SCENARIO_ID = "reporte_incidentes"
+REPORT_EMAIL_CHANNEL = "mail-reportes"
+REPORT_LATEST_POINTER = "/latest.json"
+REPORT_STATE_POINTER = "/estado.json"
+REPORT_MAX_ATTACHMENT_MB = 20
+REPORT_RECIPIENTS_VAR = "reporte_destinatarios"

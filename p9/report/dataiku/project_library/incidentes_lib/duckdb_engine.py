@@ -37,6 +37,26 @@ def available() -> bool:
     return duckdb is not None
 
 
+def _dedupe_case_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    """Elimina columnas duplicadas sin distinguir mayusculas (DuckDB no lo hace).
+
+    Se conserva la ultima aparicion, que corresponde a las columnas derivadas y
+    normalizadas (por ejemplo ``app_criticality`` frente a ``App_Criticality``).
+    """
+    columnas = list(frame.columns)
+    ultima = {}
+    for indice, columna in enumerate(columnas):
+        ultima[str(columna).lower()] = indice
+    mantener = [
+        columna
+        for indice, columna in enumerate(columnas)
+        if ultima[str(columna).lower()] == indice
+    ]
+    if len(mantener) == len(columnas):
+        return frame
+    return frame.loc[:, mantener]
+
+
 def _plain_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Convierte dtypes extension de pandas a tipos nativos para DuckDB."""
     key = id(frame)
@@ -63,6 +83,8 @@ def _plain_frame(frame: pd.DataFrame) -> pd.DataFrame:
             output[column] = series.astype("float64")
         elif dtype == "boolean":
             output[column] = series.astype(object).where(series.notna(), None)
+
+    output = _dedupe_case_columns(output)
 
     with _PLAIN_LOCK:
         _PLAIN_CACHE[key] = (frame, output)

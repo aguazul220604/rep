@@ -132,9 +132,12 @@ def empty_figure(message: str = "Sin datos para visualizar") -> go.Figure:
     return figure
 
 
-def daily_figure(frame: pd.DataFrame, exclude_peak: bool = False) -> go.Figure:
+def daily_data(
+    frame: pd.DataFrame, exclude_peak: bool = False
+) -> pd.DataFrame:
+    columns = ["opened_date", "incidentes"]
     if frame.empty:
-        return empty_figure()
+        return pd.DataFrame(columns=columns)
     daily = (
         frame.groupby("opened_date", as_index=False)
         .size()
@@ -142,12 +145,242 @@ def daily_figure(frame: pd.DataFrame, exclude_peak: bool = False) -> go.Figure:
         .sort_values("opened_date")
     )
     if daily.empty:
-        return empty_figure()
+        return pd.DataFrame(columns=columns)
     if exclude_peak and len(daily) > 3:
         threshold = daily["incidentes"].median() * 10
         candidate = daily.loc[daily["incidentes"] > threshold]
         if not candidate.empty and len(daily) - len(candidate) >= 3:
             daily = daily.loc[daily["incidentes"] <= threshold]
+    return daily.reset_index(drop=True)
+
+
+def priority_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame["priority"].value_counts()
+    ordered = [value for value in PRIORITY_ORDER if value in counts.index]
+    ordered += [value for value in counts.index if value not in ordered]
+    if not ordered:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(
+        {
+            "label": ordered,
+            "value": [int(counts[value]) for value in ordered],
+        }
+    )
+
+
+def contact_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame["contact_type"].value_counts()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(
+        {
+            "label": [str(value) for value in counts.index],
+            "value": [int(value) for value in counts.values],
+        }
+    )
+
+
+def apps_data(frame: pd.DataFrame, limit: int = 8) -> pd.DataFrame:
+    columns = ["app", "label", "incidentes", "mttr_mediana"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    grouped = (
+        frame.groupby("app")
+        .agg(
+            incidentes=("number", "count"),
+            mttr_mediana=("mttr_hours", "median"),
+        )
+        .reset_index()
+        .sort_values("incidentes", ascending=True)
+        .tail(limit)
+    )
+    if grouped.empty:
+        return pd.DataFrame(columns=columns)
+    grouped["label"] = grouped["app"].map(
+        lambda value: _short_label(str(value), APP_LABELS, limit=26)
+    )
+    return grouped[columns].reset_index(drop=True)
+
+
+def top_groups_data(frame: pd.DataFrame, limit: int = 8) -> pd.DataFrame:
+    columns = ["assignment_group", "label", "incidentes", "mttr_mediana"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    grouped = (
+        frame.groupby("assignment_group")
+        .agg(
+            incidentes=("number", "count"),
+            mttr_mediana=("mttr_hours", "median"),
+        )
+        .reset_index()
+        .sort_values("incidentes", ascending=True)
+        .tail(limit)
+    )
+    if grouped.empty:
+        return pd.DataFrame(columns=columns)
+    grouped["label"] = grouped["assignment_group"].map(
+        lambda value: _short_label(str(value), GROUP_LABELS, limit=24)
+    )
+    return grouped[columns].reset_index(drop=True)
+
+
+def mttr_distribution_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value", "pct", "text"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    buckets = pd.cut(
+        frame["mttr_hours"], bins=MTTR_BINS, labels=MTTR_LABELS, right=False
+    )
+    counts = buckets.value_counts().reindex(MTTR_LABELS, fill_value=0)
+    total = int(counts.sum())
+    pct = [value / total * 100 if total else 0.0 for value in counts.values]
+    texts = [
+        f"{int(value):,} · {share:.1f}%"
+        for value, share in zip(counts.values, pct)
+    ]
+    return pd.DataFrame(
+        {
+            "label": MTTR_LABELS,
+            "value": [int(value) for value in counts.values],
+            "pct": pct,
+            "text": texts,
+        }
+    )
+
+
+def mttr_by_group_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["assignment_group", "label", "median", "count"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    grouped = (
+        frame.groupby("assignment_group")["mttr_hours"]
+        .agg(["median", "count"])
+        .dropna()
+        .sort_values("median", ascending=True)
+        .reset_index()
+    )
+    if grouped.empty:
+        return pd.DataFrame(columns=columns)
+    grouped["label"] = grouped["assignment_group"].map(
+        lambda value: _short_label(str(value), GROUP_LABELS, limit=24)
+    )
+    return grouped[columns]
+
+
+def resolution_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame["resolution_category"].value_counts()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    ordered = counts.sort_values(ascending=True)
+    return pd.DataFrame(
+        {
+            "label": [str(value) for value in ordered.index],
+            "value": [int(value) for value in ordered.values],
+        }
+    )
+
+
+def tsa_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame["tsa"].value_counts()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(
+        {
+            "label": [str(value) for value in counts.index],
+            "value": [int(value) for value in counts.values],
+        }
+    )
+
+
+def criticality_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame["app_criticality"].value_counts()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(
+        {
+            "label": [str(value) for value in counts.index],
+            "value": [int(value) for value in counts.values],
+        }
+    )
+
+
+def status_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame["state"].value_counts()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(
+        {
+            "label": [str(value) for value in counts.index],
+            "value": [int(value) for value in counts.values],
+        }
+    )
+
+
+def reassignments_data(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = ["label", "value", "pct", "text"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    values = pd.to_numeric(frame["reassignment_count"], errors="coerce")
+    counts = values.value_counts().sort_index()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    total = int(counts.sum())
+    pct = [value / total * 100 if total else 0.0 for value in counts.values]
+    labels = [f"{int(value)}" for value in counts.index]
+    texts = [
+        f"{int(value):,} · {share:.1f}%"
+        for value, share in zip(counts.values, pct)
+    ]
+    return pd.DataFrame(
+        {
+            "label": labels,
+            "value": [int(value) for value in counts.values],
+            "pct": pct,
+            "text": texts,
+        }
+    )
+
+
+def heatmap_data(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return pd.DataFrame()
+    pivot = (
+        frame.pivot_table(
+            index="weekday_num",
+            columns="hour",
+            values="number",
+            aggfunc="count",
+            fill_value=0,
+        )
+        .reindex(range(7), fill_value=0)
+        .reindex(columns=range(24), fill_value=0)
+    )
+    row_totals = pivot.sum(axis=1).replace(0, 1)
+    return pivot.div(row_totals, axis=0) * 100
+
+
+def daily_figure(frame: pd.DataFrame, exclude_peak: bool = False) -> go.Figure:
+    daily = daily_data(frame, exclude_peak)
+    if daily.empty:
+        return empty_figure()
 
     figure = go.Figure()
     figure.add_trace(
@@ -170,14 +403,11 @@ def daily_figure(frame: pd.DataFrame, exclude_peak: bool = False) -> go.Figure:
 
 
 def priority_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
+    data = priority_data(frame)
+    if data.empty:
         return empty_figure()
-    counts = frame["priority"].value_counts()
-    ordered = [value for value in PRIORITY_ORDER if value in counts.index]
-    ordered += [value for value in counts.index if value not in ordered]
-    if not ordered:
-        return empty_figure()
-    values = [int(counts[value]) for value in ordered]
+    ordered = data["label"].tolist()
+    values = data["value"].tolist()
     figure = go.Figure(
         go.Pie(
             labels=ordered,
@@ -205,13 +435,11 @@ def priority_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def contact_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
+    data = contact_data(frame)
+    if data.empty:
         return empty_figure()
-    counts = frame["contact_type"].value_counts()
-    if counts.empty:
-        return empty_figure()
-    labels = [str(value) for value in counts.index]
-    values = [int(value) for value in counts.values]
+    labels = data["label"].tolist()
+    values = data["value"].tolist()
     colors = [COLORWAY[index % len(COLORWAY)] for index in range(len(labels))]
     figure = go.Figure(
         go.Pie(
@@ -237,23 +465,10 @@ def contact_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def apps_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
-        return empty_figure()
-    grouped = (
-        frame.groupby("app")
-        .agg(
-            incidentes=("number", "count"),
-            mttr_mediana=("mttr_hours", "median"),
-        )
-        .reset_index()
-        .sort_values("incidentes", ascending=True)
-        .tail(8)
-    )
+    grouped = apps_data(frame)
     if grouped.empty:
         return empty_figure()
-    grouped["label"] = grouped["app"].map(
-        lambda value: _short_label(str(value), APP_LABELS, limit=26)
-    )
+    grouped = grouped.copy()
     grouped["mttr_mediana"] = grouped["mttr_mediana"].fillna(0)
     figure = go.Figure(
         go.Bar(
@@ -295,26 +510,18 @@ def apps_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def mttr_distribution_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
-        return empty_figure()
-    buckets = pd.cut(
-        frame["mttr_hours"], bins=MTTR_BINS, labels=MTTR_LABELS, right=False
-    )
-    counts = buckets.value_counts().reindex(MTTR_LABELS, fill_value=0)
-    if int(counts.sum()) == 0:
+    data = mttr_distribution_data(frame)
+    if data.empty or int(data["value"].sum()) == 0:
         return empty_figure("Sin tiempos de resolución disponibles")
-    total = int(counts.sum())
+    values = data["value"].tolist()
+    total = int(sum(values))
     colors = [MINT, "#78C6B8", AMBER, "#F4C24A", "#F08A5D", RED, "#A31612"]
-    text = [
-        f"{int(value):,} · {value / total * 100:.1f}%"
-        for value in counts.values
-    ]
     figure = go.Figure(
         go.Bar(
-            x=MTTR_LABELS,
-            y=counts.values,
+            x=data["label"].tolist(),
+            y=values,
             marker=dict(color=colors, line=dict(color=TEAL_DARK, width=1)),
-            text=text,
+            text=data["text"].tolist(),
             textposition="outside",
             cliponaxis=False,
             hovertemplate="%{x}<br><b>%{y:,}</b> incidentes<extra></extra>",
@@ -326,37 +533,28 @@ def mttr_distribution_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def mttr_by_group_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
-        return empty_figure()
-    grouped = (
-        frame.groupby("assignment_group")["mttr_hours"]
-        .agg(["median", "count"])
-        .dropna()
-        .sort_values("median", ascending=True)
-    )
+    grouped = mttr_by_group_data(frame)
     if grouped.empty:
         return empty_figure("Sin tiempos de resolución disponibles")
-    labels = [
-        _short_label(str(value), GROUP_LABELS, limit=24)
-        for value in grouped.index
-    ]
     figure = go.Figure()
     palette = [MINT, "#60B7AA", "#7FC8BD", AMBER, "#F3B33D", "#EE7A52", RED]
-    for index, (group, row) in enumerate(grouped.iterrows()):
+    for index, row in grouped.iterrows():
+        group = row["assignment_group"]
+        label = row["label"]
         values = frame.loc[frame["assignment_group"] == group, "mttr_hours"].dropna()
         figure.add_trace(
             go.Box(
                 x=values,
-                y=[labels[index]] * len(values),
+                y=[label] * len(values),
                 orientation="h",
-                name=labels[index],
+                name=label,
                 marker=dict(color=palette[index % len(palette)]),
                 line=dict(width=1.2),
                 fillcolor="rgba(79,179,169,0.12)",
                 boxpoints=False,
                 showlegend=False,
                 hovertemplate=(
-                    f"<b>{labels[index]}</b><br>"
+                    f"<b>{label}</b><br>"
                     "MTTR: %{x:.2f} h<extra></extra>"
                 ),
             )
@@ -372,14 +570,11 @@ def mttr_by_group_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def resolution_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
+    data = resolution_data(frame)
+    if data.empty:
         return empty_figure()
-    counts = frame["resolution_category"].value_counts()
-    if counts.empty:
-        return empty_figure()
-    ordered = counts.sort_values(ascending=True)
-    labels = [str(value) for value in ordered.index]
-    values = [int(value) for value in ordered.values]
+    labels = data["label"].tolist()
+    values = data["value"].tolist()
     colors = [
         AMBER if label == "Sin categoría" else MINT for label in labels
     ]
@@ -401,13 +596,11 @@ def resolution_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def tsa_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
+    data = tsa_data(frame)
+    if data.empty:
         return empty_figure()
-    counts = frame["tsa"].value_counts()
-    if counts.empty:
-        return empty_figure()
-    labels = [str(value) for value in counts.index]
-    values = [int(value) for value in counts.values]
+    labels = data["label"].tolist()
+    values = data["value"].tolist()
     figure = go.Figure(
         go.Treemap(
             labels=labels,
@@ -433,28 +626,21 @@ def tsa_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def reassignments_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
-        return empty_figure()
-    values = pd.to_numeric(frame["reassignment_count"], errors="coerce")
-    counts = values.value_counts().sort_index()
-    if counts.empty:
+    data = reassignments_data(frame)
+    if data.empty:
         return empty_figure("Sin datos de reasignaciones")
-    labels = [f"{int(value)}" for value in counts.index]
-    total = int(counts.sum())
-    text = [
-        f"{int(value):,} · {value / total * 100:.1f}%"
-        for value in counts.values
-    ]
+    labels = data["label"].tolist()
+    values = data["value"].tolist()
     colors = [MINT, AMBER, RED, "#A31612", "#6F8F95"]
     figure = go.Figure(
         go.Bar(
             x=labels,
-            y=counts.values,
+            y=values,
             marker=dict(
                 color=[colors[index % len(colors)] for index in range(len(labels))],
                 line=dict(color=TEAL_DARK, width=1),
             ),
-            text=text,
+            text=data["text"].tolist(),
             textposition="outside",
             cliponaxis=False,
             hovertemplate="%{x} reasignaciones<br><b>%{y:,}</b> incidentes<extra></extra>",
@@ -466,21 +652,9 @@ def reassignments_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def heatmap_figure(frame: pd.DataFrame) -> go.Figure:
-    if frame.empty:
+    normalized = heatmap_data(frame)
+    if normalized.empty:
         return empty_figure()
-    pivot = (
-        frame.pivot_table(
-            index="weekday_num",
-            columns="hour",
-            values="number",
-            aggfunc="count",
-            fill_value=0,
-        )
-        .reindex(range(7), fill_value=0)
-        .reindex(columns=range(24), fill_value=0)
-    )
-    row_totals = pivot.sum(axis=1).replace(0, 1)
-    normalized = pivot.div(row_totals, axis=0) * 100
     figure = go.Figure(
         go.Heatmap(
             z=normalized.values,

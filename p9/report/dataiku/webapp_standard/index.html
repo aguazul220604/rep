@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Banamex | Gestión de Reporte de Incidentes</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <button class="hamburger" id="hamburger" type="button" aria-label="Menú">
+        <span></span><span></span><span></span>
+      </button>
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <button class="nav-item nav-item--active" data-nav="carga" type="button">
+          Carga de archivos
+        </button>
+        <div class="nav-group" id="nav-reports"></div>
+        <button class="nav-item" data-nav="diapositivas" type="button" disabled>
+          Gestión de diapositivas
+        </button>
+        <button class="nav-item" data-nav="envios" type="button" disabled>
+          Envío de reportes
+        </button>
+      </nav>
+    </aside>
+
+    <div class="main">
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-mark">
+            <span></span><span></span><span></span>
+          </div>
+          <div class="brand-text">
+            <h1>Banamex</h1>
+            <p>Gestión de Reporte de Incidentes</p>
+          </div>
+        </div>
+        <div class="header-date" id="header-date"></div>
+      </header>
+
+      <main class="page">
+        <section class="view view--carga" id="view-carga">
+          <p class="page-description">
+            Centralizador para realizar gestión operativa en el manejo del control
+            de incidentes. Capacidad del sistema para subir los reportes generados
+            desde ServiceNow.
+          </p>
+
+          <div class="report-grid" id="report-grid"></div>
+
+          <div class="carga-footer">
+            <span class="footer-title">Reporte de Incidentes</span>
+            <button class="btn btn--pill" id="btn-execute-all" type="button" disabled>
+              Ejecutar todos los procesos
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <footer class="app-footer">
+        <span id="footer-role"></span>
+      </footer>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <h2 class="modal-title" id="modal-title"></h2>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-actions" id="modal-actions"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

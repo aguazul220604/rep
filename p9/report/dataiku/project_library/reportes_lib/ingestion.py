@@ -6,15 +6,24 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
+from pandas.api import types as ptypes
 
 from . import config, storage
 
 
 class DataValidationError(ValueError):
     """Error de negocio mostrado al usuario cuando el archivo no es valido."""
+
+
+DATE_DETECTION_SAMPLE = 200
+DATE_DETECTION_THRESHOLD = 0.95
+DATE_MIN_YEAR = 1900
+DATE_MAX_YEAR = 2100
+_DATE_LIKE_PATTERN = re.compile(r"\d\D\d")
 
 
 def detect_format(filename: str, content: bytes) -> str:
@@ -101,6 +110,100 @@ def _clean_columns(columns) -> List[str]:
     return cleaned
 
 
+def _is_text_series(series: pd.Series) -> bool:
+    return bool(
+        ptypes.is_object_dtype(series) or ptypes.is_string_dtype(series)
+    )
+
+
+def _looks_like_date_text(values: pd.Series) -> bool:
+    text = values.astype(str).str.strip()
+    if text.empty:
+        return False
+    matches = text.str.contains(_DATE_LIKE_PATTERN, na=False, regex=True)
+    return bool(matches.mean() >= DATE_DETECTION_THRESHOLD)
+
+
+def _detect_date_columns(frame: pd.DataFrame, exclude=()) -> List[Any]:
+    """Detecta columnas de fecha por contenido, sin depender del nombre."""
+    excluded = {str(column) for column in exclude}
+    detected: List[Any] = []
+    for column in frame.columns:
+        if str(column) in excluded:
+            continue
+        series = frame[column]
+        if ptypes.is_datetime64_any_dtype(series):
+            detected.append(column)
+            continue
+        if not _is_text_series(series):
+            continue
+        non_null = series.dropna()
+        if non_null.empty:
+            continue
+        sample = non_null.astype(str).head(DATE_DETECTION_SAMPLE)
+        if not _looks_like_date_text(sample):
+            continue
+        parsed_sample = pd.to_datetime(
+            sample, errors="coerce", format="mixed"
+        )
+        if parsed_sample.notna().mean() < DATE_DETECTION_THRESHOLD:
+            continue
+        years = parsed_sample.dropna().dt.year
+        if (
+            years.empty
+            or years.min() < DATE_MIN_YEAR
+            or years.max() > DATE_MAX_YEAR
+        ):
+            continue
+        parsed_full = pd.to_datetime(
+            non_null.astype(str), errors="coerce", format="mixed"
+        )
+        if parsed_full.notna().mean() < DATE_DETECTION_THRESHOLD:
+            continue
+        detected.append(column)
+    return detected
+
+
+def _coerce_dates(frame: pd.DataFrame, columns) -> None:
+    for column in columns:
+        if column not in frame.columns:
+            continue
+        series = frame[column]
+        if ptypes.is_datetime64_any_dtype(series):
+            continue
+        if _is_text_series(series):
+            frame[column] = pd.to_datetime(
+                series, errors="coerce", format="mixed"
+            )
+        else:
+            frame[column] = pd.to_datetime(series, errors="coerce")
+
+
+def _date_metadata(
+    frame: pd.DataFrame, preferred=()
+) -> Dict[str, Any]:
+    date_columns = [
+        column
+        for column in frame.columns
+        if ptypes.is_datetime64_any_dtype(frame[column])
+    ]
+    if not date_columns:
+        return {}
+    ordered = [column for column in preferred if column in date_columns]
+    ordered.extend(
+        column for column in date_columns if column not in ordered
+    )
+    primary = ordered[0]
+    series = frame[primary].dropna()
+    metadata: Dict[str, Any] = {
+        "date_columns": [str(column) for column in date_columns]
+    }
+    if not series.empty:
+        metadata["min_date"] = series.min().date().isoformat()
+        metadata["max_date"] = series.max().date().isoformat()
+    return metadata
+
+
 def _derive_incidentes(frame: pd.DataFrame) -> pd.DataFrame:
     output = frame.copy()
     if "resolved_at" in output.columns:
@@ -183,19 +286,30 @@ def normalize_bytes(
             + ", ".join(missing)
         )
 
-    for column in profile.get("date_columns", []):
-        if column in frame.columns:
-            frame[column] = pd.to_datetime(frame[column], errors="coerce")
+    declared_dates = list(profile.get("date_columns", []))
+    if profile.get("auto_detect_dates", True):
+        detected_dates = _detect_date_columns(frame, exclude=declared_dates)
+    else:
+        detected_dates = []
+    _coerce_dates(frame, declared_dates)
+    _coerce_dates(frame, detected_dates)
 
     original_rows = int(len(frame))
     invalid_dates = 0
-    if "opened_at" in frame.columns:
-        invalid_dates = int(frame["opened_at"].isna().sum())
+    required_dates = [
+        column
+        for column in profile.get("required_date_columns", [])
+        if column in frame.columns
+    ]
+    if required_dates:
+        invalid_mask = frame[required_dates].isna().any(axis=1)
+        invalid_dates = int(invalid_mask.sum())
         if invalid_dates:
-            frame = frame.loc[frame["opened_at"].notna()].copy()
+            frame = frame.loc[~invalid_mask].copy()
         if frame.empty:
             raise DataValidationError(
-                "Ninguna fila tiene una fecha de apertura (opened_at) valida."
+                "Ninguna fila tiene fechas validas en: "
+                + ", ".join(str(column) for column in required_dates)
             )
 
     deriver = DERIVERS.get(profile.get("deriver") or "")
@@ -219,9 +333,12 @@ def normalize_bytes(
         "columns": int(len(frame.columns)),
         "detected_format": detected,
     }
-    if "opened_at" in frame.columns and not frame.empty:
-        metadata["min_date"] = frame["opened_at"].min().date().isoformat()
-        metadata["max_date"] = frame["opened_at"].max().date().isoformat()
+    metadata.update(
+        _date_metadata(
+            frame,
+            preferred=required_dates + declared_dates,
+        )
+    )
     return frame, metadata
 
 

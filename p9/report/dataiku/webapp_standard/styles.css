@@ -57,6 +57,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  border-right: 1px solid var(--line);
   transition: margin-left 0.2s ease;
 }
 
@@ -80,6 +81,25 @@ button:disabled {
   height: 6px;
   background: var(--red);
   border-radius: 1px;
+}
+
+.sidebar-reopen {
+  position: fixed;
+  top: 18px;
+  left: 16px;
+  z-index: 45;
+  display: none;
+  padding: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 8px;
+}
+
+.sidebar.is-collapsed ~ .sidebar-reopen {
+  display: flex;
+}
+
+.sidebar.is-collapsed ~ .main .brand {
+  margin-left: 44px;
 }
 
 .sidebar-nav {
@@ -139,17 +159,11 @@ button:disabled {
   gap: 16px;
 }
 
-.brand-mark {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  width: 46px;
-}
-
-.brand-mark span {
-  height: 9px;
-  background: var(--red);
-  border-radius: 1px;
+.brand-logo {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 auto;
+  display: block;
 }
 
 .brand-text h1 {
@@ -391,6 +405,16 @@ button:disabled {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.process-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.process-line .spinner {
+  margin-right: 0;
 }
 
 .spinner {
@@ -856,6 +880,10 @@ button:disabled {
   .report-grid {
     grid-template-columns: 1fr;
   }
+  .brand-logo {
+    width: 40px;
+    height: 40px;
+  }
   .sidebar {
     position: absolute;
     top: 0;
@@ -1259,7 +1287,7 @@ body.deck-presenting .deck-rotate {
   }
 }
 
-/* ------------------------------------------------------------------- Envíos */
+/* ------------------------------------------------------------------- Envï¿½os */
 .envios-layout {
   display: flex;
   flex-direction: column;

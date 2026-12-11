@@ -141,7 +141,7 @@ function showProcessModal(rid) {
   showModal({
     title: "Ejecutando procesamiento:",
     html: true,
-    body: `<div class="process-line"><span class="spinner"></span><strong>${rid}</strong></div>`,
+    body: `<div class="process-line"><span class="spinner"></span><strong>${escapeAttr(sectionLabel(rid))}</strong></div>`,
     actions: [],
   });
 }
@@ -149,6 +149,20 @@ function showProcessModal(rid) {
 function updateProcessModal(text) {
   const body = document.getElementById("modal-body");
   body.innerHTML = `<div class="process-line"><span class="spinner"></span><span>${text}</span></div>`;
+}
+
+function showUploadModal(section, file) {
+  const nombre = (section && (section.nombre || section.seccion_id)) || "";
+  showModal({
+    title: "Cargando archivo",
+    html: true,
+    body:
+      `<div class="process-line"><span class="spinner"></span>` +
+      `<span>Cargando <strong>${escapeAttr(file.name)}</strong>` +
+      (nombre ? ` en <strong>${escapeAttr(nombre)}</strong>` : "") +
+      `…</span></div>`,
+    actions: [],
+  });
 }
 
 function showError(message) {
@@ -175,6 +189,11 @@ async function loadSections() {
 
 function sectionById(rid) {
   return state.secciones.find((section) => section.seccion_id === rid);
+}
+
+function sectionLabel(rid) {
+  const section = sectionById(rid);
+  return (section && section.nombre) || rid;
 }
 
 function applyEstado(rid, estado) {
@@ -355,12 +374,15 @@ async function uploadFile(rid, file) {
   if (!section) return;
   state.busy = true;
   renderGrid();
+  showUploadModal(section, file);
   try {
     const form = new FormData();
     form.append("file", file);
     await api(`/api/upload/${rid}`, { method: "POST", body: form });
+    closeModal();
     await loadSections();
   } catch (error) {
+    closeModal();
     showError(error.message);
   } finally {
     state.busy = false;
@@ -446,6 +468,8 @@ async function runExecute(rid) {
     showError(error.message);
   } finally {
     state.busy = false;
+    renderGrid();
+    updateFooterButton();
   }
 }
 
@@ -453,7 +477,7 @@ async function pollUntilDone(rid) {
   for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
     await sleep(POLL_MS);
     const estado = await api(`/api/status/${rid}`);
-    updateProcessModal(`${rid}: ${labelEstado(estado.status)}`);
+    updateProcessModal(`${escapeAttr(sectionLabel(rid))}: ${labelEstado(estado.status)}`);
     if (estado.status === "listo" || estado.status === "error") {
       applyEstado(rid, estado);
       return estado;
@@ -3049,9 +3073,11 @@ function bindEnviosShell() {
 /* -------------------------------------------------------------------- Init */
 function bindShell() {
   const sidebar = document.getElementById("sidebar");
-  document.getElementById("hamburger").addEventListener("click", () => {
+  const toggleSidebar = () => {
     sidebar.classList.toggle("is-collapsed");
-  });
+  };
+  document.getElementById("hamburger").addEventListener("click", toggleSidebar);
+  document.getElementById("sidebar-reopen").addEventListener("click", toggleSidebar);
   document.getElementById("btn-execute-all").addEventListener("click", onExecuteAll);
   document.getElementById("modal-overlay").addEventListener("click", (event) => {
     if (event.target.id === "modal-overlay" && document.getElementById("modal-actions").children.length > 0) {

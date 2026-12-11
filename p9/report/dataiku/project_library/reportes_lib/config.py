@@ -267,6 +267,8 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "etiqueta": "Incidentes",
         "required_columns": REQUIRED_COLUMNS,
         "date_columns": DATE_COLUMNS,
+        "required_date_columns": ["opened_at"],
+        "auto_detect_dates": True,
         "deriver": "incidentes",
         "categoricals": [
             "priority",
@@ -287,6 +289,8 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "etiqueta": "Passthrough",
         "required_columns": [],
         "date_columns": [],
+        "required_date_columns": [],
+        "auto_detect_dates": True,
         "deriver": None,
         "categoricals": [],
         "measures": [],

@@ -1,0 +1,707 @@
+# -*- coding: utf-8 -*-
+"""Compilacion de specs de grafica a figuras Plotly y payloads."""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+import plotly.graph_objects as go
+
+from . import analytics, config
+
+CHART_TYPES = {
+    "bar",
+    "bar_stacked",
+    "bar_100",
+    "bar_horizontal",
+    "line",
+    "area",
+    "pie",
+    "doughnut",
+    "scatter",
+    "histogram",
+    "box",
+    "heatmap",
+}
+
+AGGREGATIONS = {
+    "count",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "median",
+    "nunique",
+}
+
+KPI_TYPES = {"kpi"}
+TABLE_TYPES = {"table"}
+
+TEXT = "#E8F1F2"
+MUTED = "#9BB8BD"
+GRID = "rgba(255,255,255,0.10)"
+TEAL_DARK = "#002A34"
+
+
+def _spec(spec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not isinstance(spec, dict):
+        raise ValueError("El spec de la grafica debe ser un objeto JSON.")
+    return spec
+
+
+def _type(spec: Dict[str, Any]) -> str:
+    value = str(spec.get("tipo") or spec.get("chart") or "bar").strip().lower()
+    if value == "barh":
+        value = "bar_horizontal"
+    if value not in CHART_TYPES | KPI_TYPES | TABLE_TYPES:
+        raise ValueError("Tipo de grafica no soportado: {}".format(value))
+    return value
+
+
+def _agg(spec: Dict[str, Any]) -> str:
+    value = str(spec.get("agg") or "count").strip().lower()
+    if value == "mean":
+        value = "avg"
+    if value not in AGGREGATIONS:
+        raise ValueError("Agregacion no soportada: {}".format(value))
+    return value
+
+
+def _column(spec: Dict[str, Any], key: str) -> Optional[str]:
+    value = spec.get(key)
+    if value in (None, ""):
+        return None
+    return str(value)
+
+
+def validate_spec(
+    spec: Optional[Dict[str, Any]], columns: Optional[List[str]] = None
+) -> Dict[str, Any]:
+    spec = _spec(spec)
+    tipo = _type(spec)
+    agg = _agg(spec)
+    x = _column(spec, "x")
+    y = _column(spec, "y")
+    color = _column(spec, "color")
+    field = _column(spec, "field") or y
+    measure = _column(spec, "measure") or _column(spec, "valor")
+
+    if columns is not None:
+        known = set(str(name) for name in columns)
+        for label, value in (
+            ("x", x),
+            ("y", y),
+            ("color", color),
+            ("field", field),
+            ("measure", measure),
+        ):
+            if value and value not in known:
+                raise ValueError("Columna desconocida en {}: {}".format(label, value))
+
+    if tipo in ("heatmap",):
+        if not x or not y:
+            raise ValueError("El heatmap requiere 'x' y 'y'.")
+        if agg != "count" and not measure:
+            raise ValueError("El heatmap requiere 'measure' para esta agregacion.")
+    elif tipo == "histogram":
+        if not x:
+            raise ValueError("El histograma requiere 'x'.")
+    elif tipo == "scatter":
+        if not x or not y:
+            raise ValueError("La dispersion requiere 'x' y 'y'.")
+    elif tipo == "box":
+        if not y:
+            raise ValueError("La caja requiere 'y'.")
+    elif tipo in ("kpi",):
+        if agg != "count" and not field:
+            raise ValueError("El KPI requiere un campo para esta agregacion.")
+    elif tipo in ("table",):
+        pass
+    else:
+        if not x:
+            raise ValueError("La grafica requiere 'x'.")
+        if agg != "count" and not y:
+            raise ValueError("La grafica requiere 'y' para esta agregacion.")
+
+    return {
+        "tipo": tipo,
+        "agg": agg,
+        "x": x,
+        "y": y,
+        "color": color,
+        "field": field,
+        "measure": measure,
+        "titulo": str(spec.get("titulo") or spec.get("title") or "").strip(),
+        "label": str(spec.get("label") or "").strip(),
+        "top_n": _top_n(spec),
+        "orden": str(spec.get("orden") or "").strip().lower() or None,
+    }
+
+
+def _top_n(spec: Dict[str, Any]) -> Optional[int]:
+    raw = spec.get("top_n")
+    if raw in (None, "", 0, "0"):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("Top N debe ser un numero entero.")
+    if value < 1:
+        return None
+    return min(value, config.CHART_MAX_TOP_N)
+
+
+def _empty(message: str = "Sin datos para visualizar") -> go.Figure:
+    figure = go.Figure()
+    figure.add_annotation(
+        text=message,
+        x=0.5,
+        y=0.5,
+        xref="paper",
+        yref="paper",
+        showarrow=False,
+        font=dict(color="#8FAEB4", size=13),
+    )
+    _theme(figure, cartesian=False)
+    return figure
+
+
+def _theme(
+    figure: go.Figure,
+    cartesian: bool = True,
+    showlegend: Optional[bool] = None,
+    legend_top: bool = False,
+    title: str = "",
+) -> go.Figure:
+    figure.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Segoe UI, Arial, sans-serif", color=TEXT, size=11),
+        margin=dict(l=12, r=14, t=34 if title else 12, b=12),
+        colorway=config.CHART_COLORS,
+        showlegend=False if showlegend is None else bool(showlegend),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom" if not legend_top else "top",
+            y=-0.2 if not legend_top else 1.02,
+            x=0,
+            font=dict(color=MUTED, size=10),
+            bgcolor="rgba(0,0,0,0)",
+        ),
+        hoverlabel=dict(
+            bgcolor="#002630",
+            bordercolor="rgba(255,255,255,0.25)",
+            font=dict(color="#FFFFFF", size=11),
+        ),
+    )
+    if title:
+        figure.update_layout(
+            title=dict(text=title, x=0.01, font=dict(color=TEXT, size=14))
+        )
+    if cartesian:
+        figure.update_xaxes(
+            showgrid=False,
+            zeroline=False,
+            linecolor=GRID,
+            tickfont=dict(color=MUTED, size=10),
+            title_font=dict(color=MUTED, size=10),
+            automargin=True,
+        )
+        figure.update_yaxes(
+            showgrid=True,
+            gridcolor=GRID,
+            zeroline=False,
+            linecolor=GRID,
+            tickfont=dict(color=MUTED, size=10),
+            title_font=dict(color=MUTED, size=10),
+            automargin=True,
+        )
+    return figure
+
+
+def _category_order(frame: pd.DataFrame, column: str) -> List[Any]:
+    if column == "priority":
+        present = set(frame[column].dropna().astype(str))
+        order = [value for value in config.PRIORITY_ORDER if value in present]
+        order += [value for value in present if value not in order]
+        return order
+    if column == "weekday":
+        present = set(frame[column].dropna().astype(str))
+        order = [value for value in config.WEEKDAYS_ES if value in present]
+        order += [value for value in present if value not in order]
+        return order
+    return list(frame[column].dropna().unique())
+
+
+def _aggregate(
+    frame: pd.DataFrame,
+    x: Optional[str],
+    y: Optional[str],
+    color: Optional[str],
+    agg: str,
+) -> pd.DataFrame:
+    group_columns: List[str] = []
+    if x:
+        group_columns.append(x)
+    if color and color != x:
+        group_columns.append(color)
+
+    if agg == "count":
+        if group_columns:
+            grouped = (
+                frame.groupby(group_columns, dropna=False)
+                .size()
+                .reset_index(name="valor")
+            )
+        else:
+            grouped = pd.DataFrame({"valor": [int(len(frame))]})
+        return grouped
+
+    if not y:
+        raise ValueError("La agregacion {} requiere un campo.".format(agg))
+    values = frame[y]
+    if agg != "nunique":
+        if str(values.dtype) == "boolean":
+            values = values.astype("Int64")
+        values = pd.to_numeric(values, errors="coerce")
+    if group_columns:
+        temp = frame[group_columns].copy()
+        temp["valor"] = values
+        if agg == "nunique":
+            grouped = (
+                temp.groupby(group_columns, dropna=False)["valor"]
+                .nunique()
+                .reset_index()
+            )
+        else:
+            series = temp.groupby(group_columns, dropna=False)["valor"]
+            grouped = getattr(series, _pandas_agg(agg))().reset_index()
+        return grouped
+    if agg == "nunique":
+        return pd.DataFrame({"valor": [int(values.nunique(dropna=True))]})
+    return pd.DataFrame(
+        {"valor": [getattr(values, _pandas_agg(agg))()]}
+    )
+
+
+def _pandas_agg(agg: str) -> str:
+    return "mean" if agg == "avg" else agg
+
+
+def _sort_values(
+    grouped: pd.DataFrame, spec: Dict[str, Any], default_desc: bool = True
+) -> pd.DataFrame:
+    if grouped.empty:
+        return grouped
+    top_n = spec.get("top_n")
+    if top_n and spec.get("x") in grouped.columns:
+        totals = (
+            grouped.groupby(spec["x"], dropna=False)["valor"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(top_n)
+        )
+        grouped = grouped[grouped[spec["x"]].isin(totals.index)]
+    order = spec.get("orden")
+    if order in ("asc", "desc"):
+        grouped = grouped.sort_values("valor", ascending=order == "asc")
+    elif default_desc:
+        grouped = grouped.sort_values("valor", ascending=False)
+    return grouped
+
+
+def _ordered_axis(
+    grouped: pd.DataFrame, spec: Dict[str, Any]
+) -> pd.DataFrame:
+    x = spec.get("x")
+    if not x or x not in grouped.columns:
+        return grouped
+    order = _category_order(grouped, x)
+    if order and spec.get("orden") not in ("asc", "desc"):
+        mapping = {value: index for index, value in enumerate(order)}
+        grouped = grouped.copy()
+        grouped["_orden"] = grouped[x].astype(str).map(
+            lambda value: mapping.get(value, len(mapping))
+        )
+        grouped = grouped.sort_values("_orden").drop(columns=["_orden"])
+    return grouped
+
+
+def _bar(
+    frame: pd.DataFrame, spec: Dict[str, Any]
+) -> go.Figure:
+    grouped = _aggregate(frame, spec["x"], spec["y"], spec["color"], spec["agg"])
+    if grouped.empty:
+        return _empty()
+    grouped = _sort_values(
+        grouped, spec, default_desc=spec["tipo"] != "bar_horizontal"
+    )
+    grouped = _ordered_axis(grouped, spec)
+    x = spec["x"]
+    color = spec["color"]
+    horizontal = spec["tipo"] == "bar_horizontal"
+    figure = go.Figure()
+
+    if color and color != x and color in grouped.columns:
+        pivot = grouped.pivot_table(
+            index=x, columns=color, values="valor", aggfunc="sum", fill_value=0
+        )
+        if x == "priority" or x == "weekday":
+            order = _category_order(grouped, x)
+            pivot = pivot.reindex([value for value in order if value in pivot.index])
+        for column in pivot.columns:
+            values = pivot[column]
+            figure.add_trace(
+                go.Bar(
+                    name=str(column),
+                    x=values.index if not horizontal else values.values,
+                    y=values.values if not horizontal else values.index,
+                    orientation="h" if horizontal else "v",
+                )
+            )
+        figure.update_layout(barmode="stack" if spec["tipo"] in ("bar_stacked", "bar_100") else "group")
+        if spec["tipo"] == "bar_100":
+            figure.update_layout(barnorm="percent")
+        return _theme(
+            figure,
+            showlegend=True,
+            title=spec.get("titulo", ""),
+        )
+
+    labels = grouped[x].astype(str) if x == "weekday" or x == "priority" else grouped[x]
+    values = grouped["valor"]
+    figure.add_trace(
+        go.Bar(
+            x=values if horizontal else labels,
+            y=labels if horizontal else values,
+            orientation="h" if horizontal else "v",
+            marker_color=config.CHART_COLORS[0],
+            text=values,
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="%{y}<br><b>%{x:,}</b><extra></extra>"
+            if horizontal
+            else "%{x}<br><b>%{y:,}</b><extra></extra>",
+        )
+    )
+    return _theme(figure, title=spec.get("titulo", ""))
+
+
+def _line(
+    frame: pd.DataFrame, spec: Dict[str, Any], area: bool
+) -> go.Figure:
+    grouped = _aggregate(frame, spec["x"], spec["y"], spec["color"], spec["agg"])
+    if grouped.empty:
+        return _empty()
+    x = spec["x"]
+    color = spec["color"]
+    grouped = grouped.sort_values(x, kind="mergesort")
+    figure = go.Figure()
+
+    if color and color != x and color in grouped.columns:
+        for column, subset in grouped.groupby(color, dropna=False):
+            subset = subset.sort_values(x, kind="mergesort")
+            figure.add_trace(
+                go.Scatter(
+                    name=str(column),
+                    x=subset[x],
+                    y=subset["valor"],
+                    mode="lines+markers",
+                    fill="tozeroy" if area else None,
+                )
+            )
+        return _theme(
+            figure, showlegend=True, title=spec.get("titulo", "")
+        )
+
+    figure.add_trace(
+        go.Scatter(
+            x=grouped[x],
+            y=grouped["valor"],
+            mode="lines+markers",
+            line=dict(color=config.CHART_COLORS[0], width=2.5),
+            fill="tozeroy" if area else None,
+            fillcolor="rgba(225,37,27,0.16)" if area else None,
+            hovertemplate="%{x}<br><b>%{y:,}</b><extra></extra>",
+        )
+    )
+    return _theme(figure, title=spec.get("titulo", ""))
+
+
+def _pie(frame: pd.DataFrame, spec: Dict[str, Any], hole: float) -> go.Figure:
+    grouped = _aggregate(frame, spec["x"], spec["y"], None, spec["agg"])
+    if grouped.empty:
+        return _empty()
+    grouped = _sort_values(grouped, spec)
+    grouped = _ordered_axis(grouped, spec)
+    labels = grouped[spec["x"]].astype(str)
+    figure = go.Figure(
+        go.Pie(
+            labels=labels,
+            values=grouped["valor"],
+            hole=hole,
+            sort=False,
+            marker=dict(
+                colors=[
+                    config.CHART_COLORS[index % len(config.CHART_COLORS)]
+                    for index in range(len(grouped))
+                ],
+                line=dict(color=TEAL_DARK, width=2),
+            ),
+            textinfo="percent",
+            textfont=dict(color="#FFFFFF", size=11),
+        )
+    )
+    return _theme(
+        figure,
+        cartesian=False,
+        showlegend=True,
+        title=spec.get("titulo", ""),
+    )
+
+
+def _scatter(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
+    plot_frame = frame
+    if len(plot_frame) > config.MAX_SCATTER_POINTS:
+        plot_frame = plot_frame.sample(
+            n=config.MAX_SCATTER_POINTS, random_state=0
+        )
+    figure = go.Figure()
+    color = spec["color"]
+    if color and color in plot_frame.columns:
+        for column, subset in plot_frame.groupby(color, dropna=False):
+            figure.add_trace(
+                go.Scatter(
+                    name=str(column),
+                    x=subset[spec["x"]],
+                    y=subset[spec["y"]],
+                    mode="markers",
+                    marker=dict(size=7),
+                )
+            )
+        return _theme(
+            figure, showlegend=True, title=spec.get("titulo", "")
+        )
+    figure.add_trace(
+        go.Scatter(
+            x=plot_frame[spec["x"]],
+            y=plot_frame[spec["y"]],
+            mode="markers",
+            marker=dict(size=7, color=config.CHART_COLORS[0]),
+        )
+    )
+    return _theme(figure, title=spec.get("titulo", ""))
+
+
+def _histogram(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
+    values = pd.to_numeric(frame[spec["x"]], errors="coerce").dropna()
+    if values.empty:
+        return _empty("Sin datos numericos para el histograma")
+    figure = go.Figure(
+        go.Histogram(
+            x=values,
+            marker_color=config.CHART_COLORS[0],
+            nbinsx=min(30, max(8, int(math.sqrt(len(values))))),
+        )
+    )
+    return _theme(figure, title=spec.get("titulo", ""))
+
+
+def _box(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
+    values = pd.to_numeric(frame[spec["y"]], errors="coerce")
+    figure = go.Figure()
+    x = spec.get("x")
+    if x:
+        for index, (column, subset) in enumerate(
+            frame.assign(_valor=values).groupby(x, dropna=False)
+        ):
+            data = subset["_valor"].dropna()
+            if data.empty:
+                continue
+            figure.add_trace(
+                go.Box(
+                    y=data,
+                    name=str(column),
+                    marker_color=config.CHART_COLORS[
+                        index % len(config.CHART_COLORS)
+                    ],
+                    boxpoints=False,
+                    showlegend=False,
+                )
+            )
+    else:
+        figure.add_trace(
+            go.Box(
+                y=values.dropna(),
+                name=spec["y"],
+                marker_color=config.CHART_COLORS[0],
+                boxpoints=False,
+                showlegend=False,
+            )
+        )
+    return _theme(figure, title=spec.get("titulo", ""))
+
+
+def _heatmap(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
+    x = spec["x"]
+    y = spec["y"]
+    measure = spec.get("measure") or spec.get("field") or spec.get("y")
+    agg = spec["agg"]
+    if agg == "count":
+        grouped = (
+            frame.groupby([y, x], dropna=False)
+            .size()
+            .reset_index(name="valor")
+        )
+    else:
+        source = frame[[y, x]].copy()
+        numeric = pd.to_numeric(frame[measure], errors="coerce")
+        source["valor"] = numeric
+        series = source.groupby([y, x], dropna=False)["valor"]
+        if agg == "nunique":
+            grouped = series.nunique().reset_index()
+        else:
+            grouped = getattr(series, _pandas_agg(agg))().reset_index()
+        grouped = grouped.rename(columns={grouped.columns[-1]: "valor"})
+
+    pivot = grouped.pivot_table(
+        index=y, columns=x, values="valor", aggfunc="sum", fill_value=0
+    )
+    if x == "hour":
+        if pivot.columns.dtype.kind in "iu":
+            desired = list(range(24))
+        else:
+            desired = [str(hour) for hour in range(24)]
+        pivot = pivot.reindex(columns=desired, fill_value=0)
+    if y == "weekday":
+        order = [value for value in config.WEEKDAYS_ES if value in pivot.index]
+        pivot = pivot.reindex(order)
+    figure = go.Figure(
+        go.Heatmap(
+            z=pivot.values,
+            x=[str(column) for column in pivot.columns],
+            y=[str(index) for index in pivot.index],
+            colorscale=[
+                [0.0, "#003B49"],
+                [0.35, "#0E6B72"],
+                [0.70, "#F2A900"],
+                [1.0, "#E1251B"],
+            ],
+            colorbar=dict(
+                thickness=8,
+                len=0.7,
+                tickfont=dict(color=MUTED, size=9),
+                outlinewidth=0,
+            ),
+        )
+    )
+    return _theme(figure, title=spec.get("titulo", ""))
+
+
+def build_figure(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
+    normalized = validate_spec(spec, [str(name) for name in frame.columns])
+    tipo = normalized["tipo"]
+    if tipo in KPI_TYPES or tipo in TABLE_TYPES:
+        raise ValueError("El tipo {} no produce una figura.".format(tipo))
+    if frame is None or frame.empty:
+        return _empty()
+    if tipo == "bar":
+        return _bar(frame, normalized)
+    if tipo == "bar_stacked":
+        return _bar(frame, normalized)
+    if tipo == "bar_100":
+        return _bar(frame, normalized)
+    if tipo == "bar_horizontal":
+        return _bar(frame, normalized)
+    if tipo == "line":
+        return _line(frame, normalized, area=False)
+    if tipo == "area":
+        return _line(frame, normalized, area=True)
+    if tipo == "pie":
+        return _pie(frame, normalized, hole=0.0)
+    if tipo == "doughnut":
+        return _pie(frame, normalized, hole=0.6)
+    if tipo == "scatter":
+        return _scatter(frame, normalized)
+    if tipo == "histogram":
+        return _histogram(frame, normalized)
+    if tipo == "box":
+        return _box(frame, normalized)
+    if tipo == "heatmap":
+        return _heatmap(frame, normalized)
+    raise ValueError("Tipo de grafica no soportado: {}".format(tipo))
+
+
+def _numeric_value(value: Any) -> Any:
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if hasattr(value, "item"):
+        try:
+            value = value.item()
+        except Exception:
+            pass
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value
+
+
+def build_kpi(frame: pd.DataFrame, spec: Dict[str, Any]) -> Dict[str, Any]:
+    normalized = validate_spec(spec, [str(name) for name in frame.columns])
+    agg = normalized["agg"]
+    field = normalized["field"]
+    if agg == "count":
+        value = int(len(frame))
+    else:
+        values = frame[field]
+        if agg != "nunique":
+            if str(values.dtype) == "boolean":
+                values = values.astype("Int64")
+            values = pd.to_numeric(values, errors="coerce")
+            value = getattr(values, _pandas_agg(agg))()
+        else:
+            value = int(values.nunique(dropna=True))
+    return {
+        "kind": "kpi",
+        "value": _numeric_value(value),
+        "label": normalized.get("label") or normalized.get("titulo") or str(field or "Total"),
+        "agg": agg,
+        "field": field,
+    }
+
+
+def build_table(
+    frame: pd.DataFrame, spec: Dict[str, Any], limit: int = 100
+) -> Dict[str, Any]:
+    normalized = validate_spec(spec, [str(name) for name in frame.columns])
+    columns = [
+        str(name) for name in frame.columns
+    ]
+    subset = frame[columns].head(max(1, int(limit)))
+    return {
+        "kind": "table",
+        "columns": analytics.column_profile(frame),
+        "rows": analytics.json_records(subset),
+        "titulo": normalized.get("titulo", ""),
+    }
+
+
+def build_payload(frame: pd.DataFrame, spec: Dict[str, Any]) -> Dict[str, Any]:
+    normalized = validate_spec(spec, [str(name) for name in frame.columns])
+    tipo = normalized["tipo"]
+    if tipo in KPI_TYPES:
+        return build_kpi(frame, normalized)
+    if tipo in TABLE_TYPES:
+        return build_table(frame, normalized)
+    if frame is None or frame.empty:
+        figure = _empty()
+    else:
+        figure = build_figure(frame, normalized)
+    return {"kind": "figure", "figure": json.loads(figure.to_json())}

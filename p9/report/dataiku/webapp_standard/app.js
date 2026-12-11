@@ -7,6 +7,31 @@ const state = {
 };
 
 const POLL_MS = 2000;
+const POLL_MAX_ATTEMPTS = 450;
+const GRID_COLUMNS = 12;
+const GRID_ROW_HEIGHT = 64;
+
+const dashState = {
+  rid: null,
+  dashboard: null,
+  columns: [],
+  filterOptions: {},
+  selectedColumns: null,
+  filters: { values: {}, dates: {}, search: "" },
+  table: { page: 1, page_size: 25, sort: null, dir: "asc", total: 0, pages: 1 },
+  dirty: false,
+  renderToken: 0,
+};
+
+const enviosState = {
+  correos: null,
+  secciones: [],
+  scenarios: [],
+  artefactos: {},
+  estado: {},
+  dirty: false,
+  loading: false,
+};
 
 /* --------------------------------------------------------------- Utilidades */
 async function api(url, options = {}) {
@@ -19,7 +44,10 @@ async function api(url, options = {}) {
   }
   if (!response.ok) {
     const message = (data && data.error) || `Error HTTP ${response.status}`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
   return data || {};
 }
@@ -112,6 +140,8 @@ async function loadSections() {
   updateFooterButton();
   const footerRole = document.getElementById("footer-role");
   footerRole.textContent = isEditor() ? "Modo editor" : "Modo lectura";
+  const enviosNav = document.querySelector('[data-nav="envios"]');
+  if (enviosNav) enviosNav.hidden = !isEditor();
 }
 
 function sectionById(rid) {
@@ -124,6 +154,9 @@ function applyEstado(rid, estado) {
   if (estado.status) section.estado = estado.status;
   if ("file_name" in estado) section.file_name = estado.file_name;
   if ("message" in estado) section.message = estado.message;
+  if ("dataset_terminal" in estado) section.dataset_terminal = estado.dataset_terminal;
+  if ("resolution" in estado) section.resolution = estado.resolution;
+  if ("rows" in estado) section.rows = estado.rows;
   renderGrid();
   updateFooterButton();
 }
@@ -132,15 +165,23 @@ function applyEstado(rid, estado) {
 function renderNavReports() {
   const container = document.getElementById("nav-reports");
   container.innerHTML = "";
-  state.secciones.forEach((section) => {
-    const button = el("button", "nav-item", section.seccion_id);
-    button.type = "button";
-    button.addEventListener("click", () => {
-      const card = document.querySelector(`[data-rid="${section.seccion_id}"]`);
-      if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+  state.secciones
+    .filter((section) => section.activo !== false)
+    .forEach((section) => {
+      const button = el("button", "nav-item", section.seccion_id);
+      button.type = "button";
+      button.dataset.nav = section.seccion_id;
+      button.addEventListener("click", () => {
+        if (section.estado === "listo") {
+          openDashboard(section.seccion_id);
+          return;
+        }
+        showView("carga");
+        const card = document.querySelector(`[data-rid="${section.seccion_id}"]`);
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+      container.appendChild(button);
     });
-    container.appendChild(button);
-  });
 }
 
 function dropzoneLabel(section) {
@@ -173,22 +214,19 @@ function statusText(section) {
 
 function actionFor(section) {
   const editor = isEditor();
+  if (section.activo === false) {
+    return { label: "Inactivo", disabled: true, danger: false };
+  }
   switch (section.estado) {
     case "sin_archivo":
       return { label: "Ejecutar proceso", disabled: true, danger: false };
     case "cargado":
-      if (!section.tiene_receta) {
-        return { label: "Sin receta", disabled: true, danger: false };
-      }
       return { label: "Ejecutar proceso", disabled: !editor, danger: false };
     case "procesando":
       return { label: "Procesando…", disabled: true, danger: false };
     case "listo":
       return { label: "Gestionar Dashboard", disabled: !editor, danger: true };
     case "error":
-      if (!section.tiene_receta) {
-        return { label: "Sin receta", disabled: true, danger: false };
-      }
       return { label: "Reintentar", disabled: !editor, danger: false };
     default:
       return { label: "Ejecutar proceso", disabled: true, danger: false };
@@ -215,7 +253,10 @@ function renderGrid() {
 
     const dropzone = el("div", "dropzone");
     dropzone.appendChild(el("span", null, dropzoneLabel(section)));
-    const canUpload = isEditor() && section.estado !== "procesando";
+    const canUpload =
+      isEditor() &&
+      section.activo !== false &&
+      section.estado !== "procesando";
     if (!canUpload) {
       dropzone.classList.add("is-static");
     } else {
@@ -250,6 +291,12 @@ function renderGrid() {
     if (section.estado === "error") status.classList.add("is-error");
     card.appendChild(status);
 
+    if (isEditor() && section.dataset_terminal) {
+      card.appendChild(
+        el("p", "card-terminal", `Dataset final: ${section.dataset_terminal}`)
+      );
+    }
+
     if (isEditor()) {
       const action = actionFor(section);
       const actions = el("div", "card-actions");
@@ -268,11 +315,7 @@ function renderGrid() {
 /* --------------------------------------------------------------- Operaciones */
 function onCardAction(section) {
   if (section.estado === "listo") {
-    showModal({
-      title: "Gestión de Dashboard",
-      body: "La construcción del dashboard estará disponible en la siguiente sección.",
-      actions: [{ label: "Cerrar", className: "btn--danger", onClick: closeModal }],
-    });
+    openDashboard(section.seccion_id);
     return;
   }
   runExecute(section.seccion_id);
@@ -296,15 +339,76 @@ async function uploadFile(rid, file) {
   }
 }
 
-async function runExecute(rid) {
-  if (state.busy) return;
-  state.busy = true;
+function promptTerminalChoice(rid, candidates) {
+  return new Promise((resolve) => {
+    const options = (candidates || [])
+      .map(
+        (name) =>
+          `<option value="${escapeAttr(name)}">${escapeAttr(name)}</option>`
+      )
+      .join("");
+    showModal({
+      title: "Elegir dataset final",
+      html: true,
+      body: `<p>Se detectaron varios datasets finales para <strong>${escapeAttr(
+        rid
+      )}</strong>.</p><select id="terminal-select">${options}</select>`,
+      actions: [
+        {
+          label: "Cancelar",
+          className: "btn--ghost",
+          onClick: () => {
+            closeModal();
+            resolve(null);
+          },
+        },
+        {
+          label: "Usar seleccionado",
+          className: "btn--danger",
+          onClick: () => {
+            const select = document.getElementById("terminal-select");
+            const value = select ? select.value : null;
+            closeModal();
+            resolve(value);
+          },
+        },
+      ],
+    });
+  });
+}
+
+async function executeOne(rid) {
   showProcessModal(rid);
   try {
     await api(`/api/execute/${rid}`, { method: "POST" });
-    const final = await pollUntilDone(rid);
+  } catch (error) {
+    const candidates =
+      error.status === 409 && error.data ? error.data.candidates : null;
+    if (!candidates || candidates.length === 0) {
+      throw error;
+    }
     closeModal();
-    await loadSections();
+    const chosen = await promptTerminalChoice(rid, candidates);
+    if (!chosen) throw new Error("Ejecución cancelada.");
+    await api(`/api/terminal/${rid}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataset_terminal: chosen }),
+    });
+    showProcessModal(rid);
+    await api(`/api/execute/${rid}`, { method: "POST" });
+  }
+  const final = await pollUntilDone(rid);
+  closeModal();
+  await loadSections();
+  return final;
+}
+
+async function runExecute(rid) {
+  if (state.busy) return;
+  state.busy = true;
+  try {
+    const final = await executeOne(rid);
     if (final && final.status === "error") {
       showError(final.message || `El proceso de ${rid} falló.`);
     }
@@ -317,7 +421,7 @@ async function runExecute(rid) {
 }
 
 async function pollUntilDone(rid) {
-  for (;;) {
+  for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
     await sleep(POLL_MS);
     const estado = await api(`/api/status/${rid}`);
     updateProcessModal(`${rid}: ${labelEstado(estado.status)}`);
@@ -326,6 +430,7 @@ async function pollUntilDone(rid) {
       return estado;
     }
   }
+  throw new Error(`El proceso de ${rid} superó el tiempo máximo de espera.`);
 }
 
 function labelEstado(status) {
@@ -344,7 +449,7 @@ function labelEstado(status) {
 function eligibleForExecution() {
   return state.secciones.filter(
     (section) =>
-      section.tiene_receta &&
+      section.activo !== false &&
       (section.estado === "cargado" || section.estado === "error")
   );
 }
@@ -353,7 +458,9 @@ function updateFooterButton() {
   const button = document.getElementById("btn-execute-all");
   const eligibles = eligibleForExecution();
   const completadas = state.secciones.some(
-    (section) => section.tiene_receta && (section.estado === "listo" || section.estado === "error")
+    (section) =>
+      section.activo !== false &&
+      (section.estado === "listo" || section.estado === "error")
   );
 
   button.classList.remove("btn--danger");
@@ -402,11 +509,7 @@ async function onExecuteAll() {
   updateFooterButton();
   try {
     for (const rid of plan) {
-      showProcessModal(rid);
-      await api(`/api/execute/${rid}`, { method: "POST" });
-      const final = await pollUntilDone(rid);
-      closeModal();
-      await loadSections();
+      const final = await executeOne(rid);
       if (final && final.status === "error") {
         showError(final.message || `El proceso de ${rid} falló.`);
       }
@@ -486,6 +589,2421 @@ function escapeAttr(value) {
     .replace(/>/g, "&gt;");
 }
 
+function showView(name) {
+  const carga = document.getElementById("view-carga");
+  const dashboardView = document.getElementById("view-dashboard");
+  const deckView = document.getElementById("view-presentacion");
+  const enviosView = document.getElementById("view-envios");
+  carga.hidden = name !== "carga";
+  dashboardView.hidden = name !== "dashboard";
+  if (deckView) deckView.hidden = name !== "presentacion";
+  if (enviosView) enviosView.hidden = name !== "envios";
+  document.querySelectorAll(".sidebar-nav .nav-item").forEach((button) => {
+    const nav = button.dataset.nav;
+    let active = false;
+    if (name === "carga") active = nav === "carga";
+    else if (name === "dashboard") active = nav === dashState.rid;
+    else if (name === "presentacion") active = nav === "diapositivas";
+    else if (name === "envios") active = nav === "envios";
+    button.classList.toggle("nav-item--active", active);
+  });
+}
+
+function currentFilters() {
+  return {
+    values: dashState.filters.values,
+    dates: dashState.filters.dates,
+  };
+}
+
+function dashboardWidgets() {
+  if (!dashState.dashboard || !Array.isArray(dashState.dashboard.pages)) {
+    return [];
+  }
+  const page = dashState.dashboard.pages[0];
+  if (!page || !Array.isArray(page.widgets)) return [];
+  return page.widgets;
+}
+
+function widgetById(id) {
+  return dashboardWidgets().find((widget) => widget.id === id);
+}
+
+function applyGridStyle(node, grid) {
+  node.style.gridColumn = `${grid.x + 1} / span ${grid.w}`;
+  node.style.gridRow = `${grid.y + 1} / span ${grid.h}`;
+}
+
+async function openDashboard(rid) {
+  const section = sectionById(rid);
+  dashState.rid = rid;
+  dashState.dashboard = null;
+  dashState.columns = [];
+  dashState.selectedColumns = null;
+  dashState.filterOptions = {};
+  dashState.filters = { values: {}, dates: {}, search: "" };
+  dashState.table = {
+    page: 1,
+    page_size: 25,
+    sort: null,
+    dir: "asc",
+    total: 0,
+    pages: 1,
+  };
+  dashState.dirty = false;
+  document.getElementById("dash-report-id").textContent = section
+    ? section.nombre || rid
+    : rid;
+  document.getElementById("btn-save-dashboard").hidden = !isEditor();
+  document.getElementById("btn-add-chart").hidden = !isEditor();
+  document.getElementById("table-search").value = "";
+  document.getElementById("table-page-size").value = "25";
+  showView("dashboard");
+  try {
+    const data = await api(`/api/dashboard/${rid}`);
+    dashState.dashboard = data.dashboard;
+    await loadTable(1);
+    renderDashboard();
+  } catch (error) {
+    showError(error.message);
+    showView("carga");
+  }
+}
+
+async function loadTable(page) {
+  if (!dashState.rid) return null;
+  const params = new URLSearchParams();
+  params.set("page", String(page || dashState.table.page || 1));
+  params.set("page_size", String(dashState.table.page_size));
+  if (dashState.table.sort) {
+    params.set("sort", dashState.table.sort);
+    params.set("dir", dashState.table.dir);
+  }
+  if (dashState.filters.search) {
+    params.set("search", dashState.filters.search);
+  }
+  if (dashState.selectedColumns && dashState.selectedColumns.length) {
+    params.set("columns", dashState.selectedColumns.join(","));
+  }
+  params.set("filters", JSON.stringify(currentFilters()));
+  const data = await api(`/api/table/${dashState.rid}?${params.toString()}`);
+  dashState.columns = data.columns || [];
+  dashState.filterOptions = data.filter_options || {};
+  if (dashState.selectedColumns && dashState.selectedColumns.length) {
+    const available = new Set(dashState.columns.map((column) => column.name));
+    const valid = dashState.selectedColumns.filter((name) => available.has(name));
+    dashState.selectedColumns = valid.length
+      ? valid
+      : (data.selected || []).slice();
+  } else {
+    dashState.selectedColumns = (data.selected || []).slice();
+  }
+  dashState.table.page = data.page || 1;
+  dashState.table.pages = data.pages || 1;
+  dashState.table.total = data.total || 0;
+  renderTable(data);
+  renderFilters();
+  renderColumnList();
+  return data;
+}
+
+function formatCell(value) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? "Sí" : "No";
+  if (typeof value === "number") {
+    return value.toLocaleString("es-MX", { maximumFractionDigits: 2 });
+  }
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+    return value.slice(0, 19).replace("T", " ");
+  }
+  return String(value);
+}
+
+function renderTable(data) {
+  const table = document.getElementById("data-table");
+  table.innerHTML = "";
+  const columns =
+    dashState.selectedColumns && dashState.selectedColumns.length
+      ? dashState.selectedColumns
+      : data.selected || [];
+
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  columns.forEach((name) => {
+    const th = document.createElement("th");
+    th.textContent = name;
+    if (dashState.table.sort === name) {
+      th.classList.add("is-sorted");
+      th.textContent = `${name} ${dashState.table.dir === "desc" ? "▼" : "▲"}`;
+    }
+    th.addEventListener("click", () => {
+      if (dashState.table.sort === name) {
+        dashState.table.dir = dashState.table.dir === "asc" ? "desc" : "asc";
+      } else {
+        dashState.table.sort = name;
+        dashState.table.dir = "asc";
+      }
+      loadTable(1).catch((error) => showError(error.message));
+    });
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
+  if (!data.rows || data.rows.length === 0) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = Math.max(1, columns.length);
+    cell.className = "table-empty";
+    cell.textContent = "Sin resultados para los filtros actuales.";
+    row.appendChild(cell);
+    tbody.appendChild(row);
+  } else {
+    data.rows.forEach((record) => {
+      const row = document.createElement("tr");
+      columns.forEach((name) => {
+        const cell = document.createElement("td");
+        cell.textContent = formatCell(record[name]);
+        cell.title = cell.textContent;
+        row.appendChild(cell);
+      });
+      tbody.appendChild(row);
+    });
+  }
+  table.appendChild(tbody);
+
+  document.getElementById("table-info").textContent = `${data.total.toLocaleString(
+    "es-MX"
+  )} registros`;
+  document.getElementById("table-page-label").textContent = `Página ${
+    data.page
+  } de ${data.pages}`;
+  document.getElementById("table-prev").disabled = data.page <= 1;
+  document.getElementById("table-next").disabled = data.page >= data.pages;
+}
+
+function renderFilters() {
+  const container = document.getElementById("dash-filters");
+  container.innerHTML = "";
+  const filters = (dashState.dashboard && dashState.dashboard.global_filters) || [];
+  if (filters.length === 0) {
+    container.appendChild(el("span", "dash-hint", "Sin filtros configurados."));
+    return;
+  }
+
+  filters.forEach((filter) => {
+    const field = filter.field;
+    if (!field) return;
+    const wrapper = el("div", "filter");
+    wrapper.appendChild(el("label", "filter-label", field));
+    const meta = dashState.columns.find((column) => column.name === field);
+    if (filter.tipo === "date_range" || (meta && meta.kind === "date")) {
+      const values = dashState.filters.dates[field] || {};
+      const from = document.createElement("input");
+      from.type = "date";
+      from.value = values.from || "";
+      from.addEventListener("change", () => {
+        dashState.filters.dates[field] = {
+          from: from.value,
+          to: (dashState.filters.dates[field] || {}).to || "",
+        };
+        refreshDashboardData();
+      });
+      const to = document.createElement("input");
+      to.type = "date";
+      to.value = values.to || "";
+      to.addEventListener("change", () => {
+        dashState.filters.dates[field] = {
+          from: (dashState.filters.dates[field] || {}).from || "",
+          to: to.value,
+        };
+        refreshDashboardData();
+      });
+      const row = el("div", "filter-dates");
+      row.appendChild(from);
+      row.appendChild(to);
+      wrapper.appendChild(row);
+    } else {
+      const options = dashState.filterOptions[field] || [];
+      const select = document.createElement("select");
+      select.multiple = true;
+      select.size = Math.min(4, Math.max(2, options.length || 2));
+      const selected = dashState.filters.values[field] || [];
+      options.forEach((value) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        option.selected = selected.includes(value);
+        select.appendChild(option);
+      });
+      select.addEventListener("change", () => {
+        const values = Array.from(select.selectedOptions).map(
+          (option) => option.value
+        );
+        if (values.length) {
+          dashState.filters.values[field] = values;
+        } else {
+          delete dashState.filters.values[field];
+        }
+        refreshDashboardData();
+      });
+      wrapper.appendChild(select);
+    }
+    container.appendChild(wrapper);
+  });
+
+  const clear = el("button", "btn btn--ghost btn--sm", "Limpiar filtros");
+  clear.type = "button";
+  clear.addEventListener("click", () => {
+    dashState.filters = { values: {}, dates: {}, search: "" };
+    document.getElementById("table-search").value = "";
+    refreshDashboardData();
+  });
+  container.appendChild(clear);
+}
+
+function renderColumnList() {
+  const container = document.getElementById("column-list");
+  container.innerHTML = "";
+  if (!dashState.columns.length) {
+    container.appendChild(el("p", "dash-hint", "Sin columnas disponibles."));
+    return;
+  }
+  const selected = new Set(dashState.selectedColumns || []);
+  dashState.columns.forEach((column) => {
+    const label = el("label", "column-item");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = selected.has(column.name);
+    input.addEventListener("change", () => {
+      const next = new Set(dashState.selectedColumns || []);
+      if (input.checked) next.add(column.name);
+      else next.delete(column.name);
+      dashState.selectedColumns = Array.from(next);
+      loadTable(1).catch((error) => showError(error.message));
+    });
+    label.appendChild(input);
+    label.appendChild(el("span", null, column.name));
+    container.appendChild(label);
+  });
+}
+
+function renderDashboard() {
+  if (!dashState.dashboard) return;
+  document.getElementById("dash-report-id").textContent =
+    (sectionById(dashState.rid) || {}).nombre || dashState.rid;
+  document.getElementById("btn-save-dashboard").hidden = !isEditor();
+  document.getElementById("btn-add-chart").hidden = !isEditor();
+  renderFilters();
+  renderColumnList();
+  renderWidgets();
+}
+
+function widgetTitle(widget) {
+  const spec = widget.spec || {};
+  if (widget.tipo === "kpi") return spec.label || spec.titulo || "KPI";
+  if (widget.tipo === "chart") {
+    return (
+      spec.titulo ||
+      spec.title ||
+      `${spec.tipo || spec.chart || "Gráfica"} · ${spec.x || ""}`.trim()
+    );
+  }
+  if (widget.tipo === "table") return "Tabla";
+  return "Texto";
+}
+
+function renderWidgets() {
+  const container = document.getElementById("widget-grid");
+  container.innerHTML = "";
+  const widgets = dashboardWidgets();
+  const token = ++dashState.renderToken;
+  if (!widgets.length) {
+    container.appendChild(
+      el("p", "widget-empty", "Aún no hay widgets. Usa “Añadir gráfico”.")
+    );
+    return;
+  }
+
+  widgets.forEach((widget) => {
+    const node = el("article", "widget");
+    node.dataset.widgetId = widget.id;
+    applyGridStyle(node, widget.grid);
+
+    const head = el("div", "widget-head");
+    head.appendChild(el("span", "widget-title", widgetTitle(widget)));
+    if (isEditor()) {
+      const actions = el("div", "widget-actions");
+      const settings = el("button", "icon-btn", "⚙");
+      settings.type = "button";
+      settings.title = "Ajustes";
+      settings.addEventListener("click", () => openWidgetSettings(widget.id));
+      const remove = el("button", "icon-btn icon-btn--danger", "✕");
+      remove.type = "button";
+      remove.title = "Eliminar";
+      remove.addEventListener("click", () => deleteWidget(widget.id));
+      actions.appendChild(settings);
+      actions.appendChild(remove);
+      head.appendChild(actions);
+    }
+    node.appendChild(head);
+
+    const body = el("div", "widget-body");
+    node.appendChild(body);
+
+    if (isEditor()) {
+      ["se", "e", "s"].forEach((direction) => {
+        const handle = el("span", `resize-handle resize-${direction}`);
+        handle.dataset.dir = direction;
+        node.appendChild(handle);
+      });
+      bindWidgetInteractions(node, widget);
+    }
+
+    container.appendChild(node);
+    renderWidgetBody(widget, body, token);
+  });
+}
+
+async function renderWidgetBody(widget, body, token) {
+  if (widget.tipo === "text") {
+    body.textContent = widget.texto || "";
+    return;
+  }
+  const spec = Object.assign({}, widget.spec || {});
+  if (widget.tipo === "kpi" || widget.tipo === "table") {
+    spec.tipo = widget.tipo;
+  }
+  try {
+    const payload = await api("/api/chart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rid: dashState.rid,
+        spec,
+        filters: currentFilters(),
+      }),
+    });
+    if (token !== dashState.renderToken) return;
+    if (widget.tipo === "kpi" || payload.kind === "kpi") {
+      renderKpi(body, payload);
+    } else if (payload.kind === "table") {
+      renderTableWidget(body, payload);
+    } else {
+      renderFigure(body, payload.figure);
+    }
+  } catch (error) {
+    if (token !== dashState.renderToken) return;
+    body.innerHTML = "";
+    body.appendChild(el("p", "widget-error", error.message));
+  }
+}
+
+function formatNumber(value) {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return String(value);
+  const options = Number.isInteger(numeric)
+    ? { maximumFractionDigits: 0 }
+    : { maximumFractionDigits: 2 };
+  return numeric.toLocaleString("es-MX", options);
+}
+
+function renderKpi(body, payload) {
+  body.innerHTML = "";
+  body.appendChild(el("div", "kpi-value", formatNumber(payload.value)));
+  body.appendChild(el("div", "kpi-label", payload.label || ""));
+}
+
+function renderTableWidget(body, payload) {
+  body.innerHTML = "";
+  const rows = payload.rows || [];
+  if (!rows.length) {
+    body.appendChild(el("p", "dash-hint", "Sin datos."));
+    return;
+  }
+  const columns = Object.keys(rows[0]);
+  const table = el("table", "data-table data-table--mini");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  columns.forEach((name) => {
+    const th = document.createElement("th");
+    th.textContent = name;
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  rows.forEach((record) => {
+    const row = document.createElement("tr");
+    columns.forEach((name) => {
+      const cell = document.createElement("td");
+      cell.textContent = formatCell(record[name]);
+      row.appendChild(cell);
+    });
+    tbody.appendChild(row);
+  });
+  table.appendChild(tbody);
+  body.appendChild(table);
+}
+
+function renderFigure(body, figure) {
+  if (!window.Plotly) {
+    body.innerHTML = "";
+    body.appendChild(el("p", "widget-error", "Plotly no está disponible."));
+    return;
+  }
+  body.innerHTML = "";
+  const plot = el("div", "plot");
+  body.appendChild(plot);
+  const layout = Object.assign({}, figure.layout || {}, { autosize: true });
+  window.Plotly.newPlot(plot, figure.data || [], layout, {
+    responsive: true,
+    displayModeBar: false,
+  });
+}
+
+function overlaps(a, b) {
+  return (
+    a.grid.x < b.grid.x + b.grid.w &&
+    b.grid.x < a.grid.x + a.grid.w &&
+    a.grid.y < b.grid.y + b.grid.h &&
+    b.grid.y < a.grid.y + a.grid.h
+  );
+}
+
+function resolveMovedWidget(widgets, movedId) {
+  const moved = widgets.find((widget) => widget.id === movedId);
+  if (!moved) return;
+  const queue = [moved];
+  let guard = 0;
+  while (queue.length && guard < 200) {
+    guard += 1;
+    const current = queue.shift();
+    widgets.forEach((other) => {
+      if (other.id === current.id) return;
+      if (!overlaps(current, other)) return;
+      if (other.grid.y >= current.grid.y) {
+        other.grid.y = current.grid.y + current.grid.h;
+        queue.push(other);
+      } else {
+        current.grid.y = other.grid.y + other.grid.h;
+        queue.push(current);
+      }
+    });
+  }
+}
+
+function bindWidgetInteractions(node, widget) {
+  const head = node.querySelector(".widget-head");
+  if (head) {
+    head.addEventListener("pointerdown", (event) => {
+      if (event.target.closest("button")) return;
+      startWidgetDrag(event, node, widget, "move");
+    });
+  }
+  node.querySelectorAll(".resize-handle").forEach((handle) => {
+    handle.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      startWidgetDrag(event, node, widget, handle.dataset.dir);
+    });
+  });
+}
+
+function startWidgetDrag(event, node, widget, direction) {
+  if (event.button !== undefined && event.button !== 0) return;
+  event.preventDefault();
+  const grid = document.getElementById("widget-grid");
+  const rect = grid.getBoundingClientRect();
+  const gap = 12;
+  const columnStep = (rect.width + gap) / GRID_COLUMNS;
+  const rowStep = GRID_ROW_HEIGHT + gap;
+  const origin = Object.assign({}, widget.grid);
+  const current = Object.assign({}, widget.grid);
+  const startX = event.clientX;
+  const startY = event.clientY;
+
+  const onMove = (moveEvent) => {
+    const deltaColumns = Math.round((moveEvent.clientX - startX) / columnStep);
+    const deltaRows = Math.round((moveEvent.clientY - startY) / rowStep);
+    if (direction === "move") {
+      current.x = Math.max(
+        0,
+        Math.min(origin.x + deltaColumns, GRID_COLUMNS - origin.w)
+      );
+      current.y = Math.max(0, origin.y + deltaRows);
+    } else {
+      if (direction.includes("e")) {
+        current.w = Math.max(
+          1,
+          Math.min(origin.w + deltaColumns, GRID_COLUMNS - current.x)
+        );
+      }
+      if (direction.includes("s")) {
+        current.h = Math.max(1, origin.h + deltaRows);
+      }
+    }
+    applyGridStyle(node, current);
+    node.classList.add("is-dragging");
+  };
+
+  const onUp = () => {
+    document.removeEventListener("pointermove", onMove);
+    document.removeEventListener("pointerup", onUp);
+    node.classList.remove("is-dragging");
+    widget.grid = Object.assign({}, current);
+    resolveMovedWidget(dashboardWidgets(), widget.id);
+    markDirty();
+    renderWidgets();
+  };
+
+  document.addEventListener("pointermove", onMove);
+  document.addEventListener("pointerup", onUp);
+}
+
+function nextGridPosition(widgets, width, height) {
+  const w = Math.max(1, Math.min(width, GRID_COLUMNS));
+  const overlapsAt = (x, y) =>
+    widgets.some((widget) => {
+      const grid = widget.grid || {};
+      return (
+        x < (grid.x || 0) + (grid.w || 1) &&
+        (grid.x || 0) < x + w &&
+        y < (grid.y || 0) + (grid.h || 1) &&
+        (grid.y || 0) < y + height
+      );
+    });
+  for (let y = 0; y < 80; y += 1) {
+    for (let x = 0; x <= GRID_COLUMNS - w; x += 1) {
+      if (!overlapsAt(x, y)) return { x, y, w, h: height };
+    }
+  }
+  return { x: 0, y: 0, w, h: height };
+}
+
+function markDirty() {
+  dashState.dirty = true;
+  const button = document.getElementById("btn-save-dashboard");
+  if (isEditor()) button.hidden = false;
+}
+
+async function saveDashboard() {
+  if (!isEditor() || !dashState.dashboard) return;
+  const payload = JSON.parse(JSON.stringify(dashState.dashboard));
+  delete payload.persisted;
+  try {
+    const data = await api(`/api/dashboard/${dashState.rid}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    dashState.dashboard = data.dashboard;
+    dashState.dirty = false;
+    refreshDashboardData();
+    showModal({
+      title: "Cambios guardados",
+      body: "El dashboard se guardó correctamente.",
+      actions: [{ label: "Cerrar", className: "btn--danger", onClick: closeModal }],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function refreshDashboardData() {
+  try {
+    await loadTable(1);
+    renderWidgets();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function columnOptions() {
+  return dashState.columns
+    .map(
+      (column) =>
+        `<option value="${escapeAttr(column.name)}">${escapeAttr(
+          column.name
+        )} (${escapeAttr(column.kind)})</option>`
+    )
+    .join("");
+}
+
+function chartFormHtml() {
+  const types = [
+    ["bar", "Barras"],
+    ["bar_stacked", "Barras apiladas"],
+    ["bar_100", "Barras 100%"],
+    ["bar_horizontal", "Barras horizontales"],
+    ["line", "Línea"],
+    ["area", "Área"],
+    ["pie", "Pie"],
+    ["doughnut", "Dona"],
+    ["scatter", "Dispersión"],
+    ["histogram", "Histograma"],
+    ["box", "Caja"],
+    ["heatmap", "Heatmap"],
+    ["kpi", "KPI"],
+  ];
+  const aggs = ["count", "sum", "avg", "min", "max", "median", "nunique"];
+  return `<div class="chart-form">
+    <label>Tipo<select id="chart-type">${types
+      .map(([value, label]) => `<option value="${value}">${label}</option>`)
+      .join("")}</select></label>
+    <label>Título<input id="chart-title" type="text" placeholder="Título del widget"></label>
+    <label>Eje X<select id="chart-x"><option value="">(ninguno)</option>${columnOptions()}</select></label>
+    <label>Medida / Y<select id="chart-y"><option value="">(ninguno)</option>${columnOptions()}</select></label>
+    <label>Color / serie<select id="chart-color"><option value="">(ninguno)</option>${columnOptions()}</select></label>
+    <label>Agregación<select id="chart-agg">${aggs
+      .map((value) => `<option value="${value}">${value}</option>`)
+      .join("")}</select></label>
+    <label>Top N<input id="chart-top" type="number" min="1" max="50" placeholder="Opcional"></label>
+    <div id="chart-preview" class="chart-preview">Selecciona las opciones y pulsa “Previsualizar”.</div>
+  </div>`;
+}
+
+function readChartForm() {
+  const value = (id) => {
+    const node = document.getElementById(id);
+    return node ? node.value : "";
+  };
+  const tipo = value("chart-type") || "bar";
+  const spec = {
+    tipo,
+    agg: value("chart-agg") || "count",
+    titulo: value("chart-title").trim(),
+  };
+  const x = value("chart-x");
+  const y = value("chart-y");
+  const color = value("chart-color");
+  const top = value("chart-top");
+  if (tipo === "kpi") {
+    spec.field = y || null;
+    spec.label = spec.titulo || null;
+    delete spec.titulo;
+  } else {
+    spec.x = x || null;
+    spec.y = y || null;
+    spec.color = color || null;
+    if (top) spec.top_n = Number(top);
+  }
+  return spec;
+}
+
+async function previewChart() {
+  const preview = document.getElementById("chart-preview");
+  const spec = readChartForm();
+  if (!preview) return;
+  preview.innerHTML = '<span class="spinner"></span>Calculando…';
+  try {
+    const payload = await api("/api/chart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rid: dashState.rid,
+        spec,
+        filters: currentFilters(),
+      }),
+    });
+    preview.innerHTML = "";
+    if (payload.kind === "kpi") {
+      preview.appendChild(el("div", "kpi-value", formatNumber(payload.value)));
+      preview.appendChild(el("div", "kpi-label", payload.label || "KPI"));
+    } else if (payload.kind === "table") {
+      renderTableWidget(preview, payload);
+    } else if (payload.kind === "figure" && window.Plotly) {
+      const plot = el("div", "plot");
+      preview.appendChild(plot);
+      const layout = Object.assign({}, payload.figure.layout || {}, {
+        autosize: true,
+        height: 280,
+      });
+      window.Plotly.newPlot(plot, payload.figure.data || [], layout, {
+        responsive: true,
+        displayModeBar: false,
+      });
+    } else {
+      preview.appendChild(el("p", "widget-error", "Vista previa no disponible."));
+    }
+  } catch (error) {
+    preview.innerHTML = "";
+    preview.appendChild(el("p", "widget-error", error.message));
+  }
+}
+
+function confirmAddChart() {
+  const spec = readChartForm();
+  if (spec.tipo !== "kpi" && !spec.x) {
+    const preview = document.getElementById("chart-preview");
+    if (preview) {
+      preview.innerHTML = "";
+      preview.appendChild(el("p", "widget-error", "Selecciona el eje X."));
+    }
+    return;
+  }
+  const widgets = dashboardWidgets();
+  const isKpi = spec.tipo === "kpi";
+  const width = isKpi ? 3 : 6;
+  const height = isKpi ? 2 : 4;
+  const widget = {
+    id: `w${Date.now().toString(36)}`,
+    tipo: isKpi ? "kpi" : "chart",
+    grid: nextGridPosition(widgets, width, height),
+    spec,
+  };
+  widgets.push(widget);
+  closeModal();
+  markDirty();
+  renderWidgets();
+}
+
+function openAddChart() {
+  if (!isEditor() || !dashState.dashboard) return;
+  if (!dashState.columns.length) {
+    showError("Primero ejecuta el reporte para obtener columnas.");
+    return;
+  }
+  showModal({
+    title: "Añadir gráfico",
+    html: true,
+    body: chartFormHtml(),
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      { label: "Previsualizar", className: "btn--ghost", onClick: previewChart },
+      { label: "Añadir", className: "btn--danger", onClick: confirmAddChart },
+    ],
+  });
+}
+
+function openWidgetSettings(id) {
+  const widget = widgetById(id);
+  if (!widget) return;
+  const grid = widget.grid;
+  showModal({
+    title: "Ajustes del widget",
+    html: true,
+    body: `<div class="grid-form">
+      <label>X<input id="grid-x" type="number" min="0" max="11" value="${grid.x}"></label>
+      <label>Y<input id="grid-y" type="number" min="0" value="${grid.y}"></label>
+      <label>Ancho<input id="grid-w" type="number" min="1" max="12" value="${grid.w}"></label>
+      <label>Alto<input id="grid-h" type="number" min="1" max="40" value="${grid.h}"></label>
+    </div>`,
+    actions: [
+      {
+        label: "Eliminar",
+        className: "btn--ghost",
+        onClick: () => deleteWidget(id),
+      },
+      {
+        label: "Duplicar",
+        className: "btn--ghost",
+        onClick: () => duplicateWidget(id),
+      },
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Guardar",
+        className: "btn--danger",
+        onClick: () => saveWidgetSettings(id),
+      },
+    ],
+  });
+}
+
+function saveWidgetSettings(id) {
+  const widget = widgetById(id);
+  if (!widget) return;
+  const number = (nodeId, fallback) => {
+    const node = document.getElementById(nodeId);
+    const value = node ? Number(node.value) : fallback;
+    return Number.isFinite(value) ? Math.round(value) : fallback;
+  };
+  const x = Math.max(0, Math.min(number("grid-x", widget.grid.x), GRID_COLUMNS - 1));
+  const y = Math.max(0, number("grid-y", widget.grid.y));
+  const w = Math.max(1, Math.min(number("grid-w", widget.grid.w), GRID_COLUMNS - x));
+  const h = Math.max(1, number("grid-h", widget.grid.h));
+  widget.grid = { x, y, w, h };
+  resolveMovedWidget(dashboardWidgets(), id);
+  closeModal();
+  markDirty();
+  renderWidgets();
+}
+
+function duplicateWidget(id) {
+  const widget = widgetById(id);
+  if (!widget) return;
+  const copy = JSON.parse(JSON.stringify(widget));
+  copy.id = `w${Date.now().toString(36)}`;
+  copy.grid = nextGridPosition(dashboardWidgets(), copy.grid.w, copy.grid.h);
+  dashboardWidgets().push(copy);
+  closeModal();
+  markDirty();
+  renderWidgets();
+}
+
+function deleteWidget(id) {
+  const widgets = dashboardWidgets();
+  const index = widgets.findIndex((widget) => widget.id === id);
+  if (index < 0) return;
+  widgets.splice(index, 1);
+  closeModal();
+  markDirty();
+  renderWidgets();
+}
+
+/* ------------------------------------------------------------ Presentación */
+const EMU_PER_STAGE_PX = 9525;
+const DECK_STAGE_W = 1280;
+const DECK_STAGE_H = 720;
+const DECK_MIN_W = 180000;
+const DECK_MIN_H = 120000;
+
+const deckState = {
+  deck: null,
+  estado: null,
+  screens: [],
+  index: 0,
+  selectedId: null,
+  zoom: 1,
+  scale: 1,
+  dirty: false,
+  dashboards: {},
+  history: [],
+  future: [],
+  presenting: false,
+  savedIndex: null,
+  pendingImage: null,
+  renderToken: 0,
+};
+
+async function openPresentation() {
+  showView("presentacion");
+  try {
+    const data = await api("/api/deck");
+    deckState.deck = data.deck;
+    deckState.estado = data.estado || {};
+    deckState.screens = deckScreens();
+    deckState.index = 0;
+    deckState.selectedId = null;
+    deckState.zoom = 1;
+    deckState.dirty = false;
+    deckState.history = [];
+    deckState.future = [];
+    deckState.dashboards = {};
+    renderDeck();
+  } catch (error) {
+    showError(error.message);
+    showView("carga");
+  }
+}
+
+function deckScreens() {
+  const deck = deckState.deck;
+  if (!deck) return [];
+  const screens = [{ kind: "portada", label: "Portada" }];
+  (deck.secciones || []).forEach((section, si) => {
+    screens.push({
+      kind: "divider",
+      si,
+      label: section.nombre || section.seccion_id,
+    });
+    (section.slides || []).forEach((slide, li) => {
+      screens.push({
+        kind: "slide",
+        si,
+        li,
+        label: slide.titulo || `Diapositiva ${li + 1}`,
+      });
+    });
+  });
+  return screens;
+}
+
+function currentScreen() {
+  return deckState.screens[deckState.index] || null;
+}
+
+function currentSurface() {
+  const screen = currentScreen();
+  if (!screen || !deckState.deck) return null;
+  if (screen.kind === "portada") {
+    const data = deckState.deck.portada || {};
+    if (!Array.isArray(data.elementos)) data.elementos = [];
+    return { kind: "portada", data, elements: data.elementos, rid: null };
+  }
+  const section = (deckState.deck.secciones || [])[screen.si];
+  if (!section) return null;
+  if (screen.kind === "divider") {
+    const data = section.divider || {};
+    if (!Array.isArray(data.elementos)) data.elementos = [];
+    return {
+      kind: "divider",
+      data,
+      elements: data.elementos,
+      rid: section.seccion_id,
+      section,
+    };
+  }
+  const slide = (section.slides || [])[screen.li];
+  if (!slide) return null;
+  if (!Array.isArray(slide.elementos)) slide.elementos = [];
+  return {
+    kind: "slide",
+    data: slide,
+    elements: slide.elementos,
+    rid: section.seccion_id,
+    section,
+  };
+}
+
+function deckSlideEmu() {
+  const size = (deckState.deck && deckState.deck.size) || {};
+  return {
+    w: Number(size.w) || 12192000,
+    h: Number(size.h) || 6858000,
+  };
+}
+
+function deckSetStatus() {
+  const node = document.getElementById("deck-status");
+  if (!node) return;
+  const estado = deckState.estado || {};
+  const parts = [];
+  if (deckState.dirty) parts.push("Cambios sin guardar");
+  if (estado.desactualizado) parts.push("Desactualizado");
+  if (estado.estado === "autorizado" && estado.version_autorizada) {
+    parts.push(`Autorizada: ${estado.version_autorizada}`);
+  } else if (estado.version_actual) {
+    parts.push(`Versión: ${estado.version_actual}`);
+  }
+  node.textContent = parts.join(" · ");
+}
+
+function deckMarkDirty() {
+  deckState.dirty = true;
+  deckSetStatus();
+}
+
+function deckSnapshot() {
+  return JSON.stringify(deckState.deck);
+}
+
+function deckPushHistory() {
+  deckState.history.push(deckSnapshot());
+  if (deckState.history.length > 50) deckState.history.shift();
+  deckState.future = [];
+}
+
+function deckUndo() {
+  if (!deckState.history.length || !isEditor()) return;
+  deckState.future.push(deckSnapshot());
+  deckState.deck = JSON.parse(deckState.history.pop());
+  deckState.screens = deckScreens();
+  if (deckState.index >= deckState.screens.length) deckState.index = 0;
+  deckState.selectedId = null;
+  deckState.dashboards = {};
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckRedo() {
+  if (!deckState.future.length || !isEditor()) return;
+  deckState.history.push(deckSnapshot());
+  deckState.deck = JSON.parse(deckState.future.pop());
+  deckState.screens = deckScreens();
+  if (deckState.index >= deckState.screens.length) deckState.index = 0;
+  deckState.selectedId = null;
+  deckState.dashboards = {};
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckGo(delta) {
+  deckState.screens = deckScreens();
+  const next = deckState.index + delta;
+  if (next < 0 || next >= deckState.screens.length) return;
+  deckState.index = next;
+  deckState.selectedId = null;
+  renderDeck();
+}
+
+function applyDeckRole() {
+  const editor = isEditor();
+  ["btn-deck-save", "btn-deck-generate", "btn-deck-authorize", "btn-deck-add-slide",
+    "btn-deck-delete-element"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node) node.hidden = !editor;
+  });
+  document.querySelectorAll("#deck-toolbar [data-add]").forEach((button) => {
+    button.hidden = !editor;
+  });
+  const download = document.getElementById("btn-deck-download");
+  if (download) {
+    download.hidden =
+      !editor || !(deckState.estado && deckState.estado.version_actual);
+  }
+}
+
+function renderDeck() {
+  if (!deckState.deck) return;
+  deckState.screens = deckScreens();
+  if (deckState.index >= deckState.screens.length) deckState.index = 0;
+  applyDeckRole();
+  renderDeckThumbs();
+  renderDeckStage();
+  renderDeckInspector();
+  deckSetStatus();
+  fitDeckStage();
+}
+
+function renderDeckThumbs() {
+  const list = document.getElementById("deck-thumb-list");
+  if (!list) return;
+  list.innerHTML = "";
+  deckState.screens.forEach((screen, index) => {
+    const button = el("button", "deck-thumb");
+    button.type = "button";
+    button.appendChild(el("span", "deck-thumb-index", String(index + 1)));
+    button.appendChild(el("span", "deck-thumb-label", screen.label));
+    if (index === deckState.index) button.classList.add("is-active");
+    button.addEventListener("click", () => {
+      deckState.index = index;
+      deckState.selectedId = null;
+      renderDeck();
+    });
+    list.appendChild(button);
+  });
+}
+
+function deckAddChrome(stage, surface) {
+  const theme = deckState.deck.theme || {};
+  const dark = surface.kind !== "slide";
+  const color = dark ? "#FFFFFF" : "#002A34";
+  const muted = dark ? "#9BB8BD" : "#5F7A83";
+  const hasTitle = surface.elements.some((item) => item.tipo === "titulo");
+  const title =
+    surface.kind === "portada"
+      ? surface.data.titulo || "Reporte de Incidentes"
+      : surface.kind === "divider"
+      ? surface.data.titulo || (surface.section ? surface.section.nombre : "")
+      : surface.data.titulo || "";
+  if (title && !hasTitle) {
+    const node = el("div", "deck-chrome-title", title);
+    node.style.color = color;
+    node.style.fontFamily = theme.fuente || "Segoe UI";
+    stage.appendChild(node);
+  }
+  const subtitle = surface.kind === "slide" ? "" : surface.data.subtitulo || "";
+  if (subtitle) {
+    const node = el("div", "deck-chrome-subtitle", subtitle);
+    node.style.color = muted;
+    node.style.fontFamily = theme.fuente || "Segoe UI";
+    stage.appendChild(node);
+  }
+  if (surface.kind === "portada" && surface.data.periodo) {
+    const node = el("div", "deck-chrome-period", surface.data.periodo);
+    node.style.color = muted;
+    stage.appendChild(node);
+  }
+}
+
+function renderDeckStage() {
+  const stage = document.getElementById("deck-stage");
+  if (!stage) return;
+  stage.innerHTML = "";
+  const token = ++deckState.renderToken;
+  const surface = currentSurface();
+  if (!surface) return;
+  const theme = deckState.deck.theme || {};
+  stage.style.background =
+    surface.kind === "slide" ? theme.fondo || "#FFFFFF" : theme.titulo || "#002A34";
+  deckAddChrome(stage, surface);
+  surface.elements
+    .slice()
+    .sort((a, b) => (a.z || 0) - (b.z || 0))
+    .forEach((data) => {
+      stage.appendChild(deckElementNode(data, surface, token));
+    });
+}
+
+function deckApplyGeometry(node, data) {
+  node.style.left = `${data.x / EMU_PER_STAGE_PX}px`;
+  node.style.top = `${data.y / EMU_PER_STAGE_PX}px`;
+  node.style.width = `${data.w / EMU_PER_STAGE_PX}px`;
+  node.style.height = `${data.h / EMU_PER_STAGE_PX}px`;
+  node.style.transform = `rotate(${data.rot || 0}deg)`;
+}
+
+function deckElementNode(data, surface, token) {
+  const node = el("div", `deck-el deck-el--${data.tipo}`);
+  node.dataset.id = data.id;
+  deckApplyGeometry(node, data);
+  node.style.zIndex = String(data.z || 1);
+  if (data.id === deckState.selectedId) node.classList.add("is-selected");
+  const body = el("div", "deck-el-body");
+  node.appendChild(body);
+  deckRenderElementContent(data, body, surface, token);
+  if (isEditor() && !deckState.presenting) {
+    if (data.tipo === "chart" || data.tipo === "tabla") {
+      node.appendChild(el("span", "deck-el-shield"));
+    }
+    bindDeckElement(node, data);
+  }
+  return node;
+}
+
+async function deckRenderElementContent(data, body, surface, token) {
+  const estilo = data.estilo || {};
+  const dark = surface.kind !== "slide";
+  if (data.tipo === "texto" || data.tipo === "titulo") {
+    body.textContent = data.texto || "";
+    const size = Number(estilo.size || (data.tipo === "titulo" ? 32 : 18));
+    body.style.fontSize = `${(size * 4) / 3}px`;
+    body.style.color = estilo.color || (dark ? "#FFFFFF" : "#1B2B30");
+    body.style.fontWeight = estilo.bold || data.tipo === "titulo" ? "700" : "400";
+    body.style.textAlign = estilo.align || "left";
+    return;
+  }
+  if (data.tipo === "forma") {
+    const theme = deckState.deck.theme || {};
+    body.style.background = estilo.color || theme.acento || "#E1251B";
+    if (data.forma === "oval") body.style.borderRadius = "50%";
+    if (data.texto) {
+      body.textContent = data.texto;
+      body.style.color = "#FFFFFF";
+    }
+    return;
+  }
+  if (data.tipo === "imagen") {
+    const image = document.createElement("img");
+    image.className = "deck-image";
+    image.src = data.asset || "";
+    body.appendChild(image);
+    return;
+  }
+  if (data.tipo === "kpi") {
+    if (!surface.rid) {
+      body.appendChild(el("p", "deck-placeholder", "Requiere una sección."));
+      return;
+    }
+    try {
+      const payload = await api("/api/chart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rid: surface.rid,
+          spec: data.spec || { tipo: "kpi", agg: "count" },
+          filters: {},
+        }),
+      });
+      if (token !== deckState.renderToken) return;
+      renderKpi(body, payload);
+    } catch (error) {
+      if (token === deckState.renderToken) {
+        body.appendChild(el("p", "deck-placeholder", error.message));
+      }
+    }
+    return;
+  }
+  if (data.tipo === "chart" || data.tipo === "tabla") {
+    if (!surface.rid) {
+      body.appendChild(el("p", "deck-placeholder", "Requiere una sección."));
+      return;
+    }
+    const widget = await resolveDeckWidget(surface.rid, data.widget_id);
+    if (token !== deckState.renderToken) return;
+    if (!widget) {
+      body.appendChild(el("p", "deck-placeholder", "Referencia no disponible."));
+      return;
+    }
+    const spec = Object.assign({}, widget.spec || {});
+    if (data.tipo === "tabla") spec.tipo = "table";
+    try {
+      const payload = await api("/api/chart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rid: surface.rid, spec, filters: {} }),
+      });
+      if (token !== deckState.renderToken) return;
+      if (payload.kind === "kpi") renderKpi(body, payload);
+      else if (payload.kind === "table") renderTableWidget(body, payload);
+      else deckRenderFigure(body, payload.figure, dark);
+    } catch (error) {
+      if (token === deckState.renderToken) {
+        body.appendChild(el("p", "deck-placeholder", error.message));
+      }
+    }
+  }
+}
+
+function deckRenderFigure(body, figure, dark) {
+  if (!window.Plotly) {
+    body.appendChild(el("p", "deck-placeholder", "Plotly no disponible."));
+    return;
+  }
+  body.innerHTML = "";
+  const plot = el("div", "plot");
+  body.appendChild(plot);
+  const layout = Object.assign({}, figure.layout || {}, {
+    autosize: true,
+    paper_bgcolor: "rgba(0,0,0,0)",
+    plot_bgcolor: "rgba(0,0,0,0)",
+  });
+  const textColor = dark ? "#E8F1F2" : "#1B2B30";
+  const muted = dark ? "#9BB8BD" : "#5F7A83";
+  layout.font = Object.assign({}, layout.font || {}, { color: textColor });
+  ["xaxis", "yaxis"].forEach((key) => {
+    layout[key] = Object.assign({}, layout[key] || {}, {
+      tickfont: { color: muted },
+      title_font: { color: muted },
+      gridcolor: dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)",
+    });
+  });
+  window.Plotly.newPlot(plot, figure.data || [], layout, {
+    responsive: true,
+    displayModeBar: false,
+  });
+}
+
+async function deckDashboard(rid) {
+  if (deckState.dashboards[rid]) return deckState.dashboards[rid];
+  try {
+    const data = await api(`/api/dashboard/${rid}`);
+    deckState.dashboards[rid] = data.dashboard || { pages: [] };
+  } catch (error) {
+    deckState.dashboards[rid] = { pages: [] };
+  }
+  return deckState.dashboards[rid];
+}
+
+async function resolveDeckWidget(rid, widgetId) {
+  const dashboard = await deckDashboard(rid);
+  for (const page of dashboard.pages || []) {
+    for (const widget of page.widgets || []) {
+      if (widget.id === widgetId) return widget;
+    }
+  }
+  return null;
+}
+
+function collectDeckWidgets(dashboard, tipo) {
+  const wanted = tipo === "tabla" ? "table" : "chart";
+  const matched = [];
+  const all = [];
+  (dashboard.pages || []).forEach((page) => {
+    (page.widgets || []).forEach((widget) => {
+      all.push(widget);
+      if (widget.tipo === wanted) matched.push(widget);
+    });
+  });
+  return matched.length ? matched : all;
+}
+
+function selectDeckElement(id) {
+  deckState.selectedId = id;
+  document.querySelectorAll(".deck-el").forEach((node) => {
+    node.classList.toggle("is-selected", node.dataset.id === id);
+  });
+  renderDeckInspector();
+}
+
+function bindDeckElement(node, data) {
+  node.addEventListener("pointerdown", (event) => {
+    if (event.target.closest(".deck-resize") || event.target.closest(".deck-rotate")) {
+      return;
+    }
+    selectDeckElement(data.id);
+    startDeckTransform(event, node, data, "move");
+  });
+  ["e", "s", "se"].forEach((direction) => {
+    const handle = el("span", `deck-resize deck-resize--${direction}`);
+    handle.dataset.dir = direction;
+    handle.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      selectDeckElement(data.id);
+      startDeckTransform(event, node, data, direction);
+    });
+    node.appendChild(handle);
+  });
+  const rotate = el("span", "deck-rotate", "↻");
+  rotate.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
+    selectDeckElement(data.id);
+    startDeckTransform(event, node, data, "rotate");
+  });
+  node.appendChild(rotate);
+}
+
+function clampDeckElement(data) {
+  const size = deckSlideEmu();
+  data.w = Math.max(DECK_MIN_W, Math.min(Number(data.w) || DECK_MIN_W, size.w));
+  data.h = Math.max(DECK_MIN_H, Math.min(Number(data.h) || DECK_MIN_H, size.h));
+  data.x = Math.max(0, Math.min(Number(data.x) || 0, size.w - data.w));
+  data.y = Math.max(0, Math.min(Number(data.y) || 0, size.h - data.h));
+}
+
+function startDeckTransform(event, node, data, direction) {
+  if (!isEditor() || deckState.presenting) return;
+  if (event.button !== undefined && event.button !== 0) return;
+  event.preventDefault();
+  const size = deckSlideEmu();
+  const scale = deckState.scale || 1;
+  const origin = { x: data.x, y: data.y, w: data.w, h: data.h };
+  const before = deckSnapshot();
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let moved = false;
+
+  const onMove = (moveEvent) => {
+    moved = true;
+    if (direction === "rotate") {
+      const rect = node.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const angle =
+        (Math.atan2(moveEvent.clientY - cy, moveEvent.clientX - cx) * 180) /
+          Math.PI +
+        90;
+      data.rot = Math.round(angle);
+      node.style.transform = `rotate(${data.rot}deg)`;
+      return;
+    }
+    const dx = ((moveEvent.clientX - startX) / scale) * EMU_PER_STAGE_PX;
+    const dy = ((moveEvent.clientY - startY) / scale) * EMU_PER_STAGE_PX;
+    if (direction === "move") {
+      data.x = Math.max(0, Math.min(origin.x + dx, size.w - origin.w));
+      data.y = Math.max(0, Math.min(origin.y + dy, size.h - origin.h));
+    } else {
+      if (direction.includes("e")) {
+        data.w = Math.max(DECK_MIN_W, Math.min(origin.w + dx, size.w - data.x));
+      }
+      if (direction.includes("s")) {
+        data.h = Math.max(DECK_MIN_H, Math.min(origin.h + dy, size.h - data.y));
+      }
+    }
+    deckApplyGeometry(node, data);
+  };
+
+  const onUp = () => {
+    document.removeEventListener("pointermove", onMove);
+    document.removeEventListener("pointerup", onUp);
+    if (!moved) return;
+    deckState.history.push(before);
+    if (deckState.history.length > 50) deckState.history.shift();
+    deckState.future = [];
+    deckMarkDirty();
+    renderDeckStage();
+    renderDeckInspector();
+  };
+
+  document.addEventListener("pointermove", onMove);
+  document.addEventListener("pointerup", onUp);
+}
+
+function deckField(label, node) {
+  const row = el("label", "deck-field");
+  row.appendChild(el("span", "deck-field-label", label));
+  row.appendChild(node);
+  return row;
+}
+
+function deckNumberInput(valueEmu, onChange) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.value = String(Math.round(valueEmu / EMU_PER_STAGE_PX));
+  input.addEventListener("change", () => {
+    const px = Number(input.value);
+    if (Number.isFinite(px)) onChange(Math.round(px * EMU_PER_STAGE_PX));
+  });
+  return input;
+}
+
+function mutateDeckElement(mutator) {
+  const surface = currentSurface();
+  if (!surface) return;
+  const data = surface.elements.find((item) => item.id === deckState.selectedId);
+  if (!data) return;
+  deckPushHistory();
+  mutator(data);
+  clampDeckElement(data);
+  deckMarkDirty();
+  renderDeckStage();
+  renderDeckInspector();
+}
+
+function renderDeckInspector() {
+  const body = document.getElementById("deck-inspector-body");
+  if (!body) return;
+  body.innerHTML = "";
+  if (!deckState.deck) return;
+  if (!isEditor() || deckState.presenting) {
+    body.appendChild(el("p", "dash-hint", "Modo lectura."));
+    return;
+  }
+  const surface = currentSurface();
+  if (!surface) return;
+  const data = surface.elements.find((item) => item.id === deckState.selectedId);
+
+  if (!data) {
+    body.appendChild(el("p", "dash-hint", "Selecciona un elemento para editarlo."));
+  } else {
+    body.appendChild(el("div", "deck-inspector-type", data.tipo));
+    const geometry = el("div", "deck-field-grid");
+    geometry.appendChild(
+      deckField("X", deckNumberInput(data.x, (value) =>
+        mutateDeckElement((item) => (item.x = value))
+      ))
+    );
+    geometry.appendChild(
+      deckField("Y", deckNumberInput(data.y, (value) =>
+        mutateDeckElement((item) => (item.y = value))
+      ))
+    );
+    geometry.appendChild(
+      deckField("Ancho", deckNumberInput(data.w, (value) =>
+        mutateDeckElement((item) => (item.w = value))
+      ))
+    );
+    geometry.appendChild(
+      deckField("Alto", deckNumberInput(data.h, (value) =>
+        mutateDeckElement((item) => (item.h = value))
+      ))
+    );
+    body.appendChild(geometry);
+
+    const rotation = document.createElement("input");
+    rotation.type = "number";
+    rotation.value = String(Math.round(data.rot || 0));
+    rotation.addEventListener("change", () => {
+      mutateDeckElement((item) => (item.rot = Number(rotation.value) || 0));
+    });
+    body.appendChild(deckField("Rotación (°)", rotation));
+
+    if (data.tipo === "texto" || data.tipo === "titulo" || data.tipo === "forma") {
+      const area = document.createElement("textarea");
+      area.value = data.texto || "";
+      area.addEventListener("change", () => {
+        mutateDeckElement((item) => (item.texto = area.value));
+      });
+      body.appendChild(deckField("Texto", area));
+    }
+
+    if (data.tipo === "texto" || data.tipo === "titulo") {
+      const estilo = data.estilo || {};
+      const size = document.createElement("input");
+      size.type = "number";
+      size.min = "6";
+      size.value = String(Number(estilo.size || (data.tipo === "titulo" ? 32 : 18)));
+      size.addEventListener("change", () => {
+        mutateDeckElement((item) => {
+          item.estilo = Object.assign({}, item.estilo || {}, {
+            size: Number(size.value) || 18,
+          });
+        });
+      });
+      body.appendChild(deckField("Tamaño (pt)", size));
+
+      const color = document.createElement("input");
+      color.type = "color";
+      color.value = estilo.color || (surface.kind === "slide" ? "#1b2b30" : "#ffffff");
+      color.addEventListener("change", () => {
+        mutateDeckElement((item) => {
+          item.estilo = Object.assign({}, item.estilo || {}, {
+            color: color.value,
+          });
+        });
+      });
+      body.appendChild(deckField("Color", color));
+
+      const align = document.createElement("select");
+      ["left", "center", "right"].forEach((value) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        if ((estilo.align || "left") === value) option.selected = true;
+        align.appendChild(option);
+      });
+      align.addEventListener("change", () => {
+        mutateDeckElement((item) => {
+          item.estilo = Object.assign({}, item.estilo || {}, {
+            align: align.value,
+          });
+        });
+      });
+      body.appendChild(deckField("Alineación", align));
+    }
+
+    if (data.tipo === "kpi") {
+      const spec = data.spec || {};
+      const label = document.createElement("input");
+      label.type = "text";
+      label.value = spec.label || "";
+      label.addEventListener("change", () => {
+        mutateDeckElement((item) => {
+          item.spec = Object.assign({}, item.spec || {}, {
+            label: label.value,
+          });
+        });
+      });
+      body.appendChild(deckField("Etiqueta", label));
+    }
+
+    if (data.tipo === "chart" || data.tipo === "tabla") {
+      const select = document.createElement("select");
+      select.innerHTML = "<option>Cargando…</option>";
+      select.addEventListener("change", () => {
+        mutateDeckElement((item) => (item.widget_id = select.value));
+      });
+      body.appendChild(deckField("Widget", select));
+      if (surface.rid) {
+        deckDashboard(surface.rid).then((dashboard) => {
+          const widgets = collectDeckWidgets(dashboard, data.tipo);
+          select.innerHTML = "";
+          widgets.forEach((widget) => {
+            const option = document.createElement("option");
+            option.value = widget.id;
+            option.textContent = `${widget.id} · ${widget.tipo}`;
+            select.appendChild(option);
+          });
+          select.value = data.widget_id;
+        });
+      }
+    }
+
+    if (data.tipo === "imagen") {
+      const path = document.createElement("input");
+      path.type = "text";
+      path.value = data.asset || "";
+      path.disabled = true;
+      body.appendChild(deckField("Asset", path));
+      const change = el("button", "btn btn--ghost btn--sm", "Cambiar imagen");
+      change.type = "button";
+      change.addEventListener("click", () => {
+        deckState.pendingImage = { type: "replace", id: data.id };
+        document.getElementById("deck-image-input").click();
+      });
+      body.appendChild(change);
+    }
+
+    const remove = el("button", "btn btn--danger btn--sm", "Eliminar elemento");
+    remove.type = "button";
+    remove.addEventListener("click", deleteDeckElement);
+    body.appendChild(remove);
+  }
+
+  if (surface.kind === "slide") {
+    body.appendChild(el("div", "panel-title", "Notas del orador"));
+    const notes = document.createElement("textarea");
+    notes.value = surface.data.notas || "";
+    notes.addEventListener("change", () => {
+      deckPushHistory();
+      surface.data.notas = notes.value;
+      deckMarkDirty();
+    });
+    body.appendChild(notes);
+  }
+}
+
+function deleteDeckElement() {
+  const surface = currentSurface();
+  if (!surface || !deckState.selectedId) return;
+  const index = surface.elements.findIndex(
+    (item) => item.id === deckState.selectedId
+  );
+  if (index < 0) return;
+  deckPushHistory();
+  surface.elements.splice(index, 1);
+  deckState.selectedId = null;
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckNextGeometry(tipo) {
+  const sizes = {
+    texto: { w: 600, h: 90 },
+    titulo: { w: 900, h: 110 },
+    kpi: { w: 300, h: 170 },
+    chart: { w: 620, h: 360 },
+    tabla: { w: 700, h: 360 },
+    imagen: { w: 480, h: 270 },
+    forma: { w: 220, h: 140 },
+  };
+  const size = sizes[tipo] || { w: 400, h: 200 };
+  const x = Math.round((DECK_STAGE_W - size.w) / 2);
+  const y = Math.round((DECK_STAGE_H - size.h) / 2);
+  return {
+    x: x * EMU_PER_STAGE_PX,
+    y: y * EMU_PER_STAGE_PX,
+    w: size.w * EMU_PER_STAGE_PX,
+    h: size.h * EMU_PER_STAGE_PX,
+  };
+}
+
+async function deckAddElement(tipo) {
+  if (!isEditor() || deckState.presenting) return;
+  const surface = currentSurface();
+  if (!surface) return;
+  if (
+    (tipo === "chart" || tipo === "tabla" || tipo === "kpi") &&
+    !surface.rid
+  ) {
+    showError("Esta diapositiva no pertenece a una sección.");
+    return;
+  }
+  const base = Object.assign(
+    {
+      id: `e${Math.random().toString(36).slice(2, 8)}`,
+      tipo,
+      rot: 0,
+      z: surface.elements.length + 1,
+      estilo: {},
+    },
+    deckNextGeometry(tipo)
+  );
+  if (tipo === "texto") base.texto = "Texto";
+  else if (tipo === "titulo") base.texto = "Título";
+  else if (tipo === "kpi") base.spec = { tipo: "kpi", agg: "count", label: "KPI" };
+  else if (tipo === "forma") base.forma = "rect";
+  else if (tipo === "chart" || tipo === "tabla") {
+    const dashboard = await deckDashboard(surface.rid);
+    const widgets = collectDeckWidgets(dashboard, tipo);
+    if (!widgets.length) {
+      showError("No hay widgets disponibles en el dashboard de la sección.");
+      return;
+    }
+    base.widget_id = widgets[0].id;
+  }
+  deckPushHistory();
+  surface.elements.push(base);
+  deckState.selectedId = base.id;
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckAddSlide() {
+  if (!isEditor()) return;
+  const screen = currentScreen();
+  const sections = deckState.deck.secciones || [];
+  const si = screen && screen.si !== undefined ? screen.si : 0;
+  const section = sections[si];
+  if (!section) return;
+  deckPushHistory();
+  if (!Array.isArray(section.slides)) section.slides = [];
+  const slide = {
+    id: `s${Math.random().toString(36).slice(2, 8)}`,
+    titulo: "Nueva diapositiva",
+    notas: "",
+    elementos: [],
+  };
+  section.slides.push(slide);
+  deckState.screens = deckScreens();
+  deckState.index = deckState.screens.findIndex(
+    (item) => item.kind === "slide" && item.si === si && item.li === section.slides.length - 1
+  );
+  deckState.selectedId = null;
+  deckMarkDirty();
+  renderDeck();
+}
+
+async function saveDeck(silent) {
+  if (!isEditor() || !deckState.deck) return false;
+  const payload = JSON.parse(JSON.stringify(deckState.deck));
+  delete payload.persisted;
+  try {
+    const data = await api("/api/deck", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    deckState.deck = data.deck;
+    deckState.dirty = false;
+    deckSetStatus();
+    if (!silent) {
+      renderDeck();
+      showModal({
+        title: "Cambios guardados",
+        body: "El deck se guardó correctamente.",
+        actions: [
+          { label: "Cerrar", className: "btn--danger", onClick: closeModal },
+        ],
+      });
+    }
+    return true;
+  } catch (error) {
+    showError(error.message);
+    return false;
+  }
+}
+
+async function generateDeck() {
+  if (!isEditor()) return;
+  if (deckState.dirty && !(await saveDeck(true))) return;
+  showModal({
+    title: "Generando PowerPoint",
+    html: true,
+    body:
+      '<div class="process-line"><span class="spinner"></span><span>Generando el archivo .pptx…</span></div>',
+    actions: [],
+  });
+  try {
+    const data = await api("/api/deck/generate", { method: "POST" });
+    deckState.estado = data.estado;
+    applyDeckRole();
+    deckSetStatus();
+    showModal({
+      title: "PowerPoint generado",
+      body: `Versión generada: ${data.version}`,
+      actions: [
+        {
+          label: "Descargar",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            downloadDeck();
+          },
+        },
+        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+      ],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function downloadDeck() {
+  const estado = deckState.estado || {};
+  if (!estado.version_actual) {
+    showError("Primero genera el archivo .pptx.");
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = `/api/download/${encodeURIComponent(estado.version_actual)}`;
+  link.download = estado.version_actual;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+async function authorizeDeck() {
+  if (!isEditor()) return;
+  const estado = deckState.estado || {};
+  if (!estado.version_actual) {
+    showError("Primero genera el archivo .pptx.");
+    return;
+  }
+  try {
+    const data = await api("/api/deck/authorize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version: estado.version_actual }),
+    });
+    deckState.estado = data.estado;
+    applyDeckRole();
+    deckSetStatus();
+    showModal({
+      title: "Versión autorizada",
+      body: `Se autorizó la versión ${data.estado.version_autorizada}.`,
+      actions: [
+        { label: "Cerrar", className: "btn--danger", onClick: closeModal },
+      ],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function handleDeckImage(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const data = await api("/api/deck/asset", { method: "POST", body: form });
+    const surface = currentSurface();
+    if (!surface) return;
+    const pending = deckState.pendingImage;
+    deckState.pendingImage = null;
+    if (pending && pending.type === "replace") {
+      const target = surface.elements.find((item) => item.id === pending.id);
+      if (target) {
+        deckPushHistory();
+        target.asset = data.asset;
+        deckMarkDirty();
+        renderDeck();
+        return;
+      }
+    }
+    deckPushHistory();
+    const base = Object.assign(
+      {
+        id: `e${Math.random().toString(36).slice(2, 8)}`,
+        tipo: "imagen",
+        rot: 0,
+        z: surface.elements.length + 1,
+        estilo: {},
+      },
+      deckNextGeometry("imagen")
+    );
+    base.asset = data.asset;
+    surface.elements.push(base);
+    deckState.selectedId = base.id;
+    deckMarkDirty();
+    renderDeck();
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function fitDeckStage() {
+  const wrap = document.getElementById("deck-stage-wrap");
+  const stage = document.getElementById("deck-stage");
+  if (!wrap || !stage) return;
+  const availableWidth = Math.max(wrap.clientWidth - 32, 120);
+  const availableHeight = Math.max(wrap.clientHeight - 32, 80);
+  const base = Math.min(availableWidth / DECK_STAGE_W, availableHeight / DECK_STAGE_H);
+  const scale = (base > 0 ? base : 1) * deckState.zoom;
+  deckState.scale = scale;
+  stage.style.transform = `scale(${scale})`;
+  const label = document.getElementById("deck-zoom-label");
+  if (label) label.textContent = `${Math.round(deckState.zoom * 100)}%`;
+}
+
+function setDeckZoom(delta) {
+  deckState.zoom = Math.min(2.5, Math.max(0.3, deckState.zoom + delta));
+  fitDeckStage();
+}
+
+function enterDeckPresentation() {
+  if (deckState.presenting) return;
+  deckState.presenting = true;
+  deckState.savedIndex = deckState.index;
+  deckState.selectedId = null;
+  document.body.classList.add("deck-presenting");
+  const wrap = document.getElementById("deck-stage-wrap");
+  if (wrap && wrap.requestFullscreen) {
+    wrap.requestFullscreen().catch(() => {});
+  }
+  document.addEventListener("keydown", deckPresentationKeys);
+  renderDeck();
+}
+
+function exitDeckPresentation(fromEvent) {
+  if (!deckState.presenting) return;
+  deckState.presenting = false;
+  document.body.classList.remove("deck-presenting");
+  document.removeEventListener("keydown", deckPresentationKeys);
+  if (!fromEvent && document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+  if (deckState.savedIndex !== null) {
+    deckState.index = deckState.savedIndex;
+    deckState.savedIndex = null;
+  }
+  renderDeck();
+}
+
+function deckPresentationKeys(event) {
+  if (!deckState.presenting) return;
+  if (event.key === "ArrowRight" || event.key === " " || event.key === "PageDown") {
+    event.preventDefault();
+    deckGo(1);
+  } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
+    event.preventDefault();
+    deckGo(-1);
+  } else if (event.key === "Escape") {
+    exitDeckPresentation(false);
+  }
+}
+
+function bindDeckShell() {
+  const nav = document.querySelector('[data-nav="diapositivas"]');
+  if (nav) nav.addEventListener("click", () => openPresentation());
+  const back = document.getElementById("btn-back-carga-deck");
+  if (back) back.addEventListener("click", () => showView("carga"));
+
+  const save = document.getElementById("btn-deck-save");
+  if (save) save.addEventListener("click", () => saveDeck(false));
+  const generate = document.getElementById("btn-deck-generate");
+  if (generate) generate.addEventListener("click", generateDeck);
+  const download = document.getElementById("btn-deck-download");
+  if (download) download.addEventListener("click", downloadDeck);
+  const authorize = document.getElementById("btn-deck-authorize");
+  if (authorize) authorize.addEventListener("click", authorizeDeck);
+  const present = document.getElementById("btn-deck-present");
+  if (present) {
+    present.addEventListener("click", () => {
+      if (deckState.presenting) exitDeckPresentation(false);
+      else enterDeckPresentation();
+    });
+  }
+
+  const addSlide = document.getElementById("btn-deck-add-slide");
+  if (addSlide) addSlide.addEventListener("click", deckAddSlide);
+  const deleteElement = document.getElementById("btn-deck-delete-element");
+  if (deleteElement) deleteElement.addEventListener("click", deleteDeckElement);
+
+  document.querySelectorAll("#deck-toolbar [data-add]").forEach((button) => {
+    button.addEventListener("click", () => deckAddElement(button.dataset.add));
+  });
+
+  const zoomIn = document.getElementById("deck-zoom-in");
+  if (zoomIn) zoomIn.addEventListener("click", () => setDeckZoom(0.1));
+  const zoomOut = document.getElementById("deck-zoom-out");
+  if (zoomOut) zoomOut.addEventListener("click", () => setDeckZoom(-0.1));
+
+  const imageInput = document.getElementById("deck-image-input");
+  if (imageInput) imageInput.addEventListener("change", handleDeckImage);
+
+  window.addEventListener("resize", () => {
+    const view = document.getElementById("view-presentacion");
+    if (view && !view.hidden) fitDeckStage();
+  });
+
+  document.addEventListener("fullscreenchange", () => {
+    if (deckState.presenting && !document.fullscreenElement) {
+      exitDeckPresentation(true);
+    }
+    fitDeckStage();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const view = document.getElementById("view-presentacion");
+    if (!view || view.hidden || deckState.presenting) return;
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === "z") {
+      event.preventDefault();
+      if (event.shiftKey) deckRedo();
+      else deckUndo();
+    } else if (key === "y") {
+      event.preventDefault();
+      deckRedo();
+    }
+  });
+}
+
+/* ------------------------------------------------------------------- Envíos */
+async function openEnvios() {
+  if (!isEditor()) {
+    showError("La configuración de envíos es exclusiva de los editores.");
+    return;
+  }
+  showView("envios");
+  try {
+    const data = await api("/api/correos");
+    enviosState.correos = data.correos || {global: {}, grupos: []};
+    enviosState.secciones = data.secciones || [];
+    enviosState.scenarios = data.scenarios || [];
+    enviosState.artefactos = data.artefactos || {};
+    enviosState.estado = data.estado || {};
+    enviosState.dirty = false;
+    renderEnvios();
+  } catch (error) {
+    showError(error.message);
+    showView("carga");
+  }
+}
+
+function enviosMarkDirty() {
+  enviosState.dirty = true;
+  enviosSetStatus();
+}
+
+function enviosSetStatus() {
+  const node = document.getElementById("envios-status");
+  if (!node) return;
+  const estado = enviosState.estado || {};
+  const glob = (enviosState.correos && enviosState.correos.global) || {};
+  const parts = [];
+  if (enviosState.dirty) parts.push("Cambios sin guardar");
+  if (estado.version_autorizada) {
+    parts.push(`PPT autorizado: ${estado.version_autorizada}`);
+  } else {
+    parts.push("Sin PPT autorizado");
+  }
+  if (glob.modo_prueba) parts.push("Modo prueba");
+  node.textContent = parts.join(" · ");
+}
+
+function enviosSplitEmails(value) {
+  return String(value || "")
+    .split(/[,;\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function enviosField(label, type, value) {
+  const wrapper = el("label", "envios-field");
+  wrapper.appendChild(el("span", "envios-field-label", label));
+  const input = document.createElement("input");
+  input.type = type || "text";
+  if (type === "checkbox") input.checked = Boolean(value);
+  else input.value = value === undefined || value === null ? "" : value;
+  wrapper.appendChild(input);
+  return { wrapper, input };
+}
+
+function enviosTextarea(label, value) {
+  const wrapper = el("label", "envios-field envios-field--wide");
+  wrapper.appendChild(el("span", "envios-field-label", label));
+  const area = document.createElement("textarea");
+  area.rows = 2;
+  area.value = Array.isArray(value) ? value.join(", ") : value || "";
+  wrapper.appendChild(area);
+  return { wrapper, area };
+}
+
+function enviosSelect(label, options, value) {
+  const wrapper = el("label", "envios-field");
+  wrapper.appendChild(el("span", "envios-field-label", label));
+  const select = document.createElement("select");
+  options.forEach((item) => {
+    const option = document.createElement("option");
+    if (typeof item === "string") {
+      option.value = item;
+      option.textContent = item;
+    } else {
+      option.value = item.value;
+      option.textContent = item.label;
+    }
+    select.appendChild(option);
+  });
+  select.value = value === undefined || value === null ? "" : String(value);
+  wrapper.appendChild(select);
+  return { wrapper, select };
+}
+
+function renderEnvios() {
+  applyEnviosRole();
+  renderEnviosGlobal();
+  renderEnviosGroups();
+  enviosSetStatus();
+}
+
+function applyEnviosRole() {
+  const editor = isEditor();
+  [
+    "btn-envios-save",
+    "btn-envios-test",
+    "btn-envios-send",
+    "btn-envios-add-group",
+  ].forEach((id) => {
+    const button = document.getElementById(id);
+    if (button) button.hidden = !editor;
+  });
+}
+
+function renderEnviosGlobal() {
+  const container = document.getElementById("envios-global");
+  if (!container) return;
+  container.innerHTML = "";
+  const glob = (enviosState.correos && enviosState.correos.global) || {};
+  const editor = isEditor();
+
+  const mode = enviosField("Modo prueba", "checkbox", glob.modo_prueba);
+  mode.input.disabled = !editor;
+  mode.input.addEventListener("change", () => {
+    glob.modo_prueba = mode.input.checked;
+    enviosMarkDirty();
+  });
+  container.appendChild(mode.wrapper);
+
+  const test = enviosField("Correo de prueba", "email", glob.correo_prueba);
+  test.input.disabled = !editor;
+  test.input.addEventListener("input", () => {
+    glob.correo_prueba = test.input.value.trim();
+    enviosMarkDirty();
+  });
+  container.appendChild(test.wrapper);
+
+  const sender = enviosField("Remitente", "email", glob.remitente);
+  sender.input.disabled = !editor;
+  sender.input.addEventListener("input", () => {
+    glob.remitente = sender.input.value.trim();
+    enviosMarkDirty();
+  });
+  container.appendChild(sender.wrapper);
+
+  const channel = enviosField(
+    "Canal de correo DSS",
+    "text",
+    glob.canal_correo || "mail-reportes"
+  );
+  channel.input.disabled = !editor;
+  channel.input.addEventListener("input", () => {
+    glob.canal_correo = channel.input.value.trim();
+    enviosMarkDirty();
+  });
+  container.appendChild(channel.wrapper);
+
+  const link = enviosField("Link al Viewer", "url", glob.link_viewer);
+  link.input.disabled = !editor;
+  link.input.addEventListener("input", () => {
+    glob.link_viewer = link.input.value.trim();
+    enviosMarkDirty();
+  });
+  container.appendChild(link.wrapper);
+}
+
+function renderEnviosGroups() {
+  const container = document.getElementById("envios-groups");
+  if (!container) return;
+  container.innerHTML = "";
+  const groups = (enviosState.correos && enviosState.correos.grupos) || [];
+  if (!groups.length) {
+    container.appendChild(
+      el("p", "envios-empty", "No hay grupos configurados. Agrega uno para comenzar.")
+    );
+    return;
+  }
+  const editor = isEditor();
+  groups.forEach((group, index) => {
+    container.appendChild(renderEnviosGroup(group, index, editor));
+  });
+}
+
+function renderEnviosGroup(group, index, editor) {
+  const card = el("article", "envios-group");
+  const head = el("div", "envios-group-head");
+
+  const title = el("div", "envios-group-title");
+  const name = enviosField("Nombre del grupo", "text", group.nombre);
+  name.input.disabled = !editor;
+  name.input.addEventListener("input", () => {
+    group.nombre = name.input.value;
+    enviosMarkDirty();
+  });
+  title.appendChild(name.wrapper);
+  head.appendChild(title);
+
+  const flags = el("div", "envios-group-flags");
+  const active = enviosField("Activo", "checkbox", group.activo);
+  active.input.disabled = !editor;
+  active.input.addEventListener("change", () => {
+    group.activo = active.input.checked;
+    enviosMarkDirty();
+  });
+  flags.appendChild(active.wrapper);
+
+  const linkFlag = enviosField("Incluir link", "checkbox", group.link_viewer);
+  linkFlag.input.disabled = !editor;
+  linkFlag.input.addEventListener("change", () => {
+    group.link_viewer = linkFlag.input.checked;
+    enviosMarkDirty();
+  });
+  flags.appendChild(linkFlag.wrapper);
+  head.appendChild(flags);
+
+  if (editor) {
+    const remove = el("button", "btn btn--ghost btn--sm", "Eliminar");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      const groups = enviosState.correos.grupos || [];
+      groups.splice(index, 1);
+      enviosMarkDirty();
+      renderEnviosGroups();
+    });
+    head.appendChild(remove);
+  }
+  card.appendChild(head);
+
+  const grid = el("div", "envios-group-grid");
+
+  const scenarioOptions = enviosState.scenarios.map((item) => ({
+    value: item.id,
+    label: item.nombre,
+  }));
+  const scenario = enviosSelect(
+    "Scenario / cadencia",
+    scenarioOptions,
+    group.scenario
+  );
+  scenario.select.disabled = !editor;
+  scenario.select.addEventListener("change", () => {
+    group.scenario = scenario.select.value;
+    enviosMarkDirty();
+  });
+  grid.appendChild(scenario.wrapper);
+
+  const sectionOptions = [{ value: "consolidado", label: "Consolidado" }].concat(
+    enviosState.secciones.map((item) => ({
+      value: item.seccion_id,
+      label: item.nombre || item.seccion_id,
+    }))
+  );
+  const section = enviosSelect(
+    "Sección",
+    sectionOptions,
+    group.seccion_id || "consolidado"
+  );
+  section.select.disabled = !editor;
+  section.select.addEventListener("change", () => {
+    group.seccion_id = section.select.value;
+    enviosMarkDirty();
+  });
+  grid.appendChild(section.wrapper);
+
+  const subject = enviosField("Asunto", "text", group.asunto);
+  subject.input.disabled = !editor;
+  subject.input.addEventListener("input", () => {
+    group.asunto = subject.input.value;
+    enviosMarkDirty();
+  });
+  grid.appendChild(subject.wrapper);
+
+  [
+    ["to", "Para (to)"],
+    ["cc", "Copia (cc)"],
+    ["bcc", "Copia oculta (bcc)"],
+  ].forEach(([key, label]) => {
+    const area = enviosTextarea(label, group[key]);
+    area.area.disabled = !editor;
+    area.area.placeholder = "correo1@dominio.com, correo2@dominio.com";
+    area.area.addEventListener("input", () => {
+      group[key] = enviosSplitEmails(area.area.value);
+      enviosMarkDirty();
+    });
+    grid.appendChild(area.wrapper);
+  });
+
+  const artifacts = el("div", "envios-field envios-field--wide");
+  artifacts.appendChild(el("span", "envios-field-label", "Adjuntos"));
+  const artifactList = el("div", "envios-artifacts");
+  Object.entries(enviosState.artefactos).forEach(([key, label]) => {
+    const option = enviosField(label, "checkbox", (group.adjuntos || []).includes(key));
+    option.input.disabled = !editor;
+    option.input.addEventListener("change", () => {
+      const selected = new Set(group.adjuntos || []);
+      if (option.input.checked) selected.add(key);
+      else selected.delete(key);
+      group.adjuntos = Array.from(selected);
+      enviosMarkDirty();
+    });
+    artifactList.appendChild(option.wrapper);
+  });
+  artifacts.appendChild(artifactList);
+  grid.appendChild(artifacts);
+
+  card.appendChild(grid);
+  return card;
+}
+
+function addEnviosGroup() {
+  if (!isEditor()) return;
+  if (!enviosState.correos) return;
+  if (!Array.isArray(enviosState.correos.grupos)) enviosState.correos.grupos = [];
+  const first = enviosState.scenarios[0];
+  enviosState.correos.grupos.push({
+    id: `g_${Date.now()}`,
+    scenario: first ? first.id : "sc_excel",
+    seccion_id: "consolidado",
+    nombre: "Nuevo grupo",
+    to: [],
+    cc: [],
+    bcc: [],
+    adjuntos: ["excel_consolidado"],
+    link_viewer: true,
+    asunto: "Reporte de Incidentes",
+    activo: false,
+  });
+  enviosMarkDirty();
+  renderEnviosGroups();
+}
+
+async function saveEnvios() {
+  if (!isEditor() || !enviosState.correos) return;
+  try {
+    const data = await api("/api/correos", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(enviosState.correos),
+    });
+    enviosState.correos = data.correos || enviosState.correos;
+    enviosState.dirty = false;
+    renderEnvios();
+    showModal({
+      title: "Configuración guardada",
+      body: "Los grupos de envío se actualizaron correctamente.",
+      actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function sendEnviosTest() {
+  if (!isEditor() || !enviosState.correos) return;
+  try {
+    const data = await api("/api/correos/test", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({global: enviosState.correos.global}),
+    });
+    showModal({
+      title: "Prueba enviada",
+      body: `Se envió el correo de prueba a: ${(data.to || []).join(", ")}`,
+      actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function enviosResultText(data) {
+  const results = (data && data.results) || [];
+  if (!results.length) {
+    return data && data.message === "sin_destinatarios"
+      ? "No hay grupos activos con destinatarios para enviar."
+      : "No se realizaron envíos.";
+  }
+  return results
+    .map((item) => {
+      let line = `${item.grupo || "Grupo"}: ${item.status}`;
+      if (item.motivo) line += ` (${item.motivo})`;
+      if (item.omitidos && item.omitidos.length) {
+        line += ` · omitidos: ${item.omitidos.map((x) => x.tipo).join(", ")}`;
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+async function sendEnvios() {
+  if (!isEditor()) return;
+  try {
+    const data = await api("/api/send", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({correos: enviosState.correos}),
+    });
+    showModal({
+      title: "Resultado del envío",
+      body: enviosResultText(data),
+      actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function bindEnviosShell() {
+  const nav = document.querySelector('[data-nav="envios"]');
+  if (nav) nav.addEventListener("click", () => openEnvios());
+  const back = document.getElementById("btn-back-carga-envios");
+  if (back) back.addEventListener("click", () => showView("carga"));
+  const save = document.getElementById("btn-envios-save");
+  if (save) save.addEventListener("click", saveEnvios);
+  const test = document.getElementById("btn-envios-test");
+  if (test) test.addEventListener("click", sendEnviosTest);
+  const send = document.getElementById("btn-envios-send");
+  if (send) send.addEventListener("click", sendEnvios);
+  const add = document.getElementById("btn-envios-add-group");
+  if (add) add.addEventListener("click", addEnviosGroup);
+}
+
 /* -------------------------------------------------------------------- Init */
 function bindShell() {
   const sidebar = document.getElementById("sidebar");
@@ -498,11 +3016,48 @@ function bindShell() {
       closeModal();
     }
   });
+
+  const cargaNav = document.querySelector('[data-nav="carga"]');
+  if (cargaNav) {
+    cargaNav.addEventListener("click", () => showView("carga"));
+  }
+  document.getElementById("btn-back-carga").addEventListener("click", () => {
+    showView("carga");
+  });
+  document.getElementById("btn-save-dashboard").addEventListener("click", saveDashboard);
+  document.getElementById("btn-add-chart").addEventListener("click", openAddChart);
+
+  const search = document.getElementById("table-search");
+  let searchTimer = null;
+  search.addEventListener("input", () => {
+    dashState.filters.search = search.value.trim();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      refreshDashboardData();
+    }, 350);
+  });
+
+  document.getElementById("table-page-size").addEventListener("change", (event) => {
+    dashState.table.page_size = Number(event.target.value) || 25;
+    loadTable(1).catch((error) => showError(error.message));
+  });
+  document.getElementById("table-prev").addEventListener("click", () => {
+    if (dashState.table.page > 1) {
+      loadTable(dashState.table.page - 1).catch((error) => showError(error.message));
+    }
+  });
+  document.getElementById("table-next").addEventListener("click", () => {
+    if (dashState.table.page < dashState.table.pages) {
+      loadTable(dashState.table.page + 1).catch((error) => showError(error.message));
+    }
+  });
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
   setDate();
   bindShell();
+  bindDeckShell();
+  bindEnviosShell();
   try {
     await loadSections();
   } catch (error) {

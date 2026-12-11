@@ -17,10 +17,10 @@
           Carga de archivos
         </button>
         <div class="nav-group" id="nav-reports"></div>
-        <button class="nav-item" data-nav="diapositivas" type="button" disabled>
+        <button class="nav-item" data-nav="diapositivas" type="button">
           Gestión de diapositivas
         </button>
-        <button class="nav-item" data-nav="envios" type="button" disabled>
+        <button class="nav-item" data-nav="envios" type="button">
           Envío de reportes
         </button>
       </nav>
@@ -57,6 +57,199 @@
             </button>
           </div>
         </section>
+
+        <section class="view view--dashboard" id="view-dashboard" hidden>
+          <div class="dash-head">
+            <div class="dash-title">
+              <button class="btn btn--ghost btn--sm" id="btn-back-carga" type="button">
+                Carga
+              </button>
+              <span id="dash-report-id"></span>
+              <span class="dash-sep">/</span>
+              <strong>Dashboard</strong>
+            </div>
+            <button class="btn btn--danger" id="btn-save-dashboard" type="button" hidden>
+              Guardar cambios
+            </button>
+          </div>
+
+          <div class="dash-filters" id="dash-filters"></div>
+
+          <div class="dash-layout">
+            <aside class="dash-side">
+              <div class="panel-title">Columnas</div>
+              <div class="column-list" id="column-list"></div>
+            </aside>
+
+            <div class="dash-main">
+              <section class="table-panel">
+                <div class="table-toolbar">
+                  <input type="search" id="table-search" placeholder="Buscar en el reporte">
+                  <label class="table-page">
+                    Filas
+                    <select id="table-page-size">
+                      <option value="25">25</option>
+                      <option value="50">50</option>
+                      <option value="100">100</option>
+                    </select>
+                  </label>
+                  <span class="table-info" id="table-info"></span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table" id="data-table"></table>
+                </div>
+                <div class="table-pager">
+                  <button class="btn btn--ghost btn--sm" id="table-prev" type="button">
+                    Anterior
+                  </button>
+                  <span id="table-page-label"></span>
+                  <button class="btn btn--ghost btn--sm" id="table-next" type="button">
+                    Siguiente
+                  </button>
+                </div>
+              </section>
+
+              <div class="dash-toolbar">
+                <button class="btn btn--danger" id="btn-add-chart" type="button">
+                  Añadir gráfico
+                </button>
+                <span class="dash-hint">
+                  Arrastra los widgets para moverlos y usa el borde inferior derecho
+                  para redimensionarlos.
+                </span>
+              </div>
+
+              <div class="widget-grid" id="widget-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view view--deck" id="view-presentacion" hidden>
+          <div class="dash-head">
+            <div class="dash-title">
+              <button class="btn btn--ghost btn--sm" id="btn-back-carga-deck" type="button">
+                Carga
+              </button>
+              <span>Presentación</span>
+              <span class="dash-sep">/</span>
+              <strong>Deck consolidado</strong>
+            </div>
+            <div class="deck-actions">
+              <span class="deck-status" id="deck-status"></span>
+              <button class="btn btn--ghost btn--sm" id="btn-deck-save" type="button" hidden>
+                Guardar
+              </button>
+              <button class="btn btn--danger btn--sm" id="btn-deck-generate" type="button" hidden>
+                Generar .pptx
+              </button>
+              <button class="btn btn--ghost btn--sm" id="btn-deck-download" type="button" hidden>
+                Descargar
+              </button>
+              <button class="btn btn--ghost btn--sm" id="btn-deck-authorize" type="button" hidden>
+                Autorizar
+              </button>
+              <button class="btn btn--ghost btn--sm" id="btn-deck-present" type="button">
+                Presentar
+              </button>
+            </div>
+          </div>
+
+          <div class="deck-layout">
+            <aside class="deck-thumbs">
+              <div class="panel-title">Diapositivas</div>
+              <div class="deck-thumb-list" id="deck-thumb-list"></div>
+              <button class="btn btn--ghost btn--sm deck-add-slide" id="btn-deck-add-slide" type="button" hidden>
+                + Diapositiva
+              </button>
+            </aside>
+
+            <div class="deck-center">
+              <div class="deck-toolbar" id="deck-toolbar">
+                <button class="btn btn--ghost btn--sm" data-add="texto" type="button" hidden>
+                  Texto
+                </button>
+                <button class="btn btn--ghost btn--sm" data-add="titulo" type="button" hidden>
+                  Título
+                </button>
+                <button class="btn btn--ghost btn--sm" data-add="kpi" type="button" hidden>
+                  KPI
+                </button>
+                <button class="btn btn--ghost btn--sm" data-add="chart" type="button" hidden>
+                  Gráfica
+                </button>
+                <button class="btn btn--ghost btn--sm" data-add="tabla" type="button" hidden>
+                  Tabla
+                </button>
+                <button class="btn btn--ghost btn--sm" data-add="imagen" type="button" hidden>
+                  Imagen
+                </button>
+                <button class="btn btn--ghost btn--sm" data-add="forma" type="button" hidden>
+                  Forma
+                </button>
+                <button class="btn btn--ghost btn--sm" id="btn-deck-delete-element" type="button" hidden>
+                  Eliminar
+                </button>
+                <span class="deck-zoom">
+                  <button class="btn btn--ghost btn--sm" id="deck-zoom-out" type="button">−</button>
+                  <span id="deck-zoom-label">100%</span>
+                  <button class="btn btn--ghost btn--sm" id="deck-zoom-in" type="button">+</button>
+                </span>
+              </div>
+              <div class="deck-stage-wrap" id="deck-stage-wrap">
+                <div class="deck-stage" id="deck-stage"></div>
+              </div>
+            </div>
+
+            <aside class="deck-inspector">
+              <div class="panel-title">Propiedades</div>
+              <div class="deck-inspector-body" id="deck-inspector-body"></div>
+            </aside>
+          </div>
+
+          <input type="file" id="deck-image-input" accept="image/*" hidden>
+        </section>
+
+        <section class="view view--envios" id="view-envios" hidden>
+          <div class="dash-head">
+            <div class="dash-title">
+              <button class="btn btn--ghost btn--sm" id="btn-back-carga-envios" type="button">
+                Carga
+              </button>
+              <span>Envíos</span>
+              <span class="dash-sep">/</span>
+              <strong>Configuración de correos</strong>
+            </div>
+            <div class="deck-actions">
+              <span class="deck-status" id="envios-status"></span>
+              <button class="btn btn--ghost btn--sm" id="btn-envios-save" type="button" hidden>
+                Guardar
+              </button>
+              <button class="btn btn--ghost btn--sm" id="btn-envios-test" type="button" hidden>
+                Enviar prueba
+              </button>
+              <button class="btn btn--danger btn--sm" id="btn-envios-send" type="button" hidden>
+                Enviar
+              </button>
+            </div>
+          </div>
+
+          <div class="envios-layout">
+            <section class="envios-card">
+              <div class="panel-title">Configuración global</div>
+              <div class="envios-grid" id="envios-global"></div>
+            </section>
+
+            <section class="envios-card">
+              <div class="envios-card-head">
+                <div class="panel-title">Grupos de destinatarios</div>
+                <button class="btn btn--ghost btn--sm" id="btn-envios-add-group" type="button" hidden>
+                  + Grupo
+                </button>
+              </div>
+              <div class="envios-groups" id="envios-groups"></div>
+            </section>
+          </div>
+        </section>
       </main>
 
       <footer class="app-footer">
@@ -73,6 +266,7 @@
     </div>
   </div>
 
+  <script src="/vendor/plotly.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

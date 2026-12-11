@@ -4,6 +4,8 @@ const state = {
   role: "viewer",
   secciones: [],
   busy: false,
+  view: "carga",
+  viewRid: null,
 };
 
 const POLL_MS = 2000;
@@ -185,6 +187,7 @@ async function loadSections() {
   footerRole.textContent = isEditor() ? "Modo editor" : "Modo lectura";
   const enviosNav = document.querySelector('[data-nav="envios"]');
   if (enviosNav) enviosNav.hidden = !isEditor();
+  if (state.view === "pre-dashboard") renderPreDashboard();
 }
 
 function sectionById(rid) {
@@ -224,9 +227,7 @@ function renderNavReports() {
           openDashboard(section.seccion_id);
           return;
         }
-        showView("carga");
-        const card = document.querySelector(`[data-rid="${section.seccion_id}"]`);
-        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+        openPreDashboard(section.seccion_id);
       });
       container.appendChild(button);
     });
@@ -281,6 +282,58 @@ function actionFor(section) {
   }
 }
 
+function buildDropzone(section, { large = false } = {}) {
+  const dropzone = el("div", large ? "dropzone dropzone--lg" : "dropzone");
+  dropzone.appendChild(el("span", null, dropzoneLabel(section)));
+  const canUpload =
+    isEditor() &&
+    section.activo !== false &&
+    section.estado !== "procesando";
+  if (!canUpload) {
+    dropzone.classList.add("is-static");
+    return dropzone;
+  }
+
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".csv,.xlsx";
+  input.hidden = true;
+  input.addEventListener("change", () => {
+    if (input.files && input.files[0]) {
+      uploadFile(section.seccion_id, input.files[0]);
+    }
+    input.value = "";
+  });
+  dropzone.appendChild(input);
+  dropzone.addEventListener("click", () => input.click());
+  dropzone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    dropzone.classList.add("is-over");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-over"));
+  dropzone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dropzone.classList.remove("is-over");
+    if (event.dataTransfer.files && event.dataTransfer.files[0]) {
+      uploadFile(section.seccion_id, event.dataTransfer.files[0]);
+    }
+  });
+  return dropzone;
+}
+
+function buildSectionAction(section) {
+  const action = actionFor(section);
+  const button = el(
+    "button",
+    `btn ${action.danger ? "btn--danger" : ""}`.trim(),
+    action.label
+  );
+  button.type = "button";
+  button.disabled = action.disabled || state.busy;
+  button.addEventListener("click", () => onCardAction(section));
+  return button;
+}
+
 function renderGrid() {
   const grid = document.getElementById("report-grid");
   grid.innerHTML = "";
@@ -299,41 +352,7 @@ function renderGrid() {
       card.appendChild(edit);
     }
 
-    const dropzone = el("div", "dropzone");
-    dropzone.appendChild(el("span", null, dropzoneLabel(section)));
-    const canUpload =
-      isEditor() &&
-      section.activo !== false &&
-      section.estado !== "procesando";
-    if (!canUpload) {
-      dropzone.classList.add("is-static");
-    } else {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = ".csv,.xlsx";
-      input.hidden = true;
-      input.addEventListener("change", () => {
-        if (input.files && input.files[0]) {
-          uploadFile(section.seccion_id, input.files[0]);
-        }
-        input.value = "";
-      });
-      dropzone.appendChild(input);
-      dropzone.addEventListener("click", () => input.click());
-      dropzone.addEventListener("dragover", (event) => {
-        event.preventDefault();
-        dropzone.classList.add("is-over");
-      });
-      dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-over"));
-      dropzone.addEventListener("drop", (event) => {
-        event.preventDefault();
-        dropzone.classList.remove("is-over");
-        if (event.dataTransfer.files && event.dataTransfer.files[0]) {
-          uploadFile(section.seccion_id, event.dataTransfer.files[0]);
-        }
-      });
-    }
-    card.appendChild(dropzone);
+    card.appendChild(buildDropzone(section));
 
     const status = el("p", "card-status", statusText(section));
     if (section.estado === "error") status.classList.add("is-error");
@@ -346,18 +365,53 @@ function renderGrid() {
     }
 
     if (isEditor()) {
-      const action = actionFor(section);
       const actions = el("div", "card-actions");
-      const button = el("button", `btn ${action.danger ? "btn--danger" : ""}`.trim(), action.label);
-      button.type = "button";
-      button.disabled = action.disabled || state.busy;
-      button.addEventListener("click", () => onCardAction(section));
-      actions.appendChild(button);
+      actions.appendChild(buildSectionAction(section));
       card.appendChild(actions);
     }
 
     grid.appendChild(card);
   });
+}
+
+function openPreDashboard(rid) {
+  const section = sectionById(rid);
+  if (!section) return;
+  if (section.estado === "listo") {
+    openDashboard(rid);
+    return;
+  }
+  state.viewRid = rid;
+  showView("pre-dashboard");
+  renderPreDashboard();
+}
+
+function renderPreDashboard() {
+  const section = state.viewRid ? sectionById(state.viewRid) : null;
+  if (!section) {
+    showView("carga");
+    return;
+  }
+  if (section.estado === "listo") {
+    openDashboard(section.seccion_id);
+    return;
+  }
+
+  document.getElementById("pre-dash-title").textContent =
+    section.nombre || section.seccion_id;
+  const body = document.getElementById("pre-dash-body");
+  body.innerHTML = "";
+  body.appendChild(buildDropzone(section, { large: true }));
+
+  const status = el("p", "pre-dash-status", statusText(section));
+  if (section.estado === "error") status.classList.add("is-error");
+  body.appendChild(status);
+
+  if (isEditor()) {
+    const actions = el("div", "pre-dash-actions");
+    actions.appendChild(buildSectionAction(section));
+    body.appendChild(actions);
+  }
 }
 
 /* --------------------------------------------------------------- Operaciones */
@@ -387,6 +441,7 @@ async function uploadFile(rid, file) {
   } finally {
     state.busy = false;
     renderGrid();
+    if (state.view === "pre-dashboard") renderPreDashboard();
   }
 }
 
@@ -470,6 +525,7 @@ async function runExecute(rid) {
     state.busy = false;
     renderGrid();
     updateFooterButton();
+    if (state.view === "pre-dashboard") renderPreDashboard();
   }
 }
 
@@ -644,10 +700,12 @@ function escapeAttr(value) {
 
 function showView(name) {
   const carga = document.getElementById("view-carga");
+  const preDashView = document.getElementById("view-pre-dashboard");
   const dashboardView = document.getElementById("view-dashboard");
   const deckView = document.getElementById("view-presentacion");
   const enviosView = document.getElementById("view-envios");
   carga.hidden = name !== "carga";
+  if (preDashView) preDashView.hidden = name !== "pre-dashboard";
   dashboardView.hidden = name !== "dashboard";
   if (deckView) deckView.hidden = name !== "presentacion";
   if (enviosView) enviosView.hidden = name !== "envios";
@@ -655,11 +713,13 @@ function showView(name) {
     const nav = button.dataset.nav;
     let active = false;
     if (name === "carga") active = nav === "carga";
+    else if (name === "pre-dashboard") active = nav === state.viewRid;
     else if (name === "dashboard") active = nav === dashState.rid;
     else if (name === "presentacion") active = nav === "diapositivas";
     else if (name === "envios") active = nav === "envios";
     button.classList.toggle("nav-item--active", active);
   });
+  state.view = name;
 }
 
 function currentFilters() {
@@ -1523,6 +1583,7 @@ const deckState = {
   deck: null,
   estado: null,
   screens: [],
+  tab: "general",
   index: 0,
   selectedId: null,
   zoom: 1,
@@ -1534,6 +1595,8 @@ const deckState = {
   presenting: false,
   savedIndex: null,
   pendingImage: null,
+  paletteWidgets: [],
+  paletteToken: 0,
   renderToken: 0,
 };
 
@@ -1544,6 +1607,7 @@ async function openPresentation() {
     deckState.deck = data.deck;
     deckState.estado = data.estado || {};
     deckState.screens = deckScreens();
+    deckState.tab = "general";
     deckState.index = 0;
     deckState.selectedId = null;
     deckState.zoom = 1;
@@ -1582,6 +1646,338 @@ function deckScreens() {
 
 function currentScreen() {
   return deckState.screens[deckState.index] || null;
+}
+
+function deckSectionId(si) {
+  if (si === undefined || si === null || !deckState.deck) return null;
+  const section = (deckState.deck.secciones || [])[si];
+  return section ? section.seccion_id : null;
+}
+
+function deckScopeIndices() {
+  const screens = deckState.screens || [];
+  if (deckState.tab === "general") {
+    return screens.map((_, index) => index);
+  }
+  return screens
+    .map((screen, index) => ({ screen, index }))
+    .filter(({ screen }) => deckSectionId(screen.si) === deckState.tab)
+    .map(({ index }) => index);
+}
+
+function deckScope() {
+  return deckScopeIndices();
+}
+
+function deckContentEditable() {
+  return isEditor() && !deckState.presenting && deckState.tab !== "general";
+}
+
+function deckSetTab(tab) {
+  if (!deckState.deck) return;
+  deckState.tab = tab;
+  deckState.selectedId = null;
+  let scope = deckScope();
+  if (!scope.length) {
+    deckState.tab = "general";
+    scope = deckScope();
+  }
+  if (deckState.tab !== "general") {
+    const firstSlide = scope.find(
+      (index) => deckState.screens[index] && deckState.screens[index].kind === "slide"
+    );
+    deckState.index = firstSlide !== undefined ? firstSlide : scope[0] || 0;
+  } else {
+    deckState.index = scope[0] || 0;
+  }
+  renderDeck();
+}
+
+function deckOrderEditable() {
+  return isEditor() && !deckState.presenting;
+}
+
+function deckHasTransferType(event, type) {
+  const types = event.dataTransfer && event.dataTransfer.types;
+  if (!types) return false;
+  return Array.prototype.indexOf.call(types, type) !== -1;
+}
+
+function deckMoveSection(from, to) {
+  if (!deckOrderEditable()) return;
+  const sections = (deckState.deck && deckState.deck.secciones) || [];
+  if (
+    from === to ||
+    from < 0 ||
+    to < 0 ||
+    from >= sections.length ||
+    to >= sections.length
+  ) {
+    return;
+  }
+  const moved = sections[from];
+  deckPushHistory();
+  sections.splice(from, 1);
+  sections.splice(to, 0, moved);
+  deckState.screens = deckScreens();
+  const target = deckState.screens.findIndex(
+    (screen) =>
+      screen.kind === "divider" &&
+      deckSectionId(screen.si) === moved.seccion_id
+  );
+  deckState.index = target >= 0 ? target : 0;
+  deckState.selectedId = null;
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckMoveSlide(si, from, to) {
+  if (!deckOrderEditable()) return;
+  const section = ((deckState.deck && deckState.deck.secciones) || [])[si];
+  if (!section || !Array.isArray(section.slides)) return;
+  const slides = section.slides;
+  if (
+    from === to ||
+    from < 0 ||
+    to < 0 ||
+    from >= slides.length ||
+    to >= slides.length
+  ) {
+    return;
+  }
+  deckPushHistory();
+  const [moved] = slides.splice(from, 1);
+  slides.splice(to, 0, moved);
+  deckState.screens = deckScreens();
+  const target = deckState.screens.findIndex(
+    (screen) => screen.kind === "slide" && screen.si === si && screen.li === to
+  );
+  if (target >= 0) deckState.index = target;
+  deckState.selectedId = null;
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckDeleteSlide(si, li) {
+  if (!deckContentEditable()) return;
+  const section = ((deckState.deck && deckState.deck.secciones) || [])[si];
+  if (!section || !Array.isArray(section.slides)) return;
+  if (li < 0 || li >= section.slides.length) return;
+  deckPushHistory();
+  section.slides.splice(li, 1);
+  deckState.screens = deckScreens();
+  const target = deckState.screens.findIndex(
+    (screen) => screen.kind === "divider" && screen.si === si
+  );
+  deckState.index = target >= 0 ? target : 0;
+  deckState.selectedId = null;
+  deckMarkDirty();
+  renderDeck();
+}
+
+function deckConfirmDeleteCurrentSlide() {
+  const screen = currentScreen();
+  if (!screen || screen.kind !== "slide") return;
+  const section = ((deckState.deck && deckState.deck.secciones) || [])[screen.si];
+  const slide = section && section.slides ? section.slides[screen.li] : null;
+  if (!slide) return;
+  showModal({
+    title: "Eliminar diapositiva",
+    body: `¿Eliminar "${slide.titulo || "esta diapositiva"}"?`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Eliminar",
+        className: "btn--danger",
+        onClick: () => {
+          closeModal();
+          deckDeleteSlide(screen.si, screen.li);
+        },
+      },
+    ],
+  });
+}
+
+function deckWidgetElement(widget) {
+  if (!widget || !widget.tipo) return null;
+  if (widget.tipo === "chart") return { tipo: "chart", widget_id: widget.id };
+  if (widget.tipo === "table") return { tipo: "tabla", widget_id: widget.id };
+  if (widget.tipo === "kpi") {
+    return { tipo: "kpi", spec: JSON.parse(JSON.stringify(widget.spec || {})) };
+  }
+  if (widget.tipo === "text") return { tipo: "texto", texto: widget.texto || "" };
+  return null;
+}
+
+function deckWidgetLabel(widget) {
+  const spec = widget.spec || {};
+  return spec.titulo || spec.label || widget.texto || widget.id;
+}
+
+function deckInsertWidget(rid, widgetId, point) {
+  if (!deckContentEditable()) return;
+  if (deckState.tab !== rid) return;
+  const surface = currentSurface();
+  if (!surface || surface.kind !== "slide" || surface.rid !== rid) {
+    showError("Selecciona una diapositiva de este reporte para colocar la gráfica.");
+    return;
+  }
+  const widget = (deckState.paletteWidgets || []).find(
+    (item) => item.id === widgetId
+  );
+  if (!widget || !widget.element) return;
+  const tipo = widget.element.tipo;
+  const base = Object.assign(
+    {
+      id: `e${Math.random().toString(36).slice(2, 8)}`,
+      rot: 0,
+      z: surface.elements.length + 1,
+      estilo: {},
+    },
+    deckNextGeometry(tipo),
+    JSON.parse(JSON.stringify(widget.element))
+  );
+  if (point) {
+    base.x = Math.round(point.x * EMU_PER_STAGE_PX - base.w / 2);
+    base.y = Math.round(point.y * EMU_PER_STAGE_PX - base.h / 2);
+  }
+  clampDeckElement(base);
+  deckPushHistory();
+  surface.elements.push(base);
+  deckState.selectedId = base.id;
+  deckMarkDirty();
+  renderDeck();
+}
+
+async function renderDeckPalette() {
+  const container = document.getElementById("deck-palette");
+  const list = document.getElementById("deck-palette-list");
+  if (!container || !list) return;
+  const rid = deckState.tab;
+  const token = ++deckState.paletteToken;
+  const visible = isEditor() && rid !== "general";
+  container.hidden = !visible;
+  if (!visible) {
+    deckState.paletteWidgets = [];
+    return;
+  }
+  list.innerHTML = "";
+  list.appendChild(el("p", "dash-hint", "Cargando gráficos…"));
+  try {
+    const dashboard = await deckDashboard(rid);
+    if (token !== deckState.paletteToken) return;
+    const widgets = [];
+    (dashboard.pages || []).forEach((page) => {
+      (page.widgets || []).forEach((widget) => {
+        const element = deckWidgetElement(widget);
+        if (!element) return;
+        widgets.push({
+          id: widget.id,
+          tipo: widget.tipo,
+          label: deckWidgetLabel(widget),
+          element,
+        });
+      });
+    });
+    deckState.paletteWidgets = widgets;
+    list.innerHTML = "";
+    if (!widgets.length) {
+      list.appendChild(
+        el("p", "dash-hint", "El dashboard de este reporte no tiene widgets.")
+      );
+      return;
+    }
+    widgets.forEach((widget) => {
+      const item = el("button", "deck-palette-item");
+      item.type = "button";
+      item.draggable = true;
+      item.title = "Arrastra a la diapositiva o haz clic para insertar";
+      item.appendChild(el("span", "deck-palette-label", widget.label));
+      item.appendChild(el("span", "deck-palette-type", widget.tipo));
+      item.addEventListener("click", () => deckInsertWidget(rid, widget.id, null));
+      item.addEventListener("dragstart", (event) => {
+        event.dataTransfer.setData(
+          "application/x-deck-widget",
+          JSON.stringify({ rid, widgetId: widget.id })
+        );
+        event.dataTransfer.effectAllowed = "copy";
+      });
+      list.appendChild(item);
+    });
+  } catch (error) {
+    if (token !== deckState.paletteToken) return;
+    list.innerHTML = "";
+    list.appendChild(el("p", "dash-hint", error.message));
+  }
+}
+
+function deckBindSlideDrag(button, si, li) {
+  if (!deckOrderEditable()) return;
+  button.draggable = true;
+  button.addEventListener("dragstart", (event) => {
+    event.dataTransfer.setData(
+      "application/x-deck-slide",
+      JSON.stringify({ si, li })
+    );
+    event.dataTransfer.effectAllowed = "move";
+  });
+  button.addEventListener("dragover", (event) => {
+    if (!deckHasTransferType(event, "application/x-deck-slide")) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    button.classList.add("is-drop-target");
+  });
+  button.addEventListener("dragleave", () => {
+    button.classList.remove("is-drop-target");
+  });
+  button.addEventListener("drop", (event) => {
+    button.classList.remove("is-drop-target");
+    const raw = event.dataTransfer.getData("application/x-deck-slide");
+    if (!raw) return;
+    event.preventDefault();
+    let payload = null;
+    try {
+      payload = JSON.parse(raw);
+    } catch (err) {
+      payload = null;
+    }
+    if (!payload || payload.si !== si) {
+      showError("Solo puedes reordenar diapositivas dentro de su mismo reporte.");
+      return;
+    }
+    deckMoveSlide(si, payload.li, li);
+  });
+}
+
+function deckBindSectionDrag(button, si) {
+  if (!deckOrderEditable()) return;
+  button.draggable = true;
+  button.addEventListener("dragstart", (event) => {
+    event.dataTransfer.setData("application/x-deck-section", String(si));
+    event.dataTransfer.effectAllowed = "move";
+  });
+  button.addEventListener("dragover", (event) => {
+    if (!deckHasTransferType(event, "application/x-deck-section")) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    button.classList.add("is-drop-target");
+  });
+  button.addEventListener("dragleave", () => {
+    button.classList.remove("is-drop-target");
+  });
+  button.addEventListener("drop", (event) => {
+    button.classList.remove("is-drop-target");
+    const raw = event.dataTransfer.getData("application/x-deck-section");
+    if (raw === "") return;
+    event.preventDefault();
+    const from = Number(raw);
+    if (!Number.isFinite(from) || from === si) return;
+    deckMoveSection(from, si);
+  });
 }
 
 function currentSurface() {
@@ -1681,26 +2077,52 @@ function deckRedo() {
 
 function deckGo(delta) {
   deckState.screens = deckScreens();
-  const next = deckState.index + delta;
-  if (next < 0 || next >= deckState.screens.length) return;
-  deckState.index = next;
+  const scope = deckScope();
+  if (!scope.length) return;
+  const position = scope.indexOf(deckState.index);
+  if (position === -1) {
+    deckState.index = scope[0];
+  } else {
+    const next = position + delta;
+    if (next < 0 || next >= scope.length) return;
+    deckState.index = scope[next];
+  }
   deckState.selectedId = null;
   renderDeck();
 }
 
 function applyDeckRole() {
   const editor = isEditor();
-  ["btn-deck-save", "btn-deck-generate", "btn-deck-authorize", "btn-deck-add-slide",
-    "btn-deck-delete-element"].forEach((id) => {
+  const general = deckState.tab === "general";
+  ["btn-deck-save", "btn-deck-generate", "btn-deck-authorize"].forEach((id) => {
     const node = document.getElementById(id);
     if (node) node.hidden = !editor;
   });
+  const addSlide = document.getElementById("btn-deck-add-slide");
+  if (addSlide) addSlide.hidden = !editor || general;
+  const deleteSlide = document.getElementById("btn-deck-delete-slide");
+  if (deleteSlide) {
+    const screen = currentScreen();
+    deleteSlide.hidden =
+      !editor || general || !screen || screen.kind !== "slide";
+  }
+  const deleteElement = document.getElementById("btn-deck-delete-element");
+  if (deleteElement) deleteElement.hidden = !editor || general;
   document.querySelectorAll("#deck-toolbar [data-add]").forEach((button) => {
-    button.hidden = !editor;
+    button.hidden = !editor || general;
   });
   const download = document.getElementById("btn-deck-download");
   if (download) {
     download.hidden =
+      !editor || !(deckState.estado && deckState.estado.version_actual);
+  }
+  const exportSection = document.getElementById("btn-deck-export-section");
+  if (exportSection) exportSection.hidden = !editor || general;
+  const upload = document.getElementById("btn-deck-upload");
+  if (upload) upload.hidden = !editor;
+  const envios = document.getElementById("btn-deck-envios");
+  if (envios) {
+    envios.hidden =
       !editor || !(deckState.estado && deckState.estado.version_actual);
   }
 }
@@ -1708,23 +2130,180 @@ function applyDeckRole() {
 function renderDeck() {
   if (!deckState.deck) return;
   deckState.screens = deckScreens();
-  if (deckState.index >= deckState.screens.length) deckState.index = 0;
+  let scope = deckScope();
+  if (!scope.length) {
+    deckState.tab = "general";
+    scope = deckScope();
+  }
+  if (scope.length && !scope.includes(deckState.index)) {
+    deckState.index = scope[0];
+  }
   applyDeckRole();
+  renderDeckTabs();
+  renderDeckThemeControls();
+  renderDeckHint();
   renderDeckThumbs();
+  renderDeckCarousel();
+  renderDeckPalette();
   renderDeckStage();
   renderDeckInspector();
   deckSetStatus();
   fitDeckStage();
 }
 
+function renderDeckTabs() {
+  const container = document.getElementById("deck-tabs");
+  if (!container) return;
+  container.innerHTML = "";
+  const addTab = (id, label) => {
+    const button = el("button", "deck-tab", label);
+    button.type = "button";
+    button.setAttribute("role", "tab");
+    const active = deckState.tab === id;
+    button.setAttribute("aria-selected", active ? "true" : "false");
+    if (active) button.classList.add("is-active");
+    button.addEventListener("click", () => deckSetTab(id));
+    container.appendChild(button);
+  };
+  addTab("general", "Visualización general");
+  (deckState.deck.secciones || []).forEach((section) => {
+    addTab(section.seccion_id, section.nombre || section.seccion_id);
+  });
+}
+
+function renderDeckHint() {
+  const hint = document.getElementById("deck-tab-hint");
+  if (!hint) return;
+  hint.textContent =
+    deckState.tab === "general"
+      ? "Vista consolidada: edita portada, divisores y tema. Arrastra reportes o diapositivas para reordenar."
+      : "Arrastra diapositivas para reordenar y usa la paleta para insertar gráficas del dashboard.";
+}
+
+function renderDeckThemeControls() {
+  const container = document.getElementById("deck-theme-controls");
+  if (!container) return;
+  container.innerHTML = "";
+  const visible = isEditor() && deckState.tab === "general";
+  container.hidden = !visible;
+  if (!visible) return;
+  const theme = deckState.deck.theme || {};
+  const commit = (key, value) => {
+    deckPushHistory();
+    deckState.deck.theme = Object.assign({}, deckState.deck.theme || {}, {
+      [key]: value,
+    });
+    deckMarkDirty();
+    renderDeck();
+  };
+  const addColor = (key, label) => {
+    const wrap = el("label", "deck-theme-field");
+    wrap.appendChild(el("span", null, label));
+    const input = document.createElement("input");
+    input.type = "color";
+    input.value = theme[key] || "#ffffff";
+    input.addEventListener("change", () => commit(key, input.value));
+    wrap.appendChild(input);
+    container.appendChild(wrap);
+  };
+  addColor("fondo", "Fondo");
+  addColor("titulo", "Título");
+  addColor("acento", "Acento");
+
+  const fontWrap = el("label", "deck-theme-field");
+  fontWrap.appendChild(el("span", null, "Fuente"));
+  const font = document.createElement("input");
+  font.type = "text";
+  font.value = theme.fuente || "Segoe UI";
+  font.addEventListener("change", () => commit("fuente", font.value || "Segoe UI"));
+  fontWrap.appendChild(font);
+  container.appendChild(fontWrap);
+}
+
+function deckFocusSection(si) {
+  const index = deckState.screens.findIndex(
+    (screen) => screen.kind === "divider" && screen.si === si
+  );
+  if (index < 0) return;
+  deckState.index = index;
+  deckState.selectedId = null;
+  renderDeck();
+}
+
+function renderDeckGeneralList(list) {
+  const sections = (deckState.deck && deckState.deck.secciones) || [];
+  const portadaIndex = deckState.screens.findIndex(
+    (screen) => screen.kind === "portada"
+  );
+  if (portadaIndex >= 0) {
+    const button = el("button", "deck-thumb deck-thumb--portada");
+    button.type = "button";
+    button.appendChild(el("span", "deck-thumb-index", "P"));
+    button.appendChild(el("span", "deck-thumb-label", "Portada"));
+    if (portadaIndex === deckState.index) button.classList.add("is-active");
+    button.addEventListener("click", () => {
+      deckState.index = portadaIndex;
+      deckState.selectedId = null;
+      renderDeck();
+    });
+    list.appendChild(button);
+  }
+
+  sections.forEach((section, si) => {
+    const group = el("div", "deck-report-group");
+    const header = el("button", "deck-thumb deck-report-head");
+    header.type = "button";
+    header.appendChild(el("span", "deck-thumb-index", "§"));
+    header.appendChild(
+      el("span", "deck-thumb-label", section.nombre || section.seccion_id)
+    );
+    const dividerIndex = deckState.screens.findIndex(
+      (screen) => screen.kind === "divider" && screen.si === si
+    );
+    if (dividerIndex === deckState.index) header.classList.add("is-active");
+    header.addEventListener("click", () => deckFocusSection(si));
+    deckBindSectionDrag(header, si);
+    group.appendChild(header);
+
+    (section.slides || []).forEach((slide, li) => {
+      const globalIndex = deckState.screens.findIndex(
+        (screen) => screen.kind === "slide" && screen.si === si && screen.li === li
+      );
+      if (globalIndex < 0) return;
+      const button = el("button", "deck-thumb deck-thumb--nested");
+      button.type = "button";
+      button.appendChild(el("span", "deck-thumb-index", String(li + 1)));
+      button.appendChild(
+        el("span", "deck-thumb-label", slide.titulo || `Diapositiva ${li + 1}`)
+      );
+      if (globalIndex === deckState.index) button.classList.add("is-active");
+      button.addEventListener("click", () => {
+        deckState.index = globalIndex;
+        deckState.selectedId = null;
+        renderDeck();
+      });
+      deckBindSlideDrag(button, si, li);
+      group.appendChild(button);
+    });
+
+    list.appendChild(group);
+  });
+}
+
 function renderDeckThumbs() {
   const list = document.getElementById("deck-thumb-list");
   if (!list) return;
   list.innerHTML = "";
-  deckState.screens.forEach((screen, index) => {
+  if (deckState.tab === "general") {
+    renderDeckGeneralList(list);
+    return;
+  }
+  deckScope().forEach((index, position) => {
+    const screen = deckState.screens[index];
+    if (!screen) return;
     const button = el("button", "deck-thumb");
     button.type = "button";
-    button.appendChild(el("span", "deck-thumb-index", String(index + 1)));
+    button.appendChild(el("span", "deck-thumb-index", String(position + 1)));
     button.appendChild(el("span", "deck-thumb-label", screen.label));
     if (index === deckState.index) button.classList.add("is-active");
     button.addEventListener("click", () => {
@@ -1732,7 +2311,30 @@ function renderDeckThumbs() {
       deckState.selectedId = null;
       renderDeck();
     });
+    if (screen.kind === "slide") {
+      deckBindSlideDrag(button, screen.si, screen.li);
+    }
     list.appendChild(button);
+  });
+}
+
+function renderDeckCarousel() {
+  const container = document.getElementById("deck-carousel");
+  if (!container) return;
+  container.innerHTML = "";
+  deckScope().forEach((index, position) => {
+    const screen = deckState.screens[index];
+    if (!screen) return;
+    const button = el("button", "deck-carousel-item", String(position + 1));
+    button.type = "button";
+    button.title = screen.label;
+    if (index === deckState.index) button.classList.add("is-active");
+    button.addEventListener("click", () => {
+      deckState.index = index;
+      deckState.selectedId = null;
+      renderDeck();
+    });
+    container.appendChild(button);
   });
 }
 
@@ -1804,7 +2406,7 @@ function deckElementNode(data, surface, token) {
   const body = el("div", "deck-el-body");
   node.appendChild(body);
   deckRenderElementContent(data, body, surface, token);
-  if (isEditor() && !deckState.presenting) {
+  if (deckContentEditable()) {
     if (data.tipo === "chart" || data.tipo === "tabla") {
       node.appendChild(el("span", "deck-el-shield"));
     }
@@ -2010,7 +2612,7 @@ function clampDeckElement(data) {
 }
 
 function startDeckTransform(event, node, data, direction) {
-  if (!isEditor() || deckState.presenting) return;
+  if (!deckContentEditable()) return;
   if (event.button !== undefined && event.button !== 0) return;
   event.preventDefault();
   const size = deckSlideEmu();
@@ -2099,6 +2701,79 @@ function mutateDeckElement(mutator) {
   renderDeckInspector();
 }
 
+function deckMetadataField(label, value, onChange) {
+  const row = el("label", "deck-field");
+  row.appendChild(el("span", "deck-field-label", label));
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = value || "";
+  input.addEventListener("change", () => onChange(input.value));
+  row.appendChild(input);
+  return row;
+}
+
+function deckEditScreenInReport() {
+  const screen = currentScreen();
+  const section =
+    screen && screen.si !== undefined
+      ? (deckState.deck.secciones || [])[screen.si]
+      : null;
+  if (!section) return;
+  deckState.tab = section.seccion_id;
+  deckState.selectedId = null;
+  renderDeck();
+}
+
+function renderDeckMetadata(body, surface) {
+  if (surface.kind === "slide") {
+    body.appendChild(
+      el(
+        "p",
+        "dash-hint",
+        "El contenido de esta diapositiva se edita en la pestaña de su reporte."
+      )
+    );
+    const screen = currentScreen();
+    const section =
+      screen && screen.si !== undefined
+        ? (deckState.deck.secciones || [])[screen.si]
+        : null;
+    if (section) {
+      const button = el(
+        "button",
+        "btn btn--ghost btn--sm",
+        "Editar contenido en el reporte"
+      );
+      button.type = "button";
+      button.addEventListener("click", deckEditScreenInReport);
+      body.appendChild(button);
+    }
+    return;
+  }
+
+  const data = surface.data || {};
+  const commit = (key, value) => {
+    deckPushHistory();
+    surface.data[key] = value;
+    deckMarkDirty();
+    renderDeck();
+  };
+
+  if (surface.kind === "portada") {
+    body.appendChild(el("div", "panel-title", "Portada"));
+    body.appendChild(deckMetadataField("Título", data.titulo, (value) => commit("titulo", value)));
+    body.appendChild(deckMetadataField("Subtítulo", data.subtitulo, (value) => commit("subtitulo", value)));
+    body.appendChild(deckMetadataField("Periodo", data.periodo, (value) => commit("periodo", value)));
+    return;
+  }
+
+  if (surface.kind === "divider") {
+    body.appendChild(el("div", "panel-title", "Divisor del reporte"));
+    body.appendChild(deckMetadataField("Título", data.titulo, (value) => commit("titulo", value)));
+    body.appendChild(deckMetadataField("Subtítulo", data.subtitulo, (value) => commit("subtitulo", value)));
+  }
+}
+
 function renderDeckInspector() {
   const body = document.getElementById("deck-inspector-body");
   if (!body) return;
@@ -2110,6 +2785,19 @@ function renderDeckInspector() {
   }
   const surface = currentSurface();
   if (!surface) return;
+  if (deckState.tab === "general") {
+    renderDeckMetadata(body, surface);
+    return;
+  }
+  if (surface.kind === "divider") {
+    body.appendChild(
+      el(
+        "p",
+        "dash-hint",
+        "El título y subtítulo del divisor se editan en Visualización general."
+      )
+    );
+  }
   const data = surface.elements.find((item) => item.id === deckState.selectedId);
 
   if (!data) {
@@ -2260,6 +2948,18 @@ function renderDeckInspector() {
   }
 
   if (surface.kind === "slide") {
+    body.appendChild(el("div", "panel-title", "Diapositiva"));
+    const title = document.createElement("input");
+    title.type = "text";
+    title.value = surface.data.titulo || "";
+    title.addEventListener("change", () => {
+      deckPushHistory();
+      surface.data.titulo = title.value;
+      deckMarkDirty();
+      renderDeck();
+    });
+    body.appendChild(deckField("Título", title));
+
     body.appendChild(el("div", "panel-title", "Notas del orador"));
     const notes = document.createElement("textarea");
     notes.value = surface.data.notas || "";
@@ -2273,6 +2973,7 @@ function renderDeckInspector() {
 }
 
 function deleteDeckElement() {
+  if (!deckContentEditable()) return;
   const surface = currentSurface();
   if (!surface || !deckState.selectedId) return;
   const index = surface.elements.findIndex(
@@ -2308,7 +3009,7 @@ function deckNextGeometry(tipo) {
 }
 
 async function deckAddElement(tipo) {
-  if (!isEditor() || deckState.presenting) return;
+  if (!deckContentEditable()) return;
   const surface = currentSurface();
   if (!surface) return;
   if (
@@ -2349,7 +3050,7 @@ async function deckAddElement(tipo) {
 }
 
 function deckAddSlide() {
-  if (!isEditor()) return;
+  if (!deckContentEditable()) return;
   const screen = currentScreen();
   const sections = deckState.deck.secciones || [];
   const si = screen && screen.si !== undefined ? screen.si : 0;
@@ -2420,11 +3121,19 @@ async function generateDeck() {
     deckSetStatus();
     showModal({
       title: "PowerPoint generado",
-      body: `Versión generada: ${data.version}`,
+      body: `Versión generada: ${data.version}. Autoriza la versión para poder enviarla.`,
       actions: [
         {
-          label: "Descargar",
+          label: "Gestionar envío",
           className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            openEnvios();
+          },
+        },
+        {
+          label: "Descargar",
+          className: "btn--ghost",
           onClick: () => {
             closeModal();
             downloadDeck();
@@ -2450,6 +3159,122 @@ function downloadDeck() {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+async function downloadDeckExport(tipo, rid) {
+  const params = new URLSearchParams();
+  if (rid) params.set("rid", rid);
+  const query = params.toString();
+  const url = backendUrl(`/api/export/${tipo}${query ? `?${query}` : ""}`);
+  try {
+    const response = await fetch(url, { credentials: "same-origin" });
+    if (!response.ok) {
+      let message = `Error HTTP ${response.status}`;
+      try {
+        const data = await response.json();
+        if (data && data.error) message = data.error;
+      } catch (err) {
+        message = `Error HTTP ${response.status}`;
+      }
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const filename = rid ? `${rid}.pptx` : "reporte_incidentes.pptx";
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+async function exportDeckSection() {
+  if (!isEditor()) return;
+  if (!deckState.tab || deckState.tab === "general") return;
+  if (deckState.dirty && !(await saveDeck(true))) return;
+  downloadDeckExport("ppt_seccion", deckState.tab);
+}
+
+function promptDeckVersionUpload() {
+  if (!isEditor()) return;
+  const estado = deckState.estado || {};
+  const warning = estado.version_actual
+    ? "Se reemplazará la versión vigente y se desautorizará si estaba autorizada. "
+    : "";
+  showModal({
+    title: "Subir versión editada",
+    body: `${warning}Selecciona un archivo .pptx editado en PowerPoint.`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Seleccionar archivo",
+        className: "btn--danger",
+        onClick: () => {
+          closeModal();
+          const input = document.getElementById("deck-version-input");
+          if (input) input.click();
+        },
+      },
+    ],
+  });
+}
+
+async function uploadDeckVersion(file) {
+  if (!isEditor() || !file) return;
+  showModal({
+    title: "Subiendo versión",
+    html: true,
+    body:
+      '<div class="process-line"><span class="spinner"></span><span>Subiendo el archivo .pptx…</span></div>',
+    actions: [],
+  });
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const data = await api("/api/deck/versions", {
+      method: "POST",
+      body: form,
+    });
+    deckState.estado = data.estado || deckState.estado;
+    applyDeckRole();
+    deckSetStatus();
+    showModal({
+      title: "Versión cargada",
+      body: `Se reemplazó la versión vigente por ${data.version}. Autoriza la versión para poder enviarla.`,
+      actions: [
+        {
+          label: "Autorizar",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            authorizeDeck();
+          },
+        },
+        {
+          label: "Descargar",
+          className: "btn--ghost",
+          onClick: () => {
+            closeModal();
+            downloadDeck();
+          },
+        },
+        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+      ],
+    });
+  } catch (error) {
+    showError(error.message);
+  }
+}
+
+function handleDeckVersionInput(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (file) uploadDeckVersion(file);
 }
 
 async function authorizeDeck() {
@@ -2598,6 +3423,14 @@ function bindDeckShell() {
   if (download) download.addEventListener("click", downloadDeck);
   const authorize = document.getElementById("btn-deck-authorize");
   if (authorize) authorize.addEventListener("click", authorizeDeck);
+  const exportSection = document.getElementById("btn-deck-export-section");
+  if (exportSection) exportSection.addEventListener("click", exportDeckSection);
+  const upload = document.getElementById("btn-deck-upload");
+  if (upload) upload.addEventListener("click", promptDeckVersionUpload);
+  const envios = document.getElementById("btn-deck-envios");
+  if (envios) envios.addEventListener("click", openEnvios);
+  const versionInput = document.getElementById("deck-version-input");
+  if (versionInput) versionInput.addEventListener("change", handleDeckVersionInput);
   const present = document.getElementById("btn-deck-present");
   if (present) {
     present.addEventListener("click", () => {
@@ -2608,8 +3441,55 @@ function bindDeckShell() {
 
   const addSlide = document.getElementById("btn-deck-add-slide");
   if (addSlide) addSlide.addEventListener("click", deckAddSlide);
+  const deleteSlide = document.getElementById("btn-deck-delete-slide");
+  if (deleteSlide) {
+    deleteSlide.addEventListener("click", deckConfirmDeleteCurrentSlide);
+  }
   const deleteElement = document.getElementById("btn-deck-delete-element");
   if (deleteElement) deleteElement.addEventListener("click", deleteDeckElement);
+
+  const stage = document.getElementById("deck-stage");
+  if (stage) {
+    stage.addEventListener("dragover", (event) => {
+      if (!isEditor() || deckState.tab === "general") return;
+      if (
+        !event.dataTransfer.types ||
+        !deckHasTransferType(event, "application/x-deck-widget")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      stage.classList.add("is-drop-target");
+    });
+    stage.addEventListener("dragleave", () => {
+      stage.classList.remove("is-drop-target");
+    });
+    stage.addEventListener("drop", (event) => {
+      stage.classList.remove("is-drop-target");
+      if (!isEditor() || deckState.tab === "general") return;
+      const raw = event.dataTransfer.getData("application/x-deck-widget");
+      if (!raw) return;
+      event.preventDefault();
+      let payload = null;
+      try {
+        payload = JSON.parse(raw);
+      } catch (err) {
+        payload = null;
+      }
+      if (!payload) return;
+      if (payload.rid !== deckState.tab) {
+        showError("La gráfica pertenece a otro reporte.");
+        return;
+      }
+      const rect = stage.getBoundingClientRect();
+      const scale = deckState.scale || 1;
+      deckInsertWidget(payload.rid, payload.widgetId, {
+        x: (event.clientX - rect.left) / scale,
+        y: (event.clientY - rect.top) / scale,
+      });
+    });
+  }
 
   document.querySelectorAll("#deck-toolbar [data-add]").forEach((button) => {
     button.addEventListener("click", () => deckAddElement(button.dataset.add));
@@ -3073,11 +3953,19 @@ function bindEnviosShell() {
 /* -------------------------------------------------------------------- Init */
 function bindShell() {
   const sidebar = document.getElementById("sidebar");
-  const toggleSidebar = () => {
-    sidebar.classList.toggle("is-collapsed");
+  const sidebarToggle = document.getElementById("sidebar-toggle");
+  const syncSidebarToggle = () => {
+    const collapsed = sidebar.classList.contains("is-collapsed");
+    sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+    const label = collapsed ? "Mostrar menú" : "Ocultar menú";
+    sidebarToggle.setAttribute("aria-label", label);
+    sidebarToggle.title = label;
   };
-  document.getElementById("hamburger").addEventListener("click", toggleSidebar);
-  document.getElementById("sidebar-reopen").addEventListener("click", toggleSidebar);
+  sidebarToggle.addEventListener("click", () => {
+    sidebar.classList.toggle("is-collapsed");
+    syncSidebarToggle();
+  });
+  syncSidebarToggle();
   document.getElementById("btn-execute-all").addEventListener("click", onExecuteAll);
   document.getElementById("modal-overlay").addEventListener("click", (event) => {
     if (event.target.id === "modal-overlay" && document.getElementById("modal-actions").children.length > 0) {

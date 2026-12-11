@@ -453,6 +453,58 @@ def read_version(name: str, folder=None) -> bytes:
     return storage.read_bytes(folder_obj, version_path(target))
 
 
+def import_version(
+    filename: str, data: bytes, user: Optional[str] = None, folder=None
+) -> Dict[str, Any]:
+    if not data:
+        raise PresentationValidationError("El archivo esta vacio.")
+    if len(data) > config.MAX_VERSION_BYTES:
+        raise PresentationValidationError(
+            "El archivo supera el limite de {} MB.".format(
+                config.MAX_VERSION_BYTES // (1024 * 1024)
+            )
+        )
+    extension = os.path.splitext(str(filename or ""))[1].lower()
+    if extension != ".pptx":
+        raise PresentationValidationError(
+            "Formato no soportado: se requiere un archivo .pptx."
+        )
+    if not data.startswith(b"PK"):
+        raise PresentationValidationError("El archivo no es un .pptx valido.")
+    try:
+        import io
+
+        from pptx import Presentation
+
+        Presentation(io.BytesIO(data))
+    except Exception as exc:
+        raise PresentationValidationError(
+            "El archivo no es un .pptx valido."
+        ) from exc
+
+    deck = load_deck(folder=folder)
+    name = save_version_bytes(data, "manual", folder=folder)
+    estado = load_estado(folder=folder)
+    estado.update(
+        {
+            "estado": "ajustado",
+            "version_actual": name,
+            "version_autorizada": None,
+            "hash": source_hash(deck, folder=folder),
+            "generated_at": storage.now(),
+            "authorized_by": None,
+            "authorized_at": None,
+            "desactualizado": False,
+        }
+    )
+    save_estado(estado, folder=folder)
+    folder_obj = storage.get_folder(folder=folder)
+    storage.append_audit(
+        folder_obj, AUDIT_PATH, "version_upload", user=user, detail=name
+    )
+    return {"version": name, "estado": estado}
+
+
 def list_versions(folder=None) -> List[str]:
     folder_obj = storage.get_folder(folder=folder)
     try:

@@ -13,6 +13,7 @@ Rutas:
     GET  /api/dashboard/<rid>      -> dashboard guardado o seed
     POST /api/dashboard/<rid>      -> guardar dashboard (editor)
     GET  /api/deck/versions        -> versiones del deck
+    POST /api/deck/versions        -> subir version PPT editada (editor)
     POST /api/deck/authorize       -> autorizar version (editor)
     GET  /api/correos              -> config de envios (editor)
     POST /api/correos              -> guardar config de envios (editor)
@@ -358,6 +359,23 @@ def register_api_routes(app) -> None:
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "estado": estado})
+
+    @app.post("/api/deck/versions")
+    @require_editor
+    def upload_deck_version():
+        file = request.files.get("file")
+        if file is None or not file.filename:
+            return _error("No se recibio ningun archivo.")
+        _, user = _current_role()
+        try:
+            result = presentations.import_version(
+                file.filename, file.read(), user=user
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+        payload = {"ok": True}
+        payload.update(result)
+        return jsonify(payload)
 
     @app.get("/api/download/<version>")
     @require_editor

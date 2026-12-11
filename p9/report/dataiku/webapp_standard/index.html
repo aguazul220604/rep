@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Banamex | Gestión de Reporte de Incidentes</title>
-  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div class="app-shell">
@@ -266,7 +265,17 @@
     </div>
   </div>
 
-  <script src="/vendor/plotly.js"></script>
-  <script src="/app.js"></script>
+  <script>
+    (function () {
+      if (typeof getWebAppBackendUrl !== "undefined") return;
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "styles.css";
+      document.head.appendChild(link);
+      var script = document.createElement("script");
+      script.src = "app.js";
+      document.body.appendChild(script);
+    })();
+  </script>
 </body>
 </html>

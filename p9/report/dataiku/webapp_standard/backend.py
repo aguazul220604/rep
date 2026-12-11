@@ -150,7 +150,7 @@ def _int_arg(name: str, default: int) -> int:
         raise ValueError("El parametro '{}' debe ser entero.".format(name)) from exc
 
 
-def register_routes(app) -> None:
+def register_static_routes(app) -> None:
     static_files = {
         "/": "index.html",
         "/styles.css": "styles.css",
@@ -166,6 +166,8 @@ def register_routes(app) -> None:
 
         app.add_url_rule(route, endpoint, _view)
 
+
+def register_api_routes(app) -> None:
     @app.get("/vendor/plotly.js")
     def plotly_js():
         try:
@@ -557,7 +559,8 @@ def register_routes(app) -> None:
 
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=None)
-    register_routes(app)
+    register_static_routes(app)
+    register_api_routes(app)
     return app
 
 
@@ -567,6 +570,6 @@ except NameError:
     _dss_app = None
 
 if _dss_app is not None:
-    register_routes(_dss_app)
+    register_api_routes(_dss_app)
 else:
     app = create_app()

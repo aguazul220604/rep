@@ -34,8 +34,37 @@ const enviosState = {
 };
 
 /* --------------------------------------------------------------- Utilidades */
+function backendUrl(path) {
+  if (typeof getWebAppBackendUrl === "function") {
+    return getWebAppBackendUrl(path);
+  }
+  if (window.dataiku && typeof window.dataiku.getWebAppBackendUrl === "function") {
+    return window.dataiku.getWebAppBackendUrl(path);
+  }
+  return path;
+}
+
+let plotlyPromise = null;
+
+function ensurePlotly() {
+  if (window.Plotly) return Promise.resolve();
+  if (!plotlyPromise) {
+    plotlyPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = backendUrl("/vendor/plotly.js");
+      script.onload = () => resolve();
+      script.onerror = () => {
+        plotlyPromise = null;
+        reject(new Error("No se pudo cargar Plotly."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return plotlyPromise;
+}
+
 async function api(url, options = {}) {
-  const response = await fetch(url, { credentials: "same-origin", ...options });
+  const response = await fetch(backendUrl(url), { credentials: "same-origin", ...options });
   let data = null;
   try {
     data = await response.json();
@@ -991,7 +1020,7 @@ async function renderWidgetBody(widget, body, token) {
     } else if (payload.kind === "table") {
       renderTableWidget(body, payload);
     } else {
-      renderFigure(body, payload.figure);
+      await renderFigure(body, payload.figure);
     }
   } catch (error) {
     if (token !== dashState.renderToken) return;
@@ -1048,10 +1077,17 @@ function renderTableWidget(body, payload) {
   body.appendChild(table);
 }
 
-function renderFigure(body, figure) {
+async function renderFigure(body, figure) {
+  try {
+    await ensurePlotly();
+  } catch (error) {
+    body.innerHTML = "";
+    body.appendChild(el("p", "widget-error", error.message));
+    return;
+  }
   if (!window.Plotly) {
     body.innerHTML = "";
-    body.appendChild(el("p", "widget-error", "Plotly no está disponible."));
+    body.appendChild(el("p", "widget-error", "Plotly no estǭ disponible."));
     return;
   }
   body.innerHTML = "";
@@ -1778,7 +1814,7 @@ async function deckRenderElementContent(data, body, surface, token) {
   if (data.tipo === "imagen") {
     const image = document.createElement("img");
     image.className = "deck-image";
-    image.src = data.asset || "";
+    image.src = backendUrl(data.asset || "");
     body.appendChild(image);
     return;
   }
@@ -1828,7 +1864,7 @@ async function deckRenderElementContent(data, body, surface, token) {
       if (token !== deckState.renderToken) return;
       if (payload.kind === "kpi") renderKpi(body, payload);
       else if (payload.kind === "table") renderTableWidget(body, payload);
-      else deckRenderFigure(body, payload.figure, dark);
+      else await deckRenderFigure(body, payload.figure, dark);
     } catch (error) {
       if (token === deckState.renderToken) {
         body.appendChild(el("p", "deck-placeholder", error.message));
@@ -1837,7 +1873,13 @@ async function deckRenderElementContent(data, body, surface, token) {
   }
 }
 
-function deckRenderFigure(body, figure, dark) {
+async function deckRenderFigure(body, figure, dark) {
+  try {
+    await ensurePlotly();
+  } catch (error) {
+    body.appendChild(el("p", "deck-placeholder", error.message));
+    return;
+  }
   if (!window.Plotly) {
     body.appendChild(el("p", "deck-placeholder", "Plotly no disponible."));
     return;
@@ -2379,7 +2421,7 @@ function downloadDeck() {
     return;
   }
   const link = document.createElement("a");
-  link.href = `/api/download/${encodeURIComponent(estado.version_actual)}`;
+  link.href = backendUrl(`/api/download/${encodeURIComponent(estado.version_actual)}`);
   link.download = estado.version_actual;
   document.body.appendChild(link);
   link.click();
@@ -3053,7 +3095,11 @@ function bindShell() {
   });
 }
 
-document.addEventListener("DOMContentLoaded", async () => {
+let panelInitialized = false;
+
+async function initPanel() {
+  if (panelInitialized) return;
+  panelInitialized = true;
   setDate();
   bindShell();
   bindDeckShell();
@@ -3063,4 +3109,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   } catch (error) {
     showError(error.message);
   }
-});
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initPanel);
+} else {
+  initPanel();
+}

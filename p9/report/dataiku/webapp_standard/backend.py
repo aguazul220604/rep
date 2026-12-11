@@ -51,7 +51,7 @@ from reportes_lib.deliveries import DeliveryValidationError, MailDeliveryError
 from reportes_lib.flowgraph import TerminalAmbiguousError
 from reportes_lib.presentations import PresentationValidationError
 
-GRUPO_EDITORES = "INCreport_team"
+GRUPOS_EDITORES = {"INCreport_team", "administrators"}
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -67,7 +67,9 @@ def _browser_identity():
 
 
 def es_editor(info) -> bool:
-    return bool(info) and GRUPO_EDITORES in (info.get("groups") or [])
+    return bool(info) and bool(
+        GRUPOS_EDITORES.intersection(info.get("groups") or [])
+    )
 
 
 def _current_role():

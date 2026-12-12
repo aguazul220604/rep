@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 """Crea o actualiza los scenarios de envio por cadencia en DSS.
 
-Uso (dentro de un notebook/receta con acceso al API de DSS):
+Uso desde terminal / receta:
 
     python scenario_envios_setup.py --project PROJECT_KEY
+
+Uso desde un notebook de DSS (recomendado, sin argparse):
+
+    main(["--project", "PROJECT_KEY", "--dry-run"])   # solo muestra
+    main(["--project", "PROJECT_KEY"])                # crea/actualiza
 
 Cada scenario es un "Custom Python script" que lee `correos.json` en runtime
 y despacha la version autorizada del PPT o el Excel vigente. Los triggers son
@@ -113,12 +118,14 @@ def main(argv=None) -> int:
         action="store_true",
         help="Solo muestra los scenarios que se crearian.",
     )
-    args = parser.parse_args(argv)
+    # parse_known_args ignora argumentos ajenos (p. ej. "-f kernel-xxx.json"
+    # que Jupyter inyecta en sys.argv) en lugar de abortar con SystemExit(2).
+    args, _ = parser.parse_known_args(argv)
 
-    for spec in SCENARIOS:
-        if args.dry_run:
+    if args.dry_run:
+        for spec in SCENARIOS:
             print(
-                "{} -> {} {}x/semana {}:{:02d}".format(
+                "{} -> {} cada {} sem. {}:{:02d}".format(
                     spec["id"],
                     spec["days"],
                     spec.get("repeat_every", 1),
@@ -126,16 +133,18 @@ def main(argv=None) -> int:
                     spec["minute"],
                 )
             )
-            continue
+        return 0
 
-        import dataiku  # type: ignore
+    import dataiku  # type: ignore
 
-        client = dataiku.api_client()
-        project = (
-            client.get_project(args.project)
-            if args.project
-            else client.get_default_project()
-        )
+    client = dataiku.api_client()
+    project = (
+        client.get_project(args.project)
+        if args.project
+        else client.get_default_project()
+    )
+
+    for spec in SCENARIOS:
         scenario = upsert_scenario(project, spec, run_as=args.run_as)
         print("OK {} ({})".format(spec["id"], scenario.id))
 
@@ -143,4 +152,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Solo sale con error si algo fallo; con codigo 0 no lanza SystemExit,
+    # asi el notebook no muestra "An exception has occurred".
+    rc = main()
+    if rc:
+        raise SystemExit(rc)

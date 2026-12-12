@@ -17,12 +17,18 @@ const dashState = {
   rid: null,
   dashboard: null,
   columns: [],
-  filterOptions: {},
   selectedColumns: null,
-  filters: { values: {}, dates: {}, search: "" },
+  search: "",
+  chartEditId: null,
   table: { page: 1, page_size: 25, sort: null, dir: "asc", total: 0, pages: 1 },
   dirty: false,
   renderToken: 0,
+  activePageId: null,
+  studioOpen: false,
+  selectedWidgetId: null,
+  inspectorTab: "datos",
+  history: [],
+  future: [],
 };
 
 const enviosState = {
@@ -183,8 +189,6 @@ async function loadSections() {
   renderNavReports();
   renderGrid();
   updateFooterButton();
-  const footerRole = document.getElementById("footer-role");
-  footerRole.textContent = isEditor() ? "Modo editor" : "Modo lectura";
   const enviosNav = document.querySelector('[data-nav="envios"]');
   if (enviosNav) enviosNav.hidden = !isEditor();
   if (state.view === "pre-dashboard") renderPreDashboard();
@@ -723,24 +727,52 @@ function showView(name) {
   state.view = name;
 }
 
-function currentFilters() {
-  return {
-    values: dashState.filters.values,
-    dates: dashState.filters.dates,
-  };
+function activePage() {
+  if (!dashState.dashboard || !Array.isArray(dashState.dashboard.pages)) {
+    return null;
+  }
+  const pages = dashState.dashboard.pages;
+  if (!pages.length) {
+    pages.push({ id: "p1", titulo: "Resumen", widgets: [] });
+  }
+  let page = pages.find((item) => item.id === dashState.activePageId);
+  if (!page) {
+    page = pages[0];
+    dashState.activePageId = page.id;
+  }
+  if (!Array.isArray(page.widgets)) page.widgets = [];
+  return page;
 }
 
 function dashboardWidgets() {
-  if (!dashState.dashboard || !Array.isArray(dashState.dashboard.pages)) {
-    return [];
-  }
-  const page = dashState.dashboard.pages[0];
-  if (!page || !Array.isArray(page.widgets)) return [];
-  return page.widgets;
+  const page = activePage();
+  return page ? page.widgets : [];
 }
 
 function widgetById(id) {
   return dashboardWidgets().find((widget) => widget.id === id);
+}
+
+function isStaticWidget(widget) {
+  return (
+    widget &&
+    ["text", "title", "divider", "shape"].indexOf(widget.tipo) >= 0
+  );
+}
+
+function isDataWidget(widget) {
+  return (
+    widget &&
+    ["chart", "kpi", "table"].indexOf(widget.tipo) >= 0
+  );
+}
+
+function uniqueWidgetId() {
+  return (
+    "w" +
+    Date.now().toString(36) +
+    Math.random().toString(36).slice(2, 6)
+  );
 }
 
 function applyGridStyle(node, grid) {
@@ -754,8 +786,8 @@ async function openDashboard(rid) {
   dashState.dashboard = null;
   dashState.columns = [];
   dashState.selectedColumns = null;
-  dashState.filterOptions = {};
-  dashState.filters = { values: {}, dates: {}, search: "" };
+  dashState.search = "";
+  dashState.chartEditId = null;
   dashState.table = {
     page: 1,
     page_size: 25,
@@ -765,17 +797,29 @@ async function openDashboard(rid) {
     pages: 1,
   };
   dashState.dirty = false;
+  dashState.activePageId = null;
+  dashState.studioOpen = false;
+  dashState.selectedWidgetId = null;
+  dashState.inspectorTab = "datos";
+  dashState.history = [];
+  dashState.future = [];
+  const studioOverlay = document.getElementById("studio-overlay");
+  if (studioOverlay) studioOverlay.hidden = true;
+  document.body.classList.remove("studio-open");
   document.getElementById("dash-report-id").textContent = section
     ? section.nombre || rid
     : rid;
-  document.getElementById("btn-save-dashboard").hidden = !isEditor();
-  document.getElementById("btn-add-chart").hidden = !isEditor();
+  document.getElementById("btn-save-dashboard").hidden = true;
+  document.getElementById("btn-add-chart").hidden = true;
+  const editButton = document.getElementById("btn-edit-dashboard");
+  if (editButton) editButton.hidden = !isEditor();
   document.getElementById("table-search").value = "";
   document.getElementById("table-page-size").value = "25";
   showView("dashboard");
   try {
     const data = await api(`/api/dashboard/${rid}`);
     dashState.dashboard = data.dashboard;
+    activePage();
     await loadTable(1);
     renderDashboard();
   } catch (error) {
@@ -793,16 +837,14 @@ async function loadTable(page) {
     params.set("sort", dashState.table.sort);
     params.set("dir", dashState.table.dir);
   }
-  if (dashState.filters.search) {
-    params.set("search", dashState.filters.search);
+  if (dashState.search) {
+    params.set("search", dashState.search);
   }
   if (dashState.selectedColumns && dashState.selectedColumns.length) {
     params.set("columns", dashState.selectedColumns.join(","));
   }
-  params.set("filters", JSON.stringify(currentFilters()));
   const data = await api(`/api/table/${dashState.rid}?${params.toString()}`);
   dashState.columns = data.columns || [];
-  dashState.filterOptions = data.filter_options || {};
   if (dashState.selectedColumns && dashState.selectedColumns.length) {
     const available = new Set(dashState.columns.map((column) => column.name));
     const valid = dashState.selectedColumns.filter((name) => available.has(name));
@@ -816,15 +858,15 @@ async function loadTable(page) {
   dashState.table.pages = data.pages || 1;
   dashState.table.total = data.total || 0;
   renderTable(data);
-  renderFilters();
   renderColumnList();
   return data;
 }
 
-function formatCell(value) {
+function formatCell(value, formato) {
   if (value === null || value === undefined) return "—";
   if (typeof value === "boolean") return value ? "Sí" : "No";
   if (typeof value === "number") {
+    if (formato) return formatNumber(value, formato);
     return value.toLocaleString("es-MX", { maximumFractionDigits: 2 });
   }
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
@@ -887,94 +929,29 @@ function renderTable(data) {
   }
   table.appendChild(tbody);
 
-  document.getElementById("table-info").textContent = `${data.total.toLocaleString(
-    "es-MX"
-  )} registros`;
+  const info = document.getElementById("table-info");
+  const badge = document.getElementById("table-sample");
+  const matches = Number(data.total) || 0;
+  const sampleSize = Number(data.sample_size) || matches;
+  const datasetTotal = Number(data.dataset_total) || 0;
+  const fmt = (value) => Number(value || 0).toLocaleString("es-MX");
+  if (data.is_sample) {
+    if (badge) badge.hidden = false;
+    const base = datasetTotal
+      ? `Muestra de ${fmt(sampleSize)} de ${fmt(datasetTotal)} registros`
+      : `Muestra de ${fmt(sampleSize)} registros`;
+    info.textContent = dashState.search
+      ? `${base} · ${fmt(matches)} coincidencias`
+      : base;
+  } else {
+    if (badge) badge.hidden = true;
+    info.textContent = `${fmt(matches)} registros`;
+  }
   document.getElementById("table-page-label").textContent = `Página ${
     data.page
   } de ${data.pages}`;
   document.getElementById("table-prev").disabled = data.page <= 1;
   document.getElementById("table-next").disabled = data.page >= data.pages;
-}
-
-function renderFilters() {
-  const container = document.getElementById("dash-filters");
-  container.innerHTML = "";
-  const filters = (dashState.dashboard && dashState.dashboard.global_filters) || [];
-  if (filters.length === 0) {
-    container.appendChild(el("span", "dash-hint", "Sin filtros configurados."));
-    return;
-  }
-
-  filters.forEach((filter) => {
-    const field = filter.field;
-    if (!field) return;
-    const wrapper = el("div", "filter");
-    wrapper.appendChild(el("label", "filter-label", field));
-    const meta = dashState.columns.find((column) => column.name === field);
-    if (filter.tipo === "date_range" || (meta && meta.kind === "date")) {
-      const values = dashState.filters.dates[field] || {};
-      const from = document.createElement("input");
-      from.type = "date";
-      from.value = values.from || "";
-      from.addEventListener("change", () => {
-        dashState.filters.dates[field] = {
-          from: from.value,
-          to: (dashState.filters.dates[field] || {}).to || "",
-        };
-        refreshDashboardData();
-      });
-      const to = document.createElement("input");
-      to.type = "date";
-      to.value = values.to || "";
-      to.addEventListener("change", () => {
-        dashState.filters.dates[field] = {
-          from: (dashState.filters.dates[field] || {}).from || "",
-          to: to.value,
-        };
-        refreshDashboardData();
-      });
-      const row = el("div", "filter-dates");
-      row.appendChild(from);
-      row.appendChild(to);
-      wrapper.appendChild(row);
-    } else {
-      const options = dashState.filterOptions[field] || [];
-      const select = document.createElement("select");
-      select.multiple = true;
-      select.size = Math.min(4, Math.max(2, options.length || 2));
-      const selected = dashState.filters.values[field] || [];
-      options.forEach((value) => {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = value;
-        option.selected = selected.includes(value);
-        select.appendChild(option);
-      });
-      select.addEventListener("change", () => {
-        const values = Array.from(select.selectedOptions).map(
-          (option) => option.value
-        );
-        if (values.length) {
-          dashState.filters.values[field] = values;
-        } else {
-          delete dashState.filters.values[field];
-        }
-        refreshDashboardData();
-      });
-      wrapper.appendChild(select);
-    }
-    container.appendChild(wrapper);
-  });
-
-  const clear = el("button", "btn btn--ghost btn--sm", "Limpiar filtros");
-  clear.type = "button";
-  clear.addEventListener("click", () => {
-    dashState.filters = { values: {}, dates: {}, search: "" };
-    document.getElementById("table-search").value = "";
-    refreshDashboardData();
-  });
-  container.appendChild(clear);
 }
 
 function renderColumnList() {
@@ -1005,16 +982,86 @@ function renderColumnList() {
 
 function renderDashboard() {
   if (!dashState.dashboard) return;
+  activePage();
   document.getElementById("dash-report-id").textContent =
     (sectionById(dashState.rid) || {}).nombre || dashState.rid;
-  document.getElementById("btn-save-dashboard").hidden = !isEditor();
-  document.getElementById("btn-add-chart").hidden = !isEditor();
-  renderFilters();
+  const saveButton = document.getElementById("btn-save-dashboard");
+  if (saveButton) saveButton.hidden = true;
+  const addButton = document.getElementById("btn-add-chart");
+  if (addButton) addButton.hidden = true;
+  const editButton = document.getElementById("btn-edit-dashboard");
+  if (editButton) editButton.hidden = !isEditor();
+  const toolbar = document.querySelector(".dash-toolbar");
+  if (toolbar) toolbar.hidden = !isEditor();
+  renderPages();
   renderColumnList();
+  renderSchemaWarning();
   renderWidgets();
 }
 
+function renderPages() {
+  const container = document.getElementById("dash-pages");
+  if (!container) return;
+  container.innerHTML = "";
+  const pages = (dashState.dashboard && dashState.dashboard.pages) || [];
+  if (pages.length <= 1) return;
+  pages.forEach((page) => {
+    const button = el("button", "dash-page-tab", page.titulo || page.id);
+    button.type = "button";
+    if (page.id === dashState.activePageId) {
+      button.classList.add("is-active");
+    }
+    button.addEventListener("click", () => {
+      dashState.activePageId = page.id;
+      dashState.selectedWidgetId = null;
+      if (dashState.studioOpen) {
+        renderStudioPages();
+        renderStudioWidgets();
+        renderStudioInspector();
+      } else {
+        renderDashboard();
+      }
+    });
+    container.appendChild(button);
+  });
+}
+
+function missingWidgetColumns() {
+  const available = new Set(dashState.columns.map((column) => column.name));
+  const keys = ["x", "y", "color", "field", "measure"];
+  const missing = new Set();
+  dashboardWidgets().forEach((widget) => {
+    const spec = widget.spec || {};
+    keys.forEach((key) => {
+      const value = spec[key];
+      if (value && !available.has(value)) missing.add(value);
+    });
+  });
+  return Array.from(missing);
+}
+
+function renderSchemaWarning() {
+  const node = document.getElementById("dash-warning");
+  if (!node) return;
+  const missing = missingWidgetColumns();
+  if (!missing.length) {
+    node.hidden = true;
+    node.textContent = "";
+    return;
+  }
+  node.hidden = false;
+  node.textContent = `Atención: el layout referencia columnas que ya no existen en el dataset terminal: ${missing.join(
+    ", "
+  )}. Ajusta o elimina esos widgets.`;
+}
+
 function widgetTitle(widget) {
+  const styleTitle =
+    widget.style && widget.style.titulo ? widget.style.titulo.texto : "";
+  if (styleTitle) return styleTitle;
+  if (widget.tipo === "title") return widget.texto || "T\u00edtulo";
+  if (widget.tipo === "divider") return "Divisor";
+  if (widget.tipo === "shape") return "Forma";
   const spec = widget.spec || {};
   if (widget.tipo === "kpi") return spec.label || spec.titulo || "KPI";
   if (widget.tipo === "chart") {
@@ -1028,26 +1075,63 @@ function widgetTitle(widget) {
   return "Texto";
 }
 
-function renderWidgets() {
-  const container = document.getElementById("widget-grid");
+function widgetSpec(widget) {
+  const spec = Object.assign({}, widget.spec || {});
+  if (widget.tipo === "kpi" || widget.tipo === "table") {
+    spec.tipo = widget.tipo;
+  }
+  return spec;
+}
+
+async function renderWidgetPayload(widget, body, payload) {
+  if (!payload) {
+    body.innerHTML = "";
+    body.appendChild(el("p", "widget-error", "Sin datos para este widget."));
+    return;
+  }
+  if (widget.tipo === "kpi" || payload.kind === "kpi") {
+    renderKpi(body, payload, widget.formato);
+  } else if (payload.kind === "table") {
+    renderTableWidget(body, payload, widget.formato);
+  } else {
+    await renderFigure(body, payload.figure);
+  }
+}
+
+async function renderWidgetNodes(container, options = {}) {
+  if (!container) return;
+  const editable = options.editable === true;
+  const studio = options.studio === true;
   container.innerHTML = "";
   const widgets = dashboardWidgets();
   const token = ++dashState.renderToken;
   if (!widgets.length) {
     container.appendChild(
-      el("p", "widget-empty", "Aún no se han añadido widgets. Pueden incorporarse mediante “Añadir gráfico”.")
+      el(
+        "p",
+        "widget-empty",
+        "Aún no se han añadido widgets. Usa “Editar dashboard” para incorporar elementos."
+      )
     );
     return;
   }
 
+  const bodies = new Map();
   widgets.forEach((widget) => {
     const node = el("article", "widget");
     node.dataset.widgetId = widget.id;
     applyGridStyle(node, widget.grid);
+    if (widget.z !== undefined && widget.z !== null) {
+      node.style.zIndex = String(widget.z);
+    }
+    if (widget.locked) node.classList.add("is-locked");
+    if (studio && widget.id === dashState.selectedWidgetId) {
+      node.classList.add("is-selected");
+    }
 
     const head = el("div", "widget-head");
     head.appendChild(el("span", "widget-title", widgetTitle(widget)));
-    if (isEditor()) {
+    if (editable) {
       const actions = el("div", "widget-actions");
       const settings = el("button", "icon-btn", "⚙");
       settings.type = "button";
@@ -1061,33 +1145,157 @@ function renderWidgets() {
       actions.appendChild(remove);
       head.appendChild(actions);
     }
-    node.appendChild(head);
+    if (!isStaticWidget(widget)) {
+      node.appendChild(head);
+    }
 
     const body = el("div", "widget-body");
     node.appendChild(body);
+    bodies.set(widget.id, body);
+    applyWidgetCardStyle(node, widget);
 
-    if (isEditor()) {
+    if (editable) {
       ["se", "e", "s"].forEach((direction) => {
         const handle = el("span", `resize-handle resize-${direction}`);
         handle.dataset.dir = direction;
         node.appendChild(handle);
       });
-      bindWidgetInteractions(node, widget);
+      bindWidgetInteractions(node, widget, { studio });
+    }
+
+    if (isStaticWidget(widget)) {
+      renderStaticWidget(widget, body);
+    }
+    if (studio) {
+      node.addEventListener("pointerdown", () => selectWidget(widget.id));
     }
 
     container.appendChild(node);
-    renderWidgetBody(widget, body, token);
+  });
+
+  const chartWidgets = widgets.filter(isDataWidget);
+  if (!chartWidgets.length) return;
+
+  const request = chartWidgets.map((widget) => ({
+    id: widget.id,
+    tipo: widget.tipo,
+    spec: widgetSpec(widget),
+  }));
+  try {
+    const data = await api(`/api/dashboard/${dashState.rid}/charts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ widgets: request }),
+    });
+    if (token !== dashState.renderToken) return;
+    const results = data.results || {};
+    await Promise.all(
+      chartWidgets.map(async (widget) => {
+        const body = bodies.get(widget.id);
+        if (!body) return;
+        const result = results[widget.id];
+        if (!result || !result.ok) {
+          body.innerHTML = "";
+          body.appendChild(
+            el(
+              "p",
+              "widget-error",
+              (result && result.error) || "No se pudo calcular el widget."
+            )
+          );
+          return;
+        }
+        await renderWidgetPayload(widget, body, result.payload);
+      })
+    );
+  } catch (error) {
+    if (token !== dashState.renderToken) return;
+    await Promise.all(
+      chartWidgets.map((widget) =>
+        renderWidgetBody(widget, bodies.get(widget.id), token)
+      )
+    );
+  }
+}
+
+async function renderWidgets() {
+  if (dashState.studioOpen) {
+    await renderStudioWidgets();
+    return;
+  }
+  await renderWidgetNodes(document.getElementById("widget-grid"), {
+    editable: false,
   });
 }
 
+async function renderStudioWidgets() {
+  await renderWidgetNodes(document.getElementById("studio-grid"), {
+    editable: true,
+    studio: true,
+  });
+}
+
+function applyWidgetCardStyle(node, widget) {
+  const style = widget.style || {};
+  if (style.background) {
+    node.style.background = style.background;
+  }
+  const body = node.querySelector(".widget-body");
+  if (body && typeof style.padding === "number") {
+    body.style.padding = `${style.padding}px`;
+  }
+  if (style.border) {
+    const border = style.border;
+    if (border.color && border.width) {
+      node.style.border = `${border.width}px solid ${border.color}`;
+    } else if (border.width === 0) {
+      node.style.border = "0";
+    }
+    if (typeof border.radius === "number") {
+      node.style.borderRadius = `${border.radius}px`;
+    }
+  }
+}
+
+function renderStaticWidget(widget, body) {
+  body.innerHTML = "";
+  const style = widget.style || {};
+  const shape = style.shape || {};
+  if (widget.tipo === "divider") {
+    const line = el("div", "widget-divider");
+    line.style.borderTop = `${shape.thickness || 2}px solid ${
+      shape.fill || "#7fafbc"
+    }`;
+    body.appendChild(line);
+    return;
+  }
+  if (widget.tipo === "shape") {
+    const box = el("div", "widget-shape");
+    box.style.background = shape.fill || "#0e6b72";
+    body.appendChild(box);
+    return;
+  }
+  const isTitle = widget.tipo === "title";
+  const block = el(
+    isTitle ? "h3" : "p",
+    isTitle ? "widget-static-title" : "widget-static-text"
+  );
+  block.textContent = widget.texto || "";
+  const titulo = style.titulo || {};
+  const align = style.align || titulo.align || "left";
+  block.style.textAlign = align;
+  if (titulo.size) block.style.fontSize = `${titulo.size}px`;
+  if (titulo.color) block.style.color = titulo.color;
+  if (titulo.weight) block.style.fontWeight = String(titulo.weight);
+  if (!isTitle) block.style.whiteSpace = "pre-wrap";
+  body.appendChild(block);
+}
+
 async function renderWidgetBody(widget, body, token) {
+  if (!body) return;
   if (widget.tipo === "text") {
     body.textContent = widget.texto || "";
     return;
-  }
-  const spec = Object.assign({}, widget.spec || {});
-  if (widget.tipo === "kpi" || widget.tipo === "table") {
-    spec.tipo = widget.tipo;
   }
   try {
     const payload = await api("/api/chart", {
@@ -1095,18 +1303,11 @@ async function renderWidgetBody(widget, body, token) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         rid: dashState.rid,
-        spec,
-        filters: currentFilters(),
+        spec: widgetSpec(widget),
       }),
     });
     if (token !== dashState.renderToken) return;
-    if (widget.tipo === "kpi" || payload.kind === "kpi") {
-      renderKpi(body, payload);
-    } else if (payload.kind === "table") {
-      renderTableWidget(body, payload);
-    } else {
-      await renderFigure(body, payload.figure);
-    }
+    await renderWidgetPayload(widget, body, payload);
   } catch (error) {
     if (token !== dashState.renderToken) return;
     body.innerHTML = "";
@@ -1114,23 +1315,32 @@ async function renderWidgetBody(widget, body, token) {
   }
 }
 
-function formatNumber(value) {
+function formatNumber(value, formato) {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return String(value);
-  const options = Number.isInteger(numeric)
-    ? { maximumFractionDigits: 0 }
-    : { maximumFractionDigits: 2 };
-  return numeric.toLocaleString("es-MX", options);
+  const options =
+    formato && Number.isInteger(Number(formato.decimales))
+      ? {
+          minimumFractionDigits: Number(formato.decimales),
+          maximumFractionDigits: Number(formato.decimales),
+        }
+      : Number.isInteger(numeric)
+        ? { maximumFractionDigits: 0 }
+        : { maximumFractionDigits: 2 };
+  if (formato && formato.miles === false) options.useGrouping = false;
+  const text = numeric.toLocaleString("es-MX", options);
+  if (!formato) return text;
+  return `${formato.prefijo || ""}${text}${formato.sufijo || ""}`;
 }
 
-function renderKpi(body, payload) {
+function renderKpi(body, payload, formato) {
   body.innerHTML = "";
-  body.appendChild(el("div", "kpi-value", formatNumber(payload.value)));
+  body.appendChild(el("div", "kpi-value", formatNumber(payload.value, formato)));
   body.appendChild(el("div", "kpi-label", payload.label || ""));
 }
 
-function renderTableWidget(body, payload) {
+function renderTableWidget(body, payload, formato) {
   body.innerHTML = "";
   const rows = payload.rows || [];
   if (!rows.length) {
@@ -1153,7 +1363,7 @@ function renderTableWidget(body, payload) {
     const row = document.createElement("tr");
     columns.forEach((name) => {
       const cell = document.createElement("td");
-      cell.textContent = formatCell(record[name]);
+      cell.textContent = formatCell(record[name], formato);
       row.appendChild(cell);
     });
     tbody.appendChild(row);
@@ -1216,11 +1426,21 @@ function resolveMovedWidget(widgets, movedId) {
   }
 }
 
-function bindWidgetInteractions(node, widget) {
+function bindWidgetInteractions(node, widget, options = {}) {
   const head = node.querySelector(".widget-head");
   if (head) {
     head.addEventListener("pointerdown", (event) => {
       if (event.target.closest("button")) return;
+      startWidgetDrag(event, node, widget, "move");
+    });
+  } else if (options.studio) {
+    node.addEventListener("pointerdown", (event) => {
+      if (
+        event.target.closest("button") ||
+        event.target.closest(".resize-handle")
+      ) {
+        return;
+      }
       startWidgetDrag(event, node, widget, "move");
     });
   }
@@ -1235,7 +1455,8 @@ function bindWidgetInteractions(node, widget) {
 function startWidgetDrag(event, node, widget, direction) {
   if (event.button !== undefined && event.button !== 0) return;
   event.preventDefault();
-  const grid = document.getElementById("widget-grid");
+  const grid =
+    node.closest(".widget-grid") || document.getElementById("widget-grid");
   const rect = grid.getBoundingClientRect();
   const gap = 12;
   const columnStep = (rect.width + gap) / GRID_COLUMNS;
@@ -1273,10 +1494,12 @@ function startWidgetDrag(event, node, widget, direction) {
     document.removeEventListener("pointermove", onMove);
     document.removeEventListener("pointerup", onUp);
     node.classList.remove("is-dragging");
+    dashPushHistory();
     widget.grid = Object.assign({}, current);
     resolveMovedWidget(dashboardWidgets(), widget.id);
     markDirty();
     renderWidgets();
+    renderStudioInspector();
   };
 
   document.addEventListener("pointermove", onMove);
@@ -1305,11 +1528,13 @@ function nextGridPosition(widgets, width, height) {
 
 function markDirty() {
   dashState.dirty = true;
+  const studioSave = document.getElementById("studio-save");
+  if (studioSave) studioSave.classList.add("is-dirty");
   const button = document.getElementById("btn-save-dashboard");
-  if (isEditor()) button.hidden = false;
+  if (button && !dashState.studioOpen && isEditor()) button.hidden = false;
 }
 
-async function saveDashboard() {
+async function saveDashboard(silent) {
   if (!isEditor() || !dashState.dashboard) return;
   const payload = JSON.parse(JSON.stringify(dashState.dashboard));
   delete payload.persisted;
@@ -1321,38 +1546,68 @@ async function saveDashboard() {
     });
     dashState.dashboard = data.dashboard;
     dashState.dirty = false;
-    refreshDashboardData();
-    showModal({
-      title: "Cambios guardados",
-      body: "Los cambios se guardaron correctamente.",
-      actions: [{ label: "Cerrar", className: "btn--danger", onClick: closeModal }],
-    });
+    const studioSave = document.getElementById("studio-save");
+    if (studioSave) studioSave.classList.remove("is-dirty");
+    activePage();
+    renderPages();
+    if (dashState.studioOpen) {
+      renderStudioPages();
+      renderStudioWidgets();
+      renderStudioInspector();
+    } else {
+      refreshDashboardData();
+    }
+    if (!silent) {
+      showModal({
+        title: "Cambios guardados",
+        body: "Los cambios se guardaron correctamente.",
+        actions: [
+          { label: "Cerrar", className: "btn--danger", onClick: closeModal },
+        ],
+      });
+    }
+    return true;
   } catch (error) {
     showError(error.message);
+    return false;
   }
 }
 
 async function refreshDashboardData() {
   try {
     await loadTable(1);
+    renderSchemaWarning();
     renderWidgets();
   } catch (error) {
     showError(error.message);
   }
 }
 
-function columnOptions() {
+function columnOptions(selected) {
   return dashState.columns
-    .map(
-      (column) =>
-        `<option value="${escapeAttr(column.name)}">${escapeAttr(
-          column.name
-        )} (${escapeAttr(column.kind)})</option>`
-    )
+    .map((column) => {
+      const isSelected = selected && column.name === selected;
+      return `<option value="${escapeAttr(column.name)}"${
+        isSelected ? " selected" : ""
+      }>${escapeAttr(column.name)} (${escapeAttr(column.kind)})</option>`;
+    })
     .join("");
 }
 
-function chartFormHtml() {
+function chartFormHtml(spec) {
+  const current = spec || {};
+  const selectedType = current.tipo || "bar";
+  const selectedAgg = current.agg || "count";
+  const x = current.x || "";
+  const y = current.y || current.field || "";
+  const color = current.color || "";
+  const title = current.titulo || current.label || "";
+  const subtitle = current.subtitulo || "";
+  const top = current.top_n || "";
+  const order = current.orden || "";
+  const colorBase = current.color_base || "#E1251B";
+  const legend = current.leyenda === true;
+  const labels = current.etiquetas !== false;
   const types = [
     ["bar", "Barras"],
     ["bar_stacked", "Barras apiladas"],
@@ -1371,16 +1626,53 @@ function chartFormHtml() {
   const aggs = ["count", "sum", "avg", "min", "max", "median", "nunique"];
   return `<div class="chart-form">
     <label>Tipo<select id="chart-type">${types
-      .map(([value, label]) => `<option value="${value}">${label}</option>`)
+      .map(
+        ([value, label]) =>
+          `<option value="${value}"${
+            value === selectedType ? " selected" : ""
+          }>${label}</option>`
+      )
       .join("")}</select></label>
-    <label>Título<input id="chart-title" type="text" placeholder="Título del widget"></label>
-    <label>Eje X<select id="chart-x"><option value="">(ninguno)</option>${columnOptions()}</select></label>
-    <label>Medida / Y<select id="chart-y"><option value="">(ninguno)</option>${columnOptions()}</select></label>
-    <label>Color / serie<select id="chart-color"><option value="">(ninguno)</option>${columnOptions()}</select></label>
+    <label>Título<input id="chart-title" type="text" placeholder="Título del widget" value="${escapeAttr(
+      title
+    )}"></label>
+    <label>Subtítulo<input id="chart-subtitle" type="text" placeholder="Opcional" value="${escapeAttr(
+      subtitle
+    )}"></label>
+    <label>Eje X<select id="chart-x"><option value="">(ninguno)</option>${columnOptions(
+      x
+    )}</select></label>
+    <label>Medida / Y<select id="chart-y"><option value="">(ninguno)</option>${columnOptions(
+      y
+    )}</select></label>
+    <label>Color / serie<select id="chart-color"><option value="">(ninguno)</option>${columnOptions(
+      color
+    )}</select></label>
     <label>Agregación<select id="chart-agg">${aggs
-      .map((value) => `<option value="${value}">${value}</option>`)
+      .map(
+        (value) =>
+          `<option value="${value}"${
+            value === selectedAgg ? " selected" : ""
+          }>${value}</option>`
+      )
       .join("")}</select></label>
-    <label>Top N<input id="chart-top" type="number" min="1" max="50" placeholder="Opcional"></label>
+    <label>Top N<input id="chart-top" type="number" min="1" max="50" placeholder="Opcional" value="${escapeAttr(
+      top
+    )}"></label>
+    <label>Orden<select id="chart-order">
+      <option value="">Automático</option>
+      <option value="asc"${order === "asc" ? " selected" : ""}>Ascendente</option>
+      <option value="desc"${order === "desc" ? " selected" : ""}>Descendente</option>
+    </select></label>
+    <label>Color base<input id="chart-base-color" type="color" value="${escapeAttr(
+      colorBase
+    )}"></label>
+    <label class="chart-check"><input id="chart-legend" type="checkbox"${
+      legend ? " checked" : ""
+    }> Mostrar leyenda</label>
+    <label class="chart-check"><input id="chart-labels" type="checkbox"${
+      labels ? " checked" : ""
+    }> Mostrar etiquetas</label>
     <div id="chart-preview" class="chart-preview">Seleccionar las opciones y oprimir “Previsualizar”.</div>
   </div>`;
 }
@@ -1390,11 +1682,20 @@ function readChartForm() {
     const node = document.getElementById(id);
     return node ? node.value : "";
   };
+  const checked = (id) => {
+    const node = document.getElementById(id);
+    return node ? node.checked : false;
+  };
   const tipo = value("chart-type") || "bar";
   const spec = {
     tipo,
     agg: value("chart-agg") || "count",
     titulo: value("chart-title").trim(),
+    subtitulo: value("chart-subtitle").trim(),
+    orden: value("chart-order") || null,
+    color_base: value("chart-base-color") || null,
+    leyenda: checked("chart-legend"),
+    etiquetas: checked("chart-labels"),
   };
   const x = value("chart-x");
   const y = value("chart-y");
@@ -1404,6 +1705,11 @@ function readChartForm() {
     spec.field = y || null;
     spec.label = spec.titulo || null;
     delete spec.titulo;
+    delete spec.subtitulo;
+    delete spec.orden;
+    delete spec.color_base;
+    delete spec.leyenda;
+    delete spec.etiquetas;
   } else {
     spec.x = x || null;
     spec.y = y || null;
@@ -1425,7 +1731,6 @@ async function previewChart() {
       body: JSON.stringify({
         rid: dashState.rid,
         spec,
-        filters: currentFilters(),
       }),
     });
     preview.innerHTML = "";
@@ -1466,18 +1771,36 @@ function confirmAddChart() {
   }
   const widgets = dashboardWidgets();
   const isKpi = spec.tipo === "kpi";
+  if (dashState.chartEditId) {
+    const widget = widgetById(dashState.chartEditId);
+    if (widget) {
+      dashPushHistory();
+      widget.tipo = isKpi ? "kpi" : "chart";
+      widget.spec = spec;
+      dashState.chartEditId = null;
+      dashState.selectedWidgetId = widget.id;
+      closeModal();
+      markDirty();
+      renderWidgets();
+      renderStudioInspector();
+      return;
+    }
+  }
   const width = isKpi ? 3 : 6;
   const height = isKpi ? 2 : 4;
   const widget = {
-    id: `w${Date.now().toString(36)}`,
+    id: uniqueWidgetId(),
     tipo: isKpi ? "kpi" : "chart",
     grid: nextGridPosition(widgets, width, height),
     spec,
   };
+  dashPushHistory();
   widgets.push(widget);
+  dashState.selectedWidgetId = widget.id;
   closeModal();
   markDirty();
   renderWidgets();
+  renderStudioInspector();
 }
 
 function openAddChart() {
@@ -1486,10 +1809,11 @@ function openAddChart() {
     showError("Primero se debe ejecutar el reporte para obtener las columnas.");
     return;
   }
+  dashState.chartEditId = null;
   showModal({
     title: "Añadir gráfico",
     html: true,
-    body: chartFormHtml(),
+    body: chartFormHtml(null),
     actions: [
       { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
       { label: "Previsualizar", className: "btn--ghost", onClick: previewChart },
@@ -1498,10 +1822,54 @@ function openAddChart() {
   });
 }
 
+function openEditChart(widget) {
+  if (!isEditor() || !widget) return;
+  dashState.chartEditId = widget.id;
+  showModal({
+    title: "Editar gráfica",
+    html: true,
+    body: chartFormHtml(widget.spec || {}),
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      { label: "Previsualizar", className: "btn--ghost", onClick: previewChart },
+      { label: "Guardar", className: "btn--danger", onClick: confirmAddChart },
+    ],
+  });
+}
+
 function openWidgetSettings(id) {
   const widget = widgetById(id);
   if (!widget) return;
   const grid = widget.grid;
+  const actions = [];
+  if (widget.tipo === "chart" || widget.tipo === "kpi") {
+    actions.push({
+      label: "Editar gráfica",
+      className: "btn--ghost",
+      onClick: () => {
+        closeModal();
+        openEditChart(widget);
+      },
+    });
+  }
+  actions.push(
+    {
+      label: "Eliminar",
+      className: "btn--ghost",
+      onClick: () => deleteWidget(id),
+    },
+    {
+      label: "Duplicar",
+      className: "btn--ghost",
+      onClick: () => duplicateWidget(id),
+    },
+    { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+    {
+      label: "Guardar",
+      className: "btn--danger",
+      onClick: () => saveWidgetSettings(id),
+    }
+  );
   showModal({
     title: "Ajustes del widget",
     html: true,
@@ -1511,24 +1879,7 @@ function openWidgetSettings(id) {
       <label>Ancho<input id="grid-w" type="number" min="1" max="12" value="${grid.w}"></label>
       <label>Alto<input id="grid-h" type="number" min="1" max="40" value="${grid.h}"></label>
     </div>`,
-    actions: [
-      {
-        label: "Eliminar",
-        className: "btn--ghost",
-        onClick: () => deleteWidget(id),
-      },
-      {
-        label: "Duplicar",
-        className: "btn--ghost",
-        onClick: () => duplicateWidget(id),
-      },
-      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
-      {
-        label: "Guardar",
-        className: "btn--danger",
-        onClick: () => saveWidgetSettings(id),
-      },
-    ],
+    actions,
   });
 }
 
@@ -1544,33 +1895,1112 @@ function saveWidgetSettings(id) {
   const y = Math.max(0, number("grid-y", widget.grid.y));
   const w = Math.max(1, Math.min(number("grid-w", widget.grid.w), GRID_COLUMNS - x));
   const h = Math.max(1, number("grid-h", widget.grid.h));
+  dashPushHistory();
   widget.grid = { x, y, w, h };
   resolveMovedWidget(dashboardWidgets(), id);
   closeModal();
   markDirty();
   renderWidgets();
+  renderStudioInspector();
 }
 
 function duplicateWidget(id) {
   const widget = widgetById(id);
   if (!widget) return;
   const copy = JSON.parse(JSON.stringify(widget));
-  copy.id = `w${Date.now().toString(36)}`;
+  copy.id = uniqueWidgetId();
   copy.grid = nextGridPosition(dashboardWidgets(), copy.grid.w, copy.grid.h);
+  dashPushHistory();
   dashboardWidgets().push(copy);
+  dashState.selectedWidgetId = copy.id;
   closeModal();
   markDirty();
   renderWidgets();
+  renderStudioInspector();
 }
 
 function deleteWidget(id) {
   const widgets = dashboardWidgets();
   const index = widgets.findIndex((widget) => widget.id === id);
   if (index < 0) return;
+  dashPushHistory();
   widgets.splice(index, 1);
+  if (dashState.selectedWidgetId === id) {
+    dashState.selectedWidgetId = null;
+  }
   closeModal();
   markDirty();
   renderWidgets();
+  renderStudioInspector();
+}
+
+/* --------------------------------------------------------- Dashboard Studio */
+const STUDIO_CHART_TYPES = [
+  ["bar", "Barras"],
+  ["bar_stacked", "Barras apiladas"],
+  ["bar_100", "Barras 100%"],
+  ["bar_horizontal", "Barras horizontales"],
+  ["line", "Línea"],
+  ["area", "Área"],
+  ["pie", "Pastel"],
+  ["doughnut", "Dona"],
+  ["scatter", "Dispersión"],
+  ["histogram", "Histograma"],
+  ["box", "Caja"],
+  ["heatmap", "Mapa de calor"],
+];
+const STUDIO_AGGS = ["count", "sum", "avg", "min", "max", "median", "nunique"];
+
+function dashSnapshot() {
+  if (!dashState.dashboard) return null;
+  const payload = JSON.parse(JSON.stringify(dashState.dashboard));
+  delete payload.persisted;
+  return JSON.stringify(payload);
+}
+
+function dashPushHistory() {
+  if (!dashState.dashboard) return;
+  const snapshot = dashSnapshot();
+  if (!snapshot) return;
+  const last = dashState.history[dashState.history.length - 1];
+  if (last === snapshot) return;
+  dashState.history.push(snapshot);
+  if (dashState.history.length > 50) dashState.history.shift();
+  dashState.future = [];
+  updateUndoButtons();
+}
+
+function dashApplySnapshot(snapshot) {
+  if (!snapshot) return;
+  dashState.dashboard = JSON.parse(snapshot);
+  activePage();
+  if (dashState.selectedWidgetId && !widgetById(dashState.selectedWidgetId)) {
+    dashState.selectedWidgetId = null;
+  }
+  renderPages();
+  if (dashState.studioOpen) {
+    renderStudioPages();
+    renderStudioWidgets();
+    renderStudioInspector();
+  } else {
+    renderWidgets();
+  }
+  updateUndoButtons();
+}
+
+function dashUndo() {
+  if (!dashState.history.length) return;
+  const current = dashSnapshot();
+  const previous = dashState.history.pop();
+  if (current) dashState.future.push(current);
+  dashApplySnapshot(previous);
+  markDirty();
+}
+
+function dashRedo() {
+  if (!dashState.future.length) return;
+  const current = dashSnapshot();
+  const next = dashState.future.pop();
+  if (current) dashState.history.push(current);
+  dashApplySnapshot(next);
+  markDirty();
+}
+
+function updateUndoButtons() {
+  const undo = document.getElementById("studio-undo");
+  const redo = document.getElementById("studio-redo");
+  if (undo) undo.disabled = !dashState.history.length;
+  if (redo) redo.disabled = !dashState.future.length;
+}
+
+function openStudio() {
+  if (!isEditor() || !dashState.dashboard) return;
+  activePage();
+  dashState.studioOpen = true;
+  dashState.selectedWidgetId = null;
+  dashState.inspectorTab = "datos";
+  dashState.history = [];
+  dashState.future = [];
+  const overlay = document.getElementById("studio-overlay");
+  if (overlay) overlay.hidden = false;
+  document.body.classList.add("studio-open");
+  document.getElementById("studio-report-name").textContent =
+    (sectionById(dashState.rid) || {}).nombre || dashState.rid;
+  const save = document.getElementById("studio-save");
+  if (save) save.classList.remove("is-dirty");
+  renderStudioPages();
+  renderStudioAdd();
+  renderStudioFields();
+  renderStudioWidgets();
+  renderStudioInspector();
+  updateUndoButtons();
+}
+
+function closeStudio(force) {
+  if (!force && dashState.dirty) {
+    showModal({
+      title: "Cambios sin guardar",
+      body: "Hay cambios en el dashboard que aún no se han guardado.",
+      actions: [
+        { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+        {
+          label: "Salir sin guardar",
+          className: "btn--ghost",
+          onClick: () => {
+            closeModal();
+            finishStudioClose();
+          },
+        },
+        {
+          label: "Guardar y salir",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            saveDashboard(true).then((ok) => {
+              if (ok) finishStudioClose();
+            });
+          },
+        },
+      ],
+    });
+    return;
+  }
+  finishStudioClose();
+}
+
+function finishStudioClose() {
+  dashState.studioOpen = false;
+  dashState.selectedWidgetId = null;
+  const overlay = document.getElementById("studio-overlay");
+  if (overlay) overlay.hidden = true;
+  document.body.classList.remove("studio-open");
+  dashState.renderToken += 1;
+  renderDashboard();
+}
+
+function toggleStudioPreview() {
+  const overlay = document.getElementById("studio-overlay");
+  const button = document.getElementById("studio-preview");
+  if (!overlay) return;
+  const preview = overlay.classList.toggle("is-preview");
+  if (button) {
+    button.textContent = preview ? "Salir de vista previa" : "Vista previa";
+  }
+}
+
+function selectWidget(id) {
+  dashState.selectedWidgetId = id;
+  document.querySelectorAll("#studio-grid .widget").forEach((node) => {
+    node.classList.toggle("is-selected", node.dataset.widgetId === id);
+  });
+  renderStudioInspector();
+}
+
+function renderStudioPages() {
+  const container = document.getElementById("studio-pages");
+  if (!container) return;
+  container.innerHTML = "";
+  const pages = (dashState.dashboard && dashState.dashboard.pages) || [];
+  pages.forEach((page) => {
+    const button = el("button", "studio-page-tab", page.titulo || page.id);
+    button.type = "button";
+    if (page.id === dashState.activePageId) button.classList.add("is-active");
+    button.addEventListener("click", () => {
+      dashState.activePageId = page.id;
+      dashState.selectedWidgetId = null;
+      renderStudioPages();
+      renderStudioWidgets();
+      renderStudioInspector();
+    });
+    container.appendChild(button);
+  });
+  const add = el("button", "btn btn--ghost btn--sm", "+ Página");
+  add.type = "button";
+  add.addEventListener("click", addStudioPage);
+  container.appendChild(add);
+  const rename = el("button", "btn btn--ghost btn--sm", "Renombrar");
+  rename.type = "button";
+  rename.addEventListener("click", renameStudioPage);
+  container.appendChild(rename);
+  const remove = el("button", "btn btn--ghost btn--sm", "Eliminar");
+  remove.type = "button";
+  remove.disabled = pages.length <= 1;
+  remove.addEventListener("click", deleteStudioPage);
+  container.appendChild(remove);
+}
+
+function addStudioPage() {
+  if (!dashState.dashboard) return;
+  dashPushHistory();
+  const pages = dashState.dashboard.pages;
+  const id = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  pages.push({ id, titulo: `Página ${pages.length + 1}`, widgets: [] });
+  dashState.activePageId = id;
+  dashState.selectedWidgetId = null;
+  markDirty();
+  renderPages();
+  renderStudioPages();
+  renderStudioWidgets();
+  renderStudioInspector();
+}
+
+function renameStudioPage() {
+  const page = activePage();
+  if (!page) return;
+  showModal({
+    title: "Renombrar página",
+    html: true,
+    body: `<label class="studio-prompt"><span>Nombre</span><input id="studio-page-name" type="text" value="${escapeAttr(
+      page.titulo || ""
+    )}"></label>`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Guardar",
+        className: "btn--danger",
+        onClick: () => {
+          const input = document.getElementById("studio-page-name");
+          const name = input ? input.value.trim() : "";
+          if (!name) return;
+          dashPushHistory();
+          page.titulo = name;
+          closeModal();
+          markDirty();
+          renderPages();
+          renderStudioPages();
+        },
+      },
+    ],
+  });
+}
+
+function deleteStudioPage() {
+  if (!dashState.dashboard) return;
+  const pages = dashState.dashboard.pages;
+  if (pages.length <= 1) {
+    showError("El dashboard debe tener al menos una página.");
+    return;
+  }
+  const page = activePage();
+  if (!page) return;
+  showModal({
+    title: "Eliminar página",
+    body: `¿Eliminar la página "${page.titulo || page.id}" y todos sus widgets?`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Eliminar",
+        className: "btn--danger",
+        onClick: () => {
+          const index = pages.findIndex((item) => item.id === page.id);
+          if (index < 0) {
+            closeModal();
+            return;
+          }
+          dashPushHistory();
+          pages.splice(index, 1);
+          dashState.activePageId = pages[Math.max(0, index - 1)].id;
+          dashState.selectedWidgetId = null;
+          closeModal();
+          markDirty();
+          renderPages();
+          renderStudioPages();
+          renderStudioWidgets();
+          renderStudioInspector();
+        },
+      },
+    ],
+  });
+}
+
+function renderStudioAdd() {
+  const container = document.getElementById("studio-add");
+  if (!container) return;
+  container.innerHTML = "";
+  const items = [
+    ["title", "Título"],
+    ["text", "Texto"],
+    ["divider", "Divisor"],
+    ["shape", "Forma"],
+    ["kpi", "KPI"],
+    ["chart", "Gráfica"],
+    ["table", "Tabla"],
+  ];
+  items.forEach(([tipo, label]) => {
+    const button = el("button", "studio-add-btn", label);
+    button.type = "button";
+    button.addEventListener("click", () => createStudioWidget(tipo));
+    container.appendChild(button);
+  });
+}
+
+function renderStudioFields() {
+  const container = document.getElementById("studio-fields");
+  if (!container) return;
+  container.innerHTML = "";
+  if (!dashState.columns.length) {
+    container.appendChild(
+      el("p", "studio-hint", "Sin columnas. Ejecuta el reporte.")
+    );
+    return;
+  }
+  dashState.columns.forEach((column) => {
+    const item = el("button", "studio-field", column.name);
+    item.type = "button";
+    item.draggable = true;
+    item.title = `${column.name} (${column.kind})`;
+    item.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData("text/plain", column.name);
+      event.dataTransfer.effectAllowed = "copy";
+    });
+    item.addEventListener("click", () => assignFieldToSelected(column.name));
+    container.appendChild(item);
+  });
+}
+
+function createStudioWidget(tipo) {
+  if (!isEditor()) return;
+  const widgets = dashboardWidgets();
+  let widget = null;
+  if (tipo === "title") {
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "title",
+      grid: nextGridPosition(widgets, 6, 1),
+      texto: "Título",
+    };
+  } else if (tipo === "text") {
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "text",
+      grid: nextGridPosition(widgets, 6, 2),
+      texto: "Escribe aquí tu texto.",
+    };
+  } else if (tipo === "divider") {
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "divider",
+      grid: nextGridPosition(widgets, 12, 1),
+    };
+  } else if (tipo === "shape") {
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "shape",
+      grid: nextGridPosition(widgets, 4, 3),
+      style: { shape: { fill: "#0E6B72", thickness: 0 } },
+    };
+  } else if (tipo === "kpi") {
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "kpi",
+      grid: nextGridPosition(widgets, 3, 2),
+      spec: { tipo: "kpi", agg: "count", label: "KPI" },
+    };
+  } else if (tipo === "table") {
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "table",
+      grid: nextGridPosition(widgets, 6, 4),
+      spec: { tipo: "table" },
+    };
+  } else if (tipo === "chart") {
+    if (!dashState.columns.length) {
+      showError("Primero ejecuta el reporte para obtener las columnas.");
+      return;
+    }
+    const categorical =
+      dashState.columns.find((column) => column.kind === "categorical") ||
+      dashState.columns[0];
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "chart",
+      grid: nextGridPosition(widgets, 6, 4),
+      spec: {
+        tipo: "bar",
+        agg: "count",
+        x: categorical.name,
+        titulo: "Gráfica",
+      },
+    };
+  }
+  if (!widget) return;
+  dashPushHistory();
+  widgets.push(widget);
+  dashState.selectedWidgetId = widget.id;
+  dashState.inspectorTab = "datos";
+  markDirty();
+  renderStudioWidgets();
+  renderStudioInspector();
+}
+
+function assignFieldToSelected(name) {
+  const widget = widgetById(dashState.selectedWidgetId);
+  if (!widget || !isDataWidget(widget)) {
+    showError("Selecciona una gráfica o KPI en el lienzo.");
+    return;
+  }
+  if (widget.tipo === "table") {
+    showError("La tabla no usa ejes. Usa una gráfica o KPI.");
+    return;
+  }
+  dashPushHistory();
+  widget.spec = widget.spec || {};
+  if (widget.tipo === "kpi") {
+    widget.spec.field = name;
+    if (!widget.spec.agg || widget.spec.agg === "count") {
+      widget.spec.agg = "sum";
+    }
+  } else if (!widget.spec.x) {
+    widget.spec.x = name;
+  } else if (!widget.spec.y) {
+    widget.spec.y = name;
+    if (!widget.spec.agg || widget.spec.agg === "count") {
+      widget.spec.agg = "sum";
+    }
+  } else {
+    widget.spec.color = name;
+  }
+  markDirty();
+  renderStudioWidgets();
+  renderStudioInspector();
+}
+
+function studioRow(label, control) {
+  const row = el("div", "studio-row");
+  row.appendChild(el("span", "studio-row-label", label));
+  row.appendChild(control);
+  return row;
+}
+
+function studioSelect(options, value, onChange) {
+  const select = document.createElement("select");
+  options.forEach(([val, text]) => {
+    const option = document.createElement("option");
+    option.value = val;
+    option.textContent = text;
+    if (String(value || "") === String(val)) option.selected = true;
+    select.appendChild(option);
+  });
+  select.addEventListener("change", () => onChange(select.value));
+  return select;
+}
+
+function studioColumnSelect(value, onChange, allowEmpty = true) {
+  const options = [];
+  if (allowEmpty) options.push(["", "(ninguno)"]);
+  dashState.columns.forEach((column) => {
+    options.push([column.name, `${column.name} (${column.kind})`]);
+  });
+  return studioSelect(options, value, onChange);
+}
+
+function studioColumnDrop(value, onChange) {
+  const select = studioColumnSelect(value, onChange);
+  select.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    select.classList.add("is-drop");
+  });
+  select.addEventListener("dragleave", () => select.classList.remove("is-drop"));
+  select.addEventListener("drop", (event) => {
+    event.preventDefault();
+    select.classList.remove("is-drop");
+    const name = event.dataTransfer.getData("text/plain");
+    if (!name) return;
+    select.value = name;
+    onChange(name);
+  });
+  return select;
+}
+
+function studioInput(value, type, onChange, attrs = {}) {
+  const input = document.createElement("input");
+  input.type = type || "text";
+  input.value = value === null || value === undefined ? "" : String(value);
+  Object.entries(attrs).forEach(([key, val]) => input.setAttribute(key, val));
+  input.addEventListener("change", () => onChange(input.value));
+  return input;
+}
+
+function studioTextarea(value, rows, onChange) {
+  const area = document.createElement("textarea");
+  area.rows = rows || 3;
+  area.value = value || "";
+  area.addEventListener("change", () => onChange(area.value));
+  return area;
+}
+
+function studioCheckbox(checked, label, onChange) {
+  const wrap = el("label", "studio-check");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = !!checked;
+  input.addEventListener("change", () => onChange(input.checked));
+  wrap.appendChild(input);
+  wrap.appendChild(el("span", null, label));
+  return wrap;
+}
+
+function editSelectedWidget(mutator) {
+  const widget = widgetById(dashState.selectedWidgetId);
+  if (!widget) return;
+  dashPushHistory();
+  mutator(widget);
+  markDirty();
+  renderStudioWidgets();
+  renderStudioInspector();
+}
+
+function renderStudioInspectorTabs(container, widget) {
+  container.innerHTML = "";
+  if (!widget) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  const tabs = isDataWidget(widget)
+    ? [
+        ["datos", "Datos"],
+        ["diseno", "Diseño"],
+        ["formato", "Formato"],
+      ]
+    : [["diseno", "Diseño"]];
+  if (!tabs.some(([id]) => id === dashState.inspectorTab)) {
+    dashState.inspectorTab = tabs[0][0];
+  }
+  tabs.forEach(([id, label]) => {
+    const button = el("button", "studio-tab", label);
+    button.type = "button";
+    if (id === dashState.inspectorTab) button.classList.add("is-active");
+    button.addEventListener("click", () => {
+      dashState.inspectorTab = id;
+      renderStudioInspector();
+    });
+    container.appendChild(button);
+  });
+}
+
+function renderStudioInspector() {
+  const tabsNode = document.getElementById("studio-inspector-tabs");
+  const body = document.getElementById("studio-inspector-body");
+  if (!tabsNode || !body) return;
+  const widget = widgetById(dashState.selectedWidgetId);
+  renderStudioInspectorTabs(tabsNode, widget);
+  body.innerHTML = "";
+  if (!widget) {
+    body.appendChild(
+      el(
+        "p",
+        "studio-hint",
+        "Selecciona un elemento en el lienzo para editar sus propiedades."
+      )
+    );
+    return;
+  }
+  if (dashState.inspectorTab === "datos") {
+    renderInspectorData(body, widget);
+  } else if (dashState.inspectorTab === "diseno") {
+    renderInspectorDesign(body, widget);
+  } else {
+    renderInspectorFormat(body, widget);
+  }
+
+  const actions = el("div", "studio-inspector-actions");
+  const duplicate = el("button", "btn btn--ghost btn--sm", "Duplicar");
+  duplicate.type = "button";
+  duplicate.addEventListener("click", () => duplicateWidget(widget.id));
+  const remove = el("button", "btn btn--ghost btn--sm", "Eliminar");
+  remove.type = "button";
+  remove.addEventListener("click", () => deleteWidget(widget.id));
+  const front = el("button", "btn btn--ghost btn--sm", "Al frente");
+  front.type = "button";
+  front.addEventListener("click", () =>
+    editSelectedWidget((item) => {
+      const highest = dashboardWidgets().reduce(
+        (max, other) => Math.max(max, Number(other.z) || 0),
+        0
+      );
+      item.z = highest + 1;
+    })
+  );
+  const back = el("button", "btn btn--ghost btn--sm", "Al fondo");
+  back.type = "button";
+  back.addEventListener("click", () =>
+    editSelectedWidget((item) => {
+      item.z = 0;
+    })
+  );
+  actions.appendChild(duplicate);
+  actions.appendChild(remove);
+  actions.appendChild(front);
+  actions.appendChild(back);
+  body.appendChild(actions);
+}
+
+function renderInspectorData(body, widget) {
+  const spec = widget.spec || {};
+  if (widget.tipo === "table") {
+    body.appendChild(
+      el(
+        "p",
+        "studio-hint",
+        "La tabla muestra una vista previa del dataset procesado."
+      )
+    );
+    return;
+  }
+  if (widget.tipo === "kpi") {
+    body.appendChild(
+      studioRow(
+        "Campo",
+        studioColumnDrop(spec.field || "", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.field = value || null;
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Agregación",
+        studioSelect(
+          STUDIO_AGGS.map((agg) => [agg, agg]),
+          spec.agg || "count",
+          (value) =>
+            editSelectedWidget((item) => {
+              item.spec = item.spec || {};
+              item.spec.agg = value;
+            })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Etiqueta",
+        studioInput(spec.label || "", "text", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.label = value;
+          })
+        )
+      )
+    );
+    return;
+  }
+  body.appendChild(
+    studioRow(
+      "Tipo de gráfica",
+      studioSelect(STUDIO_CHART_TYPES, spec.tipo || "bar", (value) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.tipo = value;
+        })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Eje X",
+      studioColumnDrop(spec.x || "", (value) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.x = value || null;
+        })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Medida / Y",
+      studioColumnDrop(spec.y || "", (value) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.y = value || null;
+        })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Color / serie",
+      studioColumnDrop(spec.color || "", (value) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.color = value || null;
+        })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Agregación",
+      studioSelect(
+        STUDIO_AGGS.map((agg) => [agg, agg]),
+        spec.agg || "count",
+        (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.agg = value;
+          })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Top N",
+      studioInput(spec.top_n || "", "number", (value) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.top_n = value ? Number(value) : null;
+        })
+      , { min: "1", max: "50" })
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Orden",
+      studioSelect(
+        [
+          ["", "Automático"],
+          ["asc", "Ascendente"],
+          ["desc", "Descendente"],
+        ],
+        spec.orden || "",
+        (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.orden = value || null;
+          })
+      )
+    )
+  );
+}
+
+function renderInspectorDesign(body, widget) {
+  const spec = widget.spec || {};
+  const style = widget.style || {};
+  if (widget.tipo === "text" || widget.tipo === "title") {
+    body.appendChild(
+      studioRow(
+        widget.tipo === "title" ? "Texto del título" : "Texto",
+        studioTextarea(widget.texto || "", 3, (value) =>
+          editSelectedWidget((item) => {
+            item.texto = value;
+          })
+        )
+      )
+    );
+  }
+  if (widget.tipo === "chart") {
+    body.appendChild(
+      studioRow(
+        "Título",
+        studioInput(spec.titulo || "", "text", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.titulo = value;
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Subtítulo",
+        studioInput(spec.subtitulo || "", "text", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.subtitulo = value;
+          })
+        )
+      )
+    );
+  }
+  body.appendChild(
+    studioRow(
+      "Alineación",
+      studioSelect(
+        [
+          ["left", "Izquierda"],
+          ["center", "Centro"],
+          ["right", "Derecha"],
+        ],
+        style.align || "left",
+        (value) =>
+          editSelectedWidget((item) => {
+            item.style = item.style || {};
+            item.style.align = value;
+          })
+      )
+    )
+  );
+  const background = el("div", "studio-inline");
+  const backgroundValue =
+    style.background && style.background !== "transparent"
+      ? style.background
+      : "#04191F";
+  background.appendChild(
+    studioInput(backgroundValue, "color", (value) =>
+      editSelectedWidget((item) => {
+        item.style = item.style || {};
+        if (item.style.background !== "transparent") {
+          item.style.background = value;
+        }
+      })
+    )
+  );
+  background.appendChild(
+    studioCheckbox(style.background === "transparent", "Transparente", (checked) =>
+      editSelectedWidget((item) => {
+        item.style = item.style || {};
+        item.style.background = checked ? "transparent" : "#04191F";
+      })
+    )
+  );
+  body.appendChild(studioRow("Fondo", background));
+
+  const border = style.border || {};
+  body.appendChild(
+    studioRow(
+      "Color borde",
+      studioInput(border.color || "#7FAFBC", "color", (value) =>
+        editSelectedWidget((item) => {
+          item.style = item.style || {};
+          item.style.border = Object.assign(
+            { width: 1, radius: 0 },
+            item.style.border,
+            { color: value }
+          );
+        })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Grosor borde",
+      studioInput(border.width || 0, "number", (value) =>
+        editSelectedWidget((item) => {
+          item.style = item.style || {};
+          item.style.border = Object.assign(
+            { color: "#7FAFBC", radius: 0 },
+            item.style.border,
+            { width: Math.max(0, Math.min(12, Number(value) || 0)) }
+          );
+        })
+      , { min: "0", max: "12" })
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Radio",
+      studioInput(border.radius || 0, "number", (value) =>
+        editSelectedWidget((item) => {
+          item.style = item.style || {};
+          item.style.border = Object.assign(
+            { color: "#7FAFBC", width: 0 },
+            item.style.border,
+            { radius: Math.max(0, Math.min(48, Number(value) || 0)) }
+          );
+        })
+      , { min: "0", max: "48" })
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Padding",
+      studioInput(
+        style.padding === undefined ? 12 : style.padding,
+        "number",
+        (value) =>
+          editSelectedWidget((item) => {
+            item.style = item.style || {};
+            item.style.padding = Math.max(0, Math.min(64, Number(value) || 0));
+          }),
+        { min: "0", max: "64" }
+      )
+    )
+  );
+
+  if (widget.tipo === "text" || widget.tipo === "title") {
+    const titulo = style.titulo || {};
+    body.appendChild(
+      studioRow(
+        "Tamaño",
+        studioInput(
+          titulo.size || (widget.tipo === "title" ? 22 : 13),
+          "number",
+          (value) =>
+            editSelectedWidget((item) => {
+              item.style = item.style || {};
+              item.style.titulo = Object.assign({}, item.style.titulo, {
+                size: Math.max(8, Math.min(72, Number(value) || 13)),
+              });
+            }),
+          { min: "8", max: "72" }
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Color texto",
+        studioInput(titulo.color || "#FFFFFF", "color", (value) =>
+          editSelectedWidget((item) => {
+            item.style = item.style || {};
+            item.style.titulo = Object.assign({}, item.style.titulo, {
+              color: value,
+            });
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Peso",
+        studioSelect(
+          [
+            ["400", "Normal"],
+            ["600", "Semibold"],
+            ["700", "Bold"],
+            ["800", "Extra bold"],
+          ],
+          String(titulo.weight || (widget.tipo === "title" ? 700 : 400)),
+          (value) =>
+            editSelectedWidget((item) => {
+              item.style = item.style || {};
+              item.style.titulo = Object.assign({}, item.style.titulo, {
+                weight: Number(value),
+              });
+            })
+        )
+      )
+    );
+  }
+
+  if (widget.tipo === "shape" || widget.tipo === "divider") {
+    const shape = style.shape || {};
+    body.appendChild(
+      studioRow(
+        "Color",
+        studioInput(shape.fill || "#7FAFBC", "color", (value) =>
+          editSelectedWidget((item) => {
+            item.style = item.style || {};
+            item.style.shape = Object.assign({}, item.style.shape, {
+              fill: value,
+            });
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Grosor",
+        studioInput(shape.thickness || 2, "number", (value) =>
+          editSelectedWidget((item) => {
+            item.style = item.style || {};
+            item.style.shape = Object.assign({}, item.style.shape, {
+              thickness: Math.max(0, Math.min(24, Number(value) || 0)),
+            });
+          })
+        , { min: "0", max: "24" })
+      )
+    );
+  }
+
+  if (widget.tipo === "chart") {
+    body.appendChild(
+      studioRow(
+        "Color base",
+        studioInput(spec.color_base || "#E1251B", "color", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.color_base = value;
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioCheckbox(spec.leyenda === true, "Mostrar leyenda", (checked) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.leyenda = checked;
+        })
+      )
+    );
+    body.appendChild(
+      studioCheckbox(spec.etiquetas !== false, "Mostrar etiquetas", (checked) =>
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.etiquetas = checked;
+        })
+      )
+    );
+  }
+}
+
+function renderInspectorFormat(body, widget) {
+  if (!isDataWidget(widget)) {
+    body.appendChild(
+      el("p", "studio-hint", "El formato aplica a KPI, tablas y gráficas.")
+    );
+    return;
+  }
+  const formato = widget.formato || {};
+  body.appendChild(
+    studioRow(
+      "Decimales",
+      studioInput(
+        formato.decimales === undefined ? 2 : formato.decimales,
+        "number",
+        (value) =>
+          editSelectedWidget((item) => {
+            item.formato = item.formato || {};
+            item.formato.decimales = Math.max(
+              0,
+              Math.min(6, Number(value) || 0)
+            );
+          }),
+        { min: "0", max: "6" }
+      )
+    )
+  );
+  body.appendChild(
+    studioCheckbox(formato.miles !== false, "Separador de miles", (checked) =>
+      editSelectedWidget((item) => {
+        item.formato = item.formato || {};
+        item.formato.miles = checked;
+      })
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Prefijo",
+      studioInput(formato.prefijo || "", "text", (value) =>
+        editSelectedWidget((item) => {
+          item.formato = item.formato || {};
+          item.formato.prefijo = value;
+        })
+      )
+    )
+  );
+  body.appendChild(
+    studioRow(
+      "Sufijo",
+      studioInput(formato.sufijo || "", "text", (value) =>
+        editSelectedWidget((item) => {
+          item.formato = item.formato || {};
+          item.formato.sufijo = value;
+        })
+      )
+    )
+  );
+  if (widget.tipo === "chart") {
+    body.appendChild(
+      el(
+        "p",
+        "studio-hint",
+        "El formato aplica a KPI y tablas; los ejes de gráfica se ajustan en una fase posterior."
+      )
+    );
+  }
 }
 
 /* ------------------------------------------------------------ Presentación */
@@ -2457,7 +3887,6 @@ async function deckRenderElementContent(data, body, surface, token) {
         body: JSON.stringify({
           rid: surface.rid,
           spec: data.spec || { tipo: "kpi", agg: "count" },
-          filters: {},
         }),
       });
       if (token !== deckState.renderToken) return;
@@ -2486,7 +3915,7 @@ async function deckRenderElementContent(data, body, surface, token) {
       const payload = await api("/api/chart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rid: surface.rid, spec, filters: {} }),
+        body: JSON.stringify({ rid: surface.rid, spec }),
       });
       if (token !== deckState.renderToken) return;
       if (payload.kind === "kpi") renderKpi(body, payload);
@@ -3977,13 +5406,43 @@ function bindShell() {
   document.getElementById("btn-gestion-reportes").addEventListener("click", () => {
     showView("carga");
   });
-  document.getElementById("btn-save-dashboard").addEventListener("click", saveDashboard);
+  document
+    .getElementById("btn-save-dashboard")
+    .addEventListener("click", () => saveDashboard());
   document.getElementById("btn-add-chart").addEventListener("click", openAddChart);
+  const editDashboard = document.getElementById("btn-edit-dashboard");
+  if (editDashboard) editDashboard.addEventListener("click", openStudio);
+  const studioClose = document.getElementById("studio-close");
+  if (studioClose) studioClose.addEventListener("click", () => closeStudio());
+  const studioSave = document.getElementById("studio-save");
+  if (studioSave) studioSave.addEventListener("click", () => saveDashboard(true));
+  const studioUndo = document.getElementById("studio-undo");
+  if (studioUndo) studioUndo.addEventListener("click", dashUndo);
+  const studioRedo = document.getElementById("studio-redo");
+  if (studioRedo) studioRedo.addEventListener("click", dashRedo);
+  const studioPreview = document.getElementById("studio-preview");
+  if (studioPreview) studioPreview.addEventListener("click", toggleStudioPreview);
+  document.addEventListener("keydown", (event) => {
+    if (!dashState.studioOpen) return;
+    const modal = document.getElementById("modal-overlay");
+    if (modal && !modal.hidden) return;
+    if (event.key === "Escape") {
+      closeStudio();
+      return;
+    }
+    const tag = event.target && event.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) dashRedo();
+      else dashUndo();
+    }
+  });
 
   const search = document.getElementById("table-search");
   let searchTimer = null;
   search.addEventListener("input", () => {
-    dashState.filters.search = search.value.trim();
+    dashState.search = search.value.trim();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       refreshDashboardData();

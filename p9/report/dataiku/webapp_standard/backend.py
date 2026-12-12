@@ -31,9 +31,12 @@ Rutas:
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import mimetypes
 import os
+import threading
+import time
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
@@ -54,6 +57,8 @@ from reportes_lib.presentations import PresentationValidationError
 
 GRUPOS_EDITORES = {"INCreport_team", "administrators"}
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_CHART_PAYLOAD_CACHE = {}
+_CHART_PAYLOAD_LOCK = threading.Lock()
 
 
 def _browser_identity():
@@ -121,20 +126,6 @@ def _handle_error(exc: Exception):
     if isinstance(exc, ValueError):
         return _error(str(exc), 400)
     return _error("Error interno: {}".format(exc), 500)
-
-
-def _parse_filters(raw):
-    if raw in (None, ""):
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("El parámetro 'filters' no es un JSON válido.") from exc
-    if not isinstance(data, dict):
-        raise ValueError("El parámetro 'filters' debe ser un objeto JSON.")
-    return data
 
 
 def _parse_columns(raw):
@@ -214,25 +205,20 @@ def register_api_routes(app) -> None:
     @app.get("/api/table/<rid>")
     def table(rid):
         try:
-            dashboard = dashboards.load_dashboard(rid)
-            frame = analytics.load_terminal_frame(rid)
-            filters = _parse_filters(request.args.get("filters"))
-            fields = [
-                item.get("field")
-                for item in dashboard.get("global_filters") or []
-                if isinstance(item, dict) and item.get("field")
-            ]
+            sample = analytics.load_table_sample(rid)
             payload = analytics.table_page(
-                frame,
+                sample["frame"],
                 page=_int_arg("page", 1),
                 page_size=_int_arg("page_size", config.DEFAULT_PAGE_SIZE),
                 search=str(request.args.get("search") or ""),
                 sort=request.args.get("sort") or None,
                 direction=request.args.get("dir") or "asc",
                 columns=_parse_columns(request.args.get("columns")),
-                filters=filters,
+                profile=sample.get("profile"),
+                dataset_total=sample.get("dataset_total"),
+                is_sample=sample.get("is_sample", True),
+                sample_size=sample.get("sample_size"),
             )
-            payload["filter_options"] = analytics.filter_options(frame, fields)
             return jsonify(payload)
         except Exception as exc:
             return _handle_error(exc)
@@ -244,12 +230,81 @@ def register_api_routes(app) -> None:
         if not rid:
             return _error("Falta el parámetro 'rid'.")
         try:
-            frame = analytics.load_terminal_frame(rid)
-            frame = analytics.filter_frame(frame, payload.get("filters"))
-            result = charts.build_payload(frame, payload.get("spec") or {})
+            spec = payload.get("spec") or {}
+            frame = analytics.load_chart_frame(
+                rid, columns=charts.spec_columns(spec)
+            )
+            result = charts.build_payload(frame, spec)
             return jsonify(result)
         except Exception as exc:
             return _handle_error(exc)
+
+    @app.post("/api/dashboard/<rid>/charts")
+    def dashboard_charts(rid):
+        payload = request.get_json(silent=True) or {}
+        items = payload.get("widgets")
+        if not isinstance(items, list) or not items:
+            return _error("Falta la lista 'widgets'.")
+        requested = []
+        columns = []
+        seen_any = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            widget_id = str(item.get("id") or "").strip()
+            spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+            if not widget_id:
+                continue
+            seen_any = True
+            tipo = str(
+                item.get("tipo") or spec.get("tipo") or "chart"
+            ).strip().lower()
+            if tipo in dashboards.STATIC_WIDGET_TYPES:
+                continue
+            requested.append((widget_id, spec))
+            columns.extend(charts.spec_columns(spec))
+        if not seen_any:
+            return _error("No hay widgets válidos.")
+        if not requested:
+            return jsonify({"ok": True, "results": {}})
+        try:
+            version = analytics.terminal_version(rid)
+        except Exception as exc:
+            return _handle_error(exc)
+        cache_key = (
+            rid,
+            version,
+            hashlib.sha256(
+                json.dumps(requested, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest(),
+        )
+        now = time.time()
+        with _CHART_PAYLOAD_LOCK:
+            cached = _CHART_PAYLOAD_CACHE.get(cache_key)
+            if (
+                cached
+                and now - cached[0] <= config.DASHBOARD_CACHE_TTL_SECONDS
+            ):
+                return jsonify(cached[1])
+        try:
+            frame = analytics.load_chart_frame(rid, columns=columns)
+            results = {}
+            for widget_id, spec in requested:
+                try:
+                    results[widget_id] = {
+                        "ok": True,
+                        "payload": charts.build_payload(frame, spec),
+                    }
+                except Exception as exc:
+                    results[widget_id] = {"ok": False, "error": str(exc)}
+            response = {"ok": True, "results": results}
+        except Exception as exc:
+            return _handle_error(exc)
+        with _CHART_PAYLOAD_LOCK:
+            if len(_CHART_PAYLOAD_CACHE) >= 8:
+                _CHART_PAYLOAD_CACHE.clear()
+            _CHART_PAYLOAD_CACHE[cache_key] = (now, response)
+        return jsonify(response)
 
     @app.get("/api/dashboard/<rid>")
     def get_dashboard(rid):

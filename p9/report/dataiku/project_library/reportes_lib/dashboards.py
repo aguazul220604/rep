@@ -8,8 +8,12 @@ from typing import Any, Dict, List, Optional
 
 from . import charts, config, panel, storage
 
-WIDGET_TYPES = {"chart", "kpi", "table", "text"}
+WIDGET_TYPES = set(config.DASHBOARD_WIDGET_TYPES)
+STATIC_WIDGET_TYPES = set(config.DASHBOARD_STATIC_WIDGET_TYPES)
+DATA_WIDGET_TYPES = {"chart", "kpi", "table"}
 MAX_WIDGET_HEIGHT = 40
+MAX_TEXT_LENGTH = 4000
+ALIGNMENTS = {"left", "center", "right", "justify"}
 
 
 class DashboardValidationError(ValueError):
@@ -32,13 +36,11 @@ def _profile_for(rid: str, folder=None) -> Dict[str, Any]:
 def default_dashboard(rid: str, folder=None) -> Dict[str, Any]:
     profile = _profile_for(rid, folder=folder)
     widgets = copy.deepcopy(profile.get("default_widgets") or [])
-    filters = copy.deepcopy(profile.get("global_filters") or [])
     return {
         "reporte_id": rid,
         "version": 0,
         "updated_by": None,
         "updated_at": None,
-        "global_filters": filters,
         "pages": [
             {
                 "id": "p1",
@@ -85,6 +87,144 @@ def _grid(value: Any, widget_id: str) -> Dict[str, int]:
     return result
 
 
+def _as_int(
+    value: Any, field: str, minimum: int, maximum: int, default: int = 0
+) -> int:
+    if value in (None, ""):
+        return default
+    if isinstance(value, bool):
+        raise DashboardValidationError(
+            "El campo {} debe ser un entero.".format(field)
+        )
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise DashboardValidationError(
+            "El campo {} debe ser un entero.".format(field)
+        ) from exc
+    if isinstance(value, float) and not value.is_integer():
+        raise DashboardValidationError(
+            "El campo {} debe ser un entero.".format(field)
+        )
+    return max(minimum, min(maximum, number))
+
+
+def _text(value: Any, field: str, max_length: int = MAX_TEXT_LENGTH) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    if len(text) > max_length:
+        text = text[:max_length]
+    return text
+
+
+def _align(value: Any, field: str) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return "left"
+    if text not in ALIGNMENTS:
+        raise DashboardValidationError(
+            "La alineacion de {} no es valida: {}".format(field, text)
+        )
+    return text
+
+
+def _color(value: Any, field: str) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    if text.lower() == "transparent":
+        return "transparent"
+    if (
+        len(text) != 7
+        or not text.startswith("#")
+        or any(char not in "0123456789abcdefABCDEF" for char in text[1:])
+    ):
+        raise DashboardValidationError(
+            "El color de {} debe tener formato #RRGGBB o 'transparent'.".format(
+                field
+            )
+        )
+    return text.upper()
+
+
+def _validate_style(style: Any, widget_id: str) -> Dict[str, Any]:
+    if style in (None, ""):
+        return {}
+    if not isinstance(style, dict):
+        raise DashboardValidationError(
+            "El estilo del widget {} debe ser un objeto.".format(widget_id)
+        )
+    result: Dict[str, Any] = {}
+    if "background" in style:
+        background = _color(style.get("background"), "background")
+        if background:
+            result["background"] = background
+    if "align" in style:
+        result["align"] = _align(style.get("align"), "align")
+    if "padding" in style:
+        result["padding"] = _as_int(
+            style.get("padding"), "padding", 0, 64, 12
+        )
+    border = style.get("border")
+    if isinstance(border, dict):
+        result["border"] = {
+            "color": _color(border.get("color"), "border.color"),
+            "width": _as_int(border.get("width"), "border.width", 0, 12, 0),
+            "radius": _as_int(
+                border.get("radius"), "border.radius", 0, 48, 0
+            ),
+        }
+    for key, default_size, default_weight in (
+        ("titulo", 14, 600),
+        ("subtitulo", 11, 400),
+    ):
+        block = style.get(key)
+        if not isinstance(block, dict):
+            continue
+        result[key] = {
+            "texto": _text(block.get("texto"), key, 240),
+            "align": _align(block.get("align"), key),
+            "size": _as_int(
+                block.get("size"), key + ".size", 8, 72, default_size
+            ),
+            "color": _color(block.get("color"), key + ".color"),
+            "weight": _as_int(
+                block.get("weight"), key + ".weight", 100, 900, default_weight
+            ),
+        }
+    shape = style.get("shape")
+    if isinstance(shape, dict):
+        result["shape"] = {
+            "fill": _color(shape.get("fill"), "shape.fill"),
+            "thickness": _as_int(
+                shape.get("thickness"), "shape.thickness", 0, 24, 2
+            ),
+        }
+    return result
+
+
+def _validate_formato(formato: Any, widget_id: str) -> Dict[str, Any]:
+    if formato in (None, ""):
+        return {}
+    if not isinstance(formato, dict):
+        raise DashboardValidationError(
+            "El formato del widget {} debe ser un objeto.".format(widget_id)
+        )
+    result: Dict[str, Any] = {}
+    if "decimales" in formato:
+        result["decimales"] = _as_int(
+            formato.get("decimales"), "decimales", 0, 6, 2
+        )
+    if "miles" in formato:
+        result["miles"] = bool(formato.get("miles"))
+    if "prefijo" in formato:
+        result["prefijo"] = _text(formato.get("prefijo"), "prefijo", 12)
+    if "sufijo" in formato:
+        result["sufijo"] = _text(formato.get("sufijo"), "sufijo", 12)
+    return result
+
+
 def _validate_widget(
     widget: Any, index: int, seen: set, columns: Optional[List[str]] = None
 ) -> Dict[str, Any]:
@@ -115,7 +255,18 @@ def _validate_widget(
         "grid": _grid(widget.get("grid"), widget_id),
     }
 
-    if tipo in ("chart", "kpi", "table"):
+    style = _validate_style(widget.get("style"), widget_id)
+    if style:
+        normalized["style"] = style
+    formato = _validate_formato(widget.get("formato"), widget_id)
+    if formato:
+        normalized["formato"] = formato
+    if "z" in widget:
+        normalized["z"] = _as_int(widget.get("z"), "z", 0, 999, 0)
+    if "locked" in widget:
+        normalized["locked"] = bool(widget.get("locked"))
+
+    if tipo in DATA_WIDGET_TYPES:
         spec = widget.get("spec") if isinstance(widget.get("spec"), dict) else {}
         spec = dict(spec)
         if tipo in ("kpi", "table"):
@@ -127,8 +278,8 @@ def _validate_widget(
                 "El widget {} tiene un spec invalido: {}".format(widget_id, exc)
             ) from exc
         normalized["spec"] = copy.deepcopy(spec)
-    elif tipo == "text":
-        normalized["texto"] = str(widget.get("texto") or "")
+    elif tipo in ("text", "title"):
+        normalized["texto"] = _text(widget.get("texto"), "texto")
     return normalized
 
 
@@ -178,29 +329,9 @@ def validate_dashboard(
             }
         )
 
-    filters = payload.get("global_filters")
-    if filters is None:
-        filters = []
-    if not isinstance(filters, list):
-        raise DashboardValidationError(
-            "'global_filters' debe ser una lista."
-        )
-    normalized_filters: List[Dict[str, Any]] = []
-    for index, item in enumerate(filters):
-        if not isinstance(item, dict) or not item.get("field"):
-            raise DashboardValidationError(
-                "El filtro {} no tiene 'field'.".format(index)
-            )
-        normalized_filters.append(
-            {
-                "field": str(item.get("field")),
-                "tipo": str(item.get("tipo") or "multi"),
-            }
-        )
-
     result = copy.deepcopy(payload)
     result["pages"] = normalized_pages
-    result["global_filters"] = normalized_filters
+    result.pop("global_filters", None)
     result.pop("persisted", None)
     return result
 
@@ -209,6 +340,7 @@ def load_dashboard(rid: str, folder=None) -> Dict[str, Any]:
     folder_obj = storage.get_folder(folder=folder)
     data = storage.read_json(folder_obj, dashboard_path(rid))
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
+        data.pop("global_filters", None)
         data["persisted"] = True
         return data
     seed = default_dashboard(rid, folder=folder)

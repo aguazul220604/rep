@@ -23,7 +23,10 @@
           >
             Gestión de reportes
           </button>
-          <div class="nav-group" id="nav-reports"></div>
+          <div class="nav-section" id="nav-dashboards">
+            <div class="nav-section-label">Dashboards</div>
+            <div class="nav-group nav-group--nested" id="nav-reports"></div>
+          </div>
           <button class="nav-item" data-nav="diapositivas" type="button">
             Gestión de diapositivas
           </button>
@@ -1480,10 +1483,7 @@
               ServiceNow.
             </p>
 
-            <div class="report-grid" id="report-grid"></div>
-
-            <div class="carga-footer">
-              <span class="footer-title">Reporte de Incidentes</span>
+            <div class="carga-actions">
               <button
                 class="btn btn--pill"
                 id="btn-execute-all"
@@ -1493,6 +1493,8 @@
                 Ejecutar todos los procesos
               </button>
             </div>
+
+            <div class="report-grid" id="report-grid"></div>
           </section>
 
           <section
@@ -1511,17 +1513,27 @@
                 <span class="dash-sep">/</span>
                 <strong>Dashboard</strong>
               </div>
-              <button
-                class="btn btn--danger"
-                id="btn-save-dashboard"
-                type="button"
-                hidden
-              >
-                Guardar cambios
-              </button>
+              <div class="dash-head-actions">
+                <button
+                  class="btn btn--danger"
+                  id="btn-edit-dashboard"
+                  type="button"
+                  hidden
+                >
+                  Editar dashboard
+                </button>
+                <button
+                  class="btn btn--danger"
+                  id="btn-save-dashboard"
+                  type="button"
+                  hidden
+                >
+                  Guardar cambios
+                </button>
+              </div>
             </div>
 
-            <div class="dash-filters" id="dash-filters"></div>
+            <div class="dash-pages" id="dash-pages"></div>
 
             <div class="dash-layout">
               <aside class="dash-side">
@@ -1546,6 +1558,7 @@
                       </select>
                     </label>
                     <span class="table-info" id="table-info"></span>
+                    <span class="table-sample" id="table-sample" hidden>Muestra</span>
                   </div>
                   <div class="table-scroll">
                     <table class="data-table" id="data-table"></table>
@@ -1578,10 +1591,12 @@
                     Añadir gráfico
                   </button>
                   <span class="dash-hint">
-                    Los widgets se mueven arrastrándolos y se redimensionan
-                    mediante el borde inferior derecho.
+                    Usa “Editar dashboard” para abrir el Studio, añadir
+                    elementos, moverlos y ajustar su diseño.
                   </span>
                 </div>
+
+                <p class="dash-warning" id="dash-warning" hidden></p>
 
                 <div class="widget-grid" id="widget-grid"></div>
               </div>
@@ -1860,10 +1875,56 @@
             </div>
           </section>
         </main>
+      </div>
+    </div>
 
-        <footer class="app-footer">
-          <span id="footer-role"></span>
-        </footer>
+    <div class="studio-overlay" id="studio-overlay" hidden>
+      <div class="studio-shell" role="dialog" aria-modal="true">
+        <header class="studio-topbar">
+          <div class="studio-title">
+            <span id="studio-report-name"></span>
+            <span class="dash-sep">/</span>
+            <strong>Studio</strong>
+          </div>
+          <div class="studio-pages" id="studio-pages"></div>
+          <div class="studio-top-actions">
+            <button class="btn btn--ghost btn--sm" id="studio-undo" type="button">
+              Deshacer
+            </button>
+            <button class="btn btn--ghost btn--sm" id="studio-redo" type="button">
+              Rehacer
+            </button>
+            <button class="btn btn--ghost btn--sm" id="studio-preview" type="button">
+              Vista previa
+            </button>
+            <button class="btn btn--danger btn--sm" id="studio-save" type="button">
+              Guardar
+            </button>
+            <button class="btn btn--ghost btn--sm" id="studio-close" type="button">
+              Cerrar
+            </button>
+          </div>
+        </header>
+        <div class="studio-body">
+          <aside class="studio-left">
+            <div class="panel-title">Elementos</div>
+            <div class="studio-add" id="studio-add"></div>
+            <div class="panel-title studio-fields-title">Datos</div>
+            <div class="studio-fields" id="studio-fields"></div>
+          </aside>
+          <section class="studio-canvas-wrap">
+            <div class="studio-canvas">
+              <div class="widget-grid studio-grid" id="studio-grid"></div>
+            </div>
+          </section>
+          <aside class="studio-inspector">
+            <div class="studio-inspector-head">
+              <span class="panel-title">Propiedades</span>
+              <div class="studio-tabs" id="studio-inspector-tabs"></div>
+            </div>
+            <div class="studio-inspector-body" id="studio-inspector-body"></div>
+          </aside>
+        </div>
       </div>
     </div>
 

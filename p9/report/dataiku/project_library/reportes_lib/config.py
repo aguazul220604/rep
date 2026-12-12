@@ -29,9 +29,21 @@ POLL_INTERVAL_MS = 2000
 BUILD_JOB_TYPE = "RECURSIVE_FORCED_BUILD"
 
 DASHBOARD_VERSION = 1
+DASHBOARD_WIDGET_TYPES = (
+    "chart",
+    "kpi",
+    "table",
+    "text",
+    "title",
+    "divider",
+    "shape",
+)
+DASHBOARD_STATIC_WIDGET_TYPES = ("text", "title", "divider", "shape")
 GRID_COLUMNS = 12
 DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 200
+TABLE_SAMPLE_ROWS = 10000
+TABLE_SAMPLE_SAMPLING = "random"
 CHART_TOP_N = 12
 CHART_MAX_TOP_N = 50
 MAX_SCATTER_POINTS = 5000
@@ -215,15 +227,6 @@ DEFAULT_PASSTHROUGH_WIDGETS: List[Dict[str, Any]] = [
     }
 ]
 
-DEFAULT_INCIDENTES_FILTERS: List[Dict[str, Any]] = [
-    {"field": "priority", "tipo": "multi"},
-    {"field": "state", "tipo": "multi"},
-    {"field": "app", "tipo": "multi"},
-    {"field": "assignment_group", "tipo": "multi"},
-    {"field": "tsa", "tipo": "multi"},
-    {"field": "opened_at", "tipo": "date_range"},
-]
-
 REPORTES: List[Dict[str, Any]] = [
     {
         "seccion_id": "reporte_1",
@@ -284,7 +287,6 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         ],
         "measures": ["mttr_hours", "reassignment_count"],
         "default_widgets": DEFAULT_INCIDENTES_WIDGETS,
-        "global_filters": DEFAULT_INCIDENTES_FILTERS,
     },
     "passthrough": {
         "etiqueta": "Passthrough",
@@ -296,7 +298,6 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "categoricals": [],
         "measures": [],
         "default_widgets": DEFAULT_PASSTHROUGH_WIDGETS,
-        "global_filters": [],
     },
 }
 

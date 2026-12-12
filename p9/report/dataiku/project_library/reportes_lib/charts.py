@@ -77,6 +77,43 @@ def _column(spec: Dict[str, Any], key: str) -> Optional[str]:
     return str(value)
 
 
+def _flag(spec: Dict[str, Any], key: str) -> Optional[bool]:
+    value = spec.get(key)
+    if value is None or value == "":
+        return None
+    return bool(value)
+
+
+def _base_color(spec: Dict[str, Any]) -> Optional[str]:
+    value = str(spec.get("color_base") or "").strip()
+    if not value:
+        return None
+    if (
+        len(value) != 7
+        or not value.startswith("#")
+        or any(char not in "0123456789abcdefABCDEF" for char in value[1:])
+    ):
+        raise ValueError("El color base debe tener formato #RRGGBB.")
+    return value.upper()
+
+
+def _color(spec: Dict[str, Any], index: int = 0) -> str:
+    base = spec.get("color_base")
+    if index == 0 and base:
+        return base
+    return config.CHART_COLORS[index % len(config.CHART_COLORS)]
+
+
+def _legend(spec: Dict[str, Any], default: bool) -> bool:
+    value = spec.get("leyenda")
+    return default if value is None else bool(value)
+
+
+def _labels(spec: Dict[str, Any], default: bool = True) -> bool:
+    value = spec.get("etiquetas")
+    return default if value is None else bool(value)
+
+
 def validate_spec(
     spec: Optional[Dict[str, Any]], columns: Optional[List[str]] = None
 ) -> Dict[str, Any]:
@@ -135,10 +172,25 @@ def validate_spec(
         "field": field,
         "measure": measure,
         "titulo": str(spec.get("titulo") or spec.get("title") or "").strip(),
+        "subtitulo": str(spec.get("subtitulo") or "").strip(),
         "label": str(spec.get("label") or "").strip(),
         "top_n": _top_n(spec),
         "orden": str(spec.get("orden") or "").strip().lower() or None,
+        "leyenda": _flag(spec, "leyenda"),
+        "etiquetas": _flag(spec, "etiquetas"),
+        "color_base": _base_color(spec),
     }
+
+
+def spec_columns(spec: Optional[Dict[str, Any]]) -> List[str]:
+    if not isinstance(spec, dict):
+        return []
+    columns = []
+    for key in ("x", "y", "color", "field", "measure"):
+        value = spec.get(key)
+        if value not in (None, ""):
+            columns.append(str(value))
+    return list(dict.fromkeys(columns))
 
 
 def _top_n(spec: Dict[str, Any]) -> Optional[int]:
@@ -175,12 +227,14 @@ def _theme(
     showlegend: Optional[bool] = None,
     legend_top: bool = False,
     title: str = "",
+    subtitle: str = "",
 ) -> go.Figure:
+    top_margin = 48 if title and subtitle else (34 if title else 12)
     figure.update_layout(
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family="Segoe UI, Arial, sans-serif", color=TEXT, size=11),
-        margin=dict(l=12, r=14, t=34 if title else 12, b=12),
+        margin=dict(l=12, r=14, t=top_margin, b=12),
         colorway=config.CHART_COLORS,
         showlegend=False if showlegend is None else bool(showlegend),
         legend=dict(
@@ -198,8 +252,15 @@ def _theme(
         ),
     )
     if title:
+        title_text = title
+        if subtitle:
+            title_text = (
+                "{}<br><span style='font-size:11px;color:{}'>{}</span>".format(
+                    title, MUTED, subtitle
+                )
+            )
         figure.update_layout(
-            title=dict(text=title, x=0.01, font=dict(color=TEXT, size=14))
+            title=dict(text=title_text, x=0.01, font=dict(color=TEXT, size=14))
         )
     if cartesian:
         figure.update_xaxes(
@@ -367,27 +428,33 @@ def _bar(
             figure.update_layout(barnorm="percent")
         return _theme(
             figure,
-            showlegend=True,
+            showlegend=_legend(spec, True),
             title=spec.get("titulo", ""),
+            subtitle=spec.get("subtitulo", ""),
         )
 
     labels = grouped[x].astype(str) if x == "weekday" or x == "priority" else grouped[x]
     values = grouped["valor"]
+    show_labels = _labels(spec)
     figure.add_trace(
         go.Bar(
             x=values if horizontal else labels,
             y=labels if horizontal else values,
             orientation="h" if horizontal else "v",
-            marker_color=config.CHART_COLORS[0],
-            text=values,
-            textposition="outside",
+            marker_color=_color(spec),
+            text=values if show_labels else None,
+            textposition="outside" if show_labels else "none",
             cliponaxis=False,
             hovertemplate="%{y}<br><b>%{x:,}</b><extra></extra>"
             if horizontal
             else "%{x}<br><b>%{y:,}</b><extra></extra>",
         )
     )
-    return _theme(figure, title=spec.get("titulo", ""))
+    return _theme(
+        figure,
+        title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
+    )
 
 
 def _line(
@@ -414,7 +481,10 @@ def _line(
                 )
             )
         return _theme(
-            figure, showlegend=True, title=spec.get("titulo", "")
+            figure,
+            showlegend=_legend(spec, True),
+            title=spec.get("titulo", ""),
+            subtitle=spec.get("subtitulo", ""),
         )
 
     figure.add_trace(
@@ -422,13 +492,17 @@ def _line(
             x=grouped[x],
             y=grouped["valor"],
             mode="lines+markers",
-            line=dict(color=config.CHART_COLORS[0], width=2.5),
+            line=dict(color=_color(spec), width=2.5),
             fill="tozeroy" if area else None,
             fillcolor="rgba(225,37,27,0.16)" if area else None,
             hovertemplate="%{x}<br><b>%{y:,}</b><extra></extra>",
         )
     )
-    return _theme(figure, title=spec.get("titulo", ""))
+    return _theme(
+        figure,
+        title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
+    )
 
 
 def _pie(frame: pd.DataFrame, spec: Dict[str, Any], hole: float) -> go.Figure:
@@ -446,20 +520,20 @@ def _pie(frame: pd.DataFrame, spec: Dict[str, Any], hole: float) -> go.Figure:
             sort=False,
             marker=dict(
                 colors=[
-                    config.CHART_COLORS[index % len(config.CHART_COLORS)]
-                    for index in range(len(grouped))
+                    _color(spec, index) for index in range(len(grouped))
                 ],
                 line=dict(color=TEAL_DARK, width=2),
             ),
-            textinfo="percent",
+            textinfo="percent" if _labels(spec) else "none",
             textfont=dict(color="#FFFFFF", size=11),
         )
     )
     return _theme(
         figure,
         cartesian=False,
-        showlegend=True,
+        showlegend=_legend(spec, True),
         title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
     )
 
 
@@ -483,17 +557,24 @@ def _scatter(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
                 )
             )
         return _theme(
-            figure, showlegend=True, title=spec.get("titulo", "")
+            figure,
+            showlegend=_legend(spec, True),
+            title=spec.get("titulo", ""),
+            subtitle=spec.get("subtitulo", ""),
         )
     figure.add_trace(
         go.Scatter(
             x=plot_frame[spec["x"]],
             y=plot_frame[spec["y"]],
             mode="markers",
-            marker=dict(size=7, color=config.CHART_COLORS[0]),
+            marker=dict(size=7, color=_color(spec)),
         )
     )
-    return _theme(figure, title=spec.get("titulo", ""))
+    return _theme(
+        figure,
+        title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
+    )
 
 
 def _histogram(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
@@ -503,11 +584,15 @@ def _histogram(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
     figure = go.Figure(
         go.Histogram(
             x=values,
-            marker_color=config.CHART_COLORS[0],
+            marker_color=_color(spec),
             nbinsx=min(30, max(8, int(math.sqrt(len(values))))),
         )
     )
-    return _theme(figure, title=spec.get("titulo", ""))
+    return _theme(
+        figure,
+        title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
+    )
 
 
 def _box(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
@@ -525,9 +610,7 @@ def _box(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
                 go.Box(
                     y=data,
                     name=str(column),
-                    marker_color=config.CHART_COLORS[
-                        index % len(config.CHART_COLORS)
-                    ],
+                    marker_color=_color(spec, index),
                     boxpoints=False,
                     showlegend=False,
                 )
@@ -537,12 +620,16 @@ def _box(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
             go.Box(
                 y=values.dropna(),
                 name=spec["y"],
-                marker_color=config.CHART_COLORS[0],
+                marker_color=_color(spec),
                 boxpoints=False,
                 showlegend=False,
             )
         )
-    return _theme(figure, title=spec.get("titulo", ""))
+    return _theme(
+        figure,
+        title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
+    )
 
 
 def _heatmap(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
@@ -598,7 +685,11 @@ def _heatmap(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:
             ),
         )
     )
-    return _theme(figure, title=spec.get("titulo", ""))
+    return _theme(
+        figure,
+        title=spec.get("titulo", ""),
+        subtitle=spec.get("subtitulo", ""),
+    )
 
 
 def build_figure(frame: pd.DataFrame, spec: Dict[str, Any]) -> go.Figure:

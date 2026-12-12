@@ -1,4 +1,4 @@
-/* Sección "Carga" de la Standard webapp de Reporte de Incidentes. */
+/* Sección "Gestión de reportes" de la Standard webapp de Reporte de Incidentes. */
 
 const state = {
   role: "viewer",
@@ -141,7 +141,7 @@ function closeModal() {
 
 function showProcessModal(rid) {
   showModal({
-    title: "Ejecutando procesamiento:",
+    title: "Procesamiento en curso",
     html: true,
     body: `<div class="process-line"><span class="spinner"></span><strong>${escapeAttr(sectionLabel(rid))}</strong></div>`,
     actions: [],
@@ -156,11 +156,11 @@ function updateProcessModal(text) {
 function showUploadModal(section, file) {
   const nombre = (section && (section.nombre || section.seccion_id)) || "";
   showModal({
-    title: "Cargando archivo",
+    title: "Carga de archivo en curso",
     html: true,
     body:
       `<div class="process-line"><span class="spinner"></span>` +
-      `<span>Cargando <strong>${escapeAttr(file.name)}</strong>` +
+      `<span>Se está cargando <strong>${escapeAttr(file.name)}</strong>` +
       (nombre ? ` en <strong>${escapeAttr(nombre)}</strong>` : "") +
       `…</span></div>`,
     actions: [],
@@ -219,9 +219,10 @@ function renderNavReports() {
   state.secciones
     .filter((section) => section.activo !== false)
     .forEach((section) => {
-      const button = el("button", "nav-item", section.seccion_id);
+      const button = el("button", "nav-item", section.nombre || section.seccion_id);
       button.type = "button";
       button.dataset.nav = section.seccion_id;
+      button.title = section.nombre || section.seccion_id;
       button.addEventListener("click", () => {
         if (section.estado === "listo") {
           openDashboard(section.seccion_id);
@@ -247,7 +248,7 @@ function dropzoneLabel(section) {
 function statusText(section) {
   switch (section.estado) {
     case "sin_archivo":
-      return "Sin archivo cargado...";
+      return "Sin archivo cargado.";
     case "cargado":
       return section.file_name || "Archivo listo para ejecutar";
     case "procesando":
@@ -257,7 +258,7 @@ function statusText(section) {
     case "error":
       return section.message || "Ocurrió un error en el procesamiento";
     default:
-      return "Sin archivo cargado...";
+      return "Sin archivo cargado.";
   }
 }
 
@@ -454,7 +455,7 @@ function promptTerminalChoice(rid, candidates) {
       )
       .join("");
     showModal({
-      title: "Elegir dataset final",
+      title: "Selección de dataset final",
       html: true,
       body: `<p>Se detectaron varios datasets finales para <strong>${escapeAttr(
         rid
@@ -469,7 +470,7 @@ function promptTerminalChoice(rid, candidates) {
           },
         },
         {
-          label: "Usar seleccionado",
+          label: "Usar el seleccionado",
           className: "btn--danger",
           onClick: () => {
             const select = document.getElementById("terminal-select");
@@ -1034,7 +1035,7 @@ function renderWidgets() {
   const token = ++dashState.renderToken;
   if (!widgets.length) {
     container.appendChild(
-      el("p", "widget-empty", "Aún no hay widgets. Usa “Añadir gráfico”.")
+      el("p", "widget-empty", "Aún no se han añadido widgets. Pueden incorporarse mediante “Añadir gráfico”.")
     );
     return;
   }
@@ -1171,7 +1172,7 @@ async function renderFigure(body, figure) {
   }
   if (!window.Plotly) {
     body.innerHTML = "";
-    body.appendChild(el("p", "widget-error", "Plotly no estǭ disponible."));
+    body.appendChild(el("p", "widget-error", "Plotly no está disponible."));
     return;
   }
   body.innerHTML = "";
@@ -1323,7 +1324,7 @@ async function saveDashboard() {
     refreshDashboardData();
     showModal({
       title: "Cambios guardados",
-      body: "El dashboard se guardó correctamente.",
+      body: "Los cambios se guardaron correctamente.",
       actions: [{ label: "Cerrar", className: "btn--danger", onClick: closeModal }],
     });
   } catch (error) {
@@ -1359,12 +1360,12 @@ function chartFormHtml() {
     ["bar_horizontal", "Barras horizontales"],
     ["line", "Línea"],
     ["area", "Área"],
-    ["pie", "Pie"],
+    ["pie", "Pastel"],
     ["doughnut", "Dona"],
     ["scatter", "Dispersión"],
     ["histogram", "Histograma"],
     ["box", "Caja"],
-    ["heatmap", "Heatmap"],
+    ["heatmap", "Mapa de calor"],
     ["kpi", "KPI"],
   ];
   const aggs = ["count", "sum", "avg", "min", "max", "median", "nunique"];
@@ -1380,7 +1381,7 @@ function chartFormHtml() {
       .map((value) => `<option value="${value}">${value}</option>`)
       .join("")}</select></label>
     <label>Top N<input id="chart-top" type="number" min="1" max="50" placeholder="Opcional"></label>
-    <div id="chart-preview" class="chart-preview">Selecciona las opciones y pulsa “Previsualizar”.</div>
+    <div id="chart-preview" class="chart-preview">Seleccionar las opciones y oprimir “Previsualizar”.</div>
   </div>`;
 }
 
@@ -1459,7 +1460,7 @@ function confirmAddChart() {
     const preview = document.getElementById("chart-preview");
     if (preview) {
       preview.innerHTML = "";
-      preview.appendChild(el("p", "widget-error", "Selecciona el eje X."));
+      preview.appendChild(el("p", "widget-error", "Seleccionar el eje X."));
     }
     return;
   }
@@ -1482,7 +1483,7 @@ function confirmAddChart() {
 function openAddChart() {
   if (!isEditor() || !dashState.dashboard) return;
   if (!dashState.columns.length) {
-    showError("Primero ejecuta el reporte para obtener columnas.");
+    showError("Primero se debe ejecutar el reporte para obtener las columnas.");
     return;
   }
   showModal({
@@ -1819,7 +1820,7 @@ function deckInsertWidget(rid, widgetId, point) {
   if (deckState.tab !== rid) return;
   const surface = currentSurface();
   if (!surface || surface.kind !== "slide" || surface.rid !== rid) {
-    showError("Selecciona una diapositiva de este reporte para colocar la gráfica.");
+    showError("Seleccionar una diapositiva de este reporte para colocar la gráfica.");
     return;
   }
   const widget = (deckState.paletteWidgets || []).find(
@@ -1891,7 +1892,7 @@ async function renderDeckPalette() {
       const item = el("button", "deck-palette-item");
       item.type = "button";
       item.draggable = true;
-      item.title = "Arrastra a la diapositiva o haz clic para insertar";
+      item.title = "Arrastrar a la diapositiva o hacer clic para insertar";
       item.appendChild(el("span", "deck-palette-label", widget.label));
       item.appendChild(el("span", "deck-palette-type", widget.tipo));
       item.addEventListener("click", () => deckInsertWidget(rid, widget.id, null));
@@ -1944,7 +1945,7 @@ function deckBindSlideDrag(button, si, li) {
       payload = null;
     }
     if (!payload || payload.si !== si) {
-      showError("Solo puedes reordenar diapositivas dentro de su mismo reporte.");
+      showError("Solo es posible reordenar diapositivas dentro de su mismo reporte.");
       return;
     }
     deckMoveSlide(si, payload.li, li);
@@ -2176,8 +2177,8 @@ function renderDeckHint() {
   if (!hint) return;
   hint.textContent =
     deckState.tab === "general"
-      ? "Vista consolidada: edita portada, divisores y tema. Arrastra reportes o diapositivas para reordenar."
-      : "Arrastra diapositivas para reordenar y usa la paleta para insertar gráficas del dashboard.";
+      ? "Vista consolidada: permite editar portada, divisores y tema. Los reportes o diapositivas se reordenan arrastrándolos."
+      : "Las diapositivas se reordenan arrastrándolas; la paleta permite insertar gráficas del dashboard.";
 }
 
 function renderDeckThemeControls() {
@@ -2801,7 +2802,7 @@ function renderDeckInspector() {
   const data = surface.elements.find((item) => item.id === deckState.selectedId);
 
   if (!data) {
-    body.appendChild(el("p", "dash-hint", "Selecciona un elemento para editarlo."));
+    body.appendChild(el("p", "dash-hint", "Seleccionar un elemento para editarlo."));
   } else {
     body.appendChild(el("div", "deck-inspector-type", data.tipo));
     const geometry = el("div", "deck-field-grid");
@@ -3091,7 +3092,7 @@ async function saveDeck(silent) {
       renderDeck();
       showModal({
         title: "Cambios guardados",
-        body: "El deck se guardó correctamente.",
+        body: "La presentación se guardó correctamente.",
         actions: [
           { label: "Cerrar", className: "btn--danger", onClick: closeModal },
         ],
@@ -3121,7 +3122,7 @@ async function generateDeck() {
     deckSetStatus();
     showModal({
       title: "PowerPoint generado",
-      body: `Versión generada: ${data.version}. Autoriza la versión para poder enviarla.`,
+      body: `Versión generada: ${data.version}. Se debe autorizar la versión para poder enviarla.`,
       actions: [
         {
           label: "Gestionar envío",
@@ -3150,7 +3151,7 @@ async function generateDeck() {
 function downloadDeck() {
   const estado = deckState.estado || {};
   if (!estado.version_actual) {
-    showError("Primero genera el archivo .pptx.");
+    showError("Primero se debe generar el archivo .pptx.");
     return;
   }
   const link = document.createElement("a");
@@ -3208,7 +3209,7 @@ function promptDeckVersionUpload() {
     : "";
   showModal({
     title: "Subir versión editada",
-    body: `${warning}Selecciona un archivo .pptx editado en PowerPoint.`,
+    body: `${warning}Seleccionar un archivo .pptx editado en PowerPoint.`,
     actions: [
       { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
       {
@@ -3227,10 +3228,10 @@ function promptDeckVersionUpload() {
 async function uploadDeckVersion(file) {
   if (!isEditor() || !file) return;
   showModal({
-    title: "Subiendo versión",
+    title: "Carga de versión en curso",
     html: true,
     body:
-      '<div class="process-line"><span class="spinner"></span><span>Subiendo el archivo .pptx…</span></div>',
+      '<div class="process-line"><span class="spinner"></span><span>Se está cargando el archivo .pptx…</span></div>',
     actions: [],
   });
   try {
@@ -3245,7 +3246,7 @@ async function uploadDeckVersion(file) {
     deckSetStatus();
     showModal({
       title: "Versión cargada",
-      body: `Se reemplazó la versión vigente por ${data.version}. Autoriza la versión para poder enviarla.`,
+      body: `Se reemplazó la versión vigente por ${data.version}. Se debe autorizar la versión para poder enviarla.`,
       actions: [
         {
           label: "Autorizar",
@@ -3281,7 +3282,7 @@ async function authorizeDeck() {
   if (!isEditor()) return;
   const estado = deckState.estado || {};
   if (!estado.version_actual) {
-    showError("Primero genera el archivo .pptx.");
+    showError("Primero se debe generar el archivo .pptx.");
     return;
   }
   try {
@@ -3412,8 +3413,6 @@ function deckPresentationKeys(event) {
 function bindDeckShell() {
   const nav = document.querySelector('[data-nav="diapositivas"]');
   if (nav) nav.addEventListener("click", () => openPresentation());
-  const back = document.getElementById("btn-back-carga-deck");
-  if (back) back.addEventListener("click", () => showView("carga"));
 
   const save = document.getElementById("btn-deck-save");
   if (save) save.addEventListener("click", () => saveDeck(false));
@@ -3685,7 +3684,7 @@ function renderEnviosGlobal() {
   });
   container.appendChild(channel.wrapper);
 
-  const link = enviosField("Link al Viewer", "url", glob.link_viewer);
+  const link = enviosField("Enlace al visor", "url", glob.link_viewer);
   link.input.disabled = !editor;
   link.input.addEventListener("input", () => {
     glob.link_viewer = link.input.value.trim();
@@ -3701,7 +3700,7 @@ function renderEnviosGroups() {
   const groups = (enviosState.correos && enviosState.correos.grupos) || [];
   if (!groups.length) {
     container.appendChild(
-      el("p", "envios-empty", "No hay grupos configurados. Agrega uno para comenzar.")
+      el("p", "envios-empty", "No hay grupos configurados. Es posible añadir uno para comenzar.")
     );
     return;
   }
@@ -3763,7 +3762,7 @@ function renderEnviosGroup(group, index, editor) {
     label: item.nombre,
   }));
   const scenario = enviosSelect(
-    "Scenario / cadencia",
+    "Escenario / cadencia",
     scenarioOptions,
     group.scenario
   );
@@ -3938,8 +3937,6 @@ async function sendEnvios() {
 function bindEnviosShell() {
   const nav = document.querySelector('[data-nav="envios"]');
   if (nav) nav.addEventListener("click", () => openEnvios());
-  const back = document.getElementById("btn-back-carga-envios");
-  if (back) back.addEventListener("click", () => showView("carga"));
   const save = document.getElementById("btn-envios-save");
   if (save) save.addEventListener("click", saveEnvios);
   const test = document.getElementById("btn-envios-test");
@@ -3977,7 +3974,7 @@ function bindShell() {
   if (cargaNav) {
     cargaNav.addEventListener("click", () => showView("carga"));
   }
-  document.getElementById("btn-back-carga").addEventListener("click", () => {
+  document.getElementById("btn-gestion-reportes").addEventListener("click", () => {
     showView("carga");
   });
   document.getElementById("btn-save-dashboard").addEventListener("click", saveDashboard);

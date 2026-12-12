@@ -131,9 +131,9 @@ def _parse_filters(raw):
     try:
         data = json.loads(raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError("El parametro 'filters' no es JSON valido.") from exc
+        raise ValueError("El parámetro 'filters' no es un JSON válido.") from exc
     if not isinstance(data, dict):
-        raise ValueError("El parametro 'filters' debe ser un objeto JSON.")
+        raise ValueError("El parámetro 'filters' debe ser un objeto JSON.")
     return data
 
 
@@ -150,7 +150,7 @@ def _int_arg(name: str, default: int) -> int:
     try:
         return int(raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError("El parametro '{}' debe ser entero.".format(name)) from exc
+        raise ValueError("El parámetro '{}' debe ser un entero.".format(name)) from exc
 
 
 def register_static_routes(app) -> None:
@@ -203,7 +203,7 @@ def register_api_routes(app) -> None:
         rid = payload.get("seccion_id")
         nombre = payload.get("nombre")
         if not rid:
-            return _error("Falta 'seccion_id'.")
+            return _error("Falta el parámetro 'seccion_id'.")
         _, user = _current_role()
         try:
             section = panel.rename_section(rid, nombre, user=user)
@@ -242,7 +242,7 @@ def register_api_routes(app) -> None:
         payload = request.get_json(silent=True) or {}
         rid = payload.get("rid")
         if not rid:
-            return _error("Falta 'rid'.")
+            return _error("Falta el parámetro 'rid'.")
         try:
             frame = analytics.load_terminal_frame(rid)
             frame = analytics.filter_frame(frame, payload.get("filters"))
@@ -302,7 +302,7 @@ def register_api_routes(app) -> None:
     def add_deck_asset():
         file = request.files.get("file")
         if file is None or not file.filename:
-            return _error("No se recibio ninguna imagen.")
+            return _error("No se recibió ninguna imagen.")
         try:
             asset = presentations.add_asset(file.filename, file.read())
         except Exception as exc:
@@ -365,7 +365,7 @@ def register_api_routes(app) -> None:
     def upload_deck_version():
         file = request.files.get("file")
         if file is None or not file.filename:
-            return _error("No se recibio ningun archivo.")
+            return _error("No se recibió ningún archivo.")
         _, user = _current_role()
         try:
             result = presentations.import_version(
@@ -383,7 +383,7 @@ def register_api_routes(app) -> None:
         try:
             data = presentations.read_version(version)
         except FileNotFoundError:
-            return _error("Version no encontrada.", 404)
+            return _error("Versión no encontrada.", 404)
         except Exception as exc:
             return _handle_error(exc)
         name = os.path.basename(version)
@@ -448,14 +448,14 @@ def register_api_routes(app) -> None:
                 filename = "reporte_incidentes.pptx"
             elif tipo == "ppt_seccion":
                 if not rid:
-                    raise DeliveryValidationError("Falta el parametro 'rid'.")
+                    raise DeliveryValidationError("Falta el parámetro 'rid'.")
                 data = exports.build_section_pptx(
                     presentations.load_deck(), rid
                 )
                 filename = "{}.pptx".format(rid)
             elif tipo == "excel_seccion":
                 if not rid:
-                    raise DeliveryValidationError("Falta el parametro 'rid'.")
+                    raise DeliveryValidationError("Falta el parámetro 'rid'.")
                 data = exports.build_excel_seccion(rid)
                 filename = "{}.xlsx".format(rid)
             elif tipo == "excel_consolidado":
@@ -465,7 +465,7 @@ def register_api_routes(app) -> None:
                 filename = "reportes_consolidado.xlsx"
             else:
                 raise DeliveryValidationError(
-                    "Tipo de export desconocido: {}".format(tipo)
+                    "Tipo de exportación desconocido: {}".format(tipo)
                 )
         except Exception as exc:
             return _handle_error(exc)
@@ -530,7 +530,7 @@ def register_api_routes(app) -> None:
     def upload(rid):
         file = request.files.get("file")
         if file is None or not file.filename:
-            return _error("No se recibio ningun archivo.")
+            return _error("No se recibió ningún archivo.")
         _, user = _current_role()
         try:
             estado = panel.upload(rid, file.filename, file.read(), user=user)

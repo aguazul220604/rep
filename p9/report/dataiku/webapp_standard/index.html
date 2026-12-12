@@ -21,7 +21,7 @@
             data-nav="carga"
             type="button"
           >
-            Carga de archivos
+            Gestión de reportes
           </button>
           <div class="nav-group" id="nav-reports"></div>
           <button class="nav-item" data-nav="diapositivas" type="button">
@@ -1458,20 +1458,26 @@
             <div class="brand-text">
               <h1 class="wordmark">Banamex</h1>
               <p>Gestión de Reporte de Incidentes</p>
-            <p class="masthead-sub">
-              Cognitive Services and Machine Learning Center of Excellence
-            </p>
+            </div>
           </div>
-        </div>
-        <div class="header-date" id="header-date"></div>
+          <div class="header-actions">
+            <div class="header-date" id="header-date"></div>
+            <button
+              class="btn btn--ghost btn--sm"
+              id="btn-gestion-reportes"
+              type="button"
+            >
+              Gestión de reportes
+            </button>
+          </div>
         </header>
 
         <main class="page">
           <section class="view view--carga" id="view-carga">
             <p class="page-description">
-              Centralizador para realizar gestión operativa en el manejo del
-              control de incidentes. Capacidad del sistema para subir los
-              reportes generados desde ServiceNow.
+              Sistema centralizado para la gestión operativa del control de
+              incidentes. Permite la carga de los reportes generados en
+              ServiceNow.
             </p>
 
             <div class="report-grid" id="report-grid"></div>
@@ -1501,13 +1507,6 @@
           <section class="view view--dashboard" id="view-dashboard" hidden>
             <div class="dash-head">
               <div class="dash-title">
-                <button
-                  class="btn btn--ghost btn--sm"
-                  id="btn-back-carga"
-                  type="button"
-                >
-                  Carga
-                </button>
                 <span id="dash-report-id"></span>
                 <span class="dash-sep">/</span>
                 <strong>Dashboard</strong>
@@ -1579,8 +1578,8 @@
                     Añadir gráfico
                   </button>
                   <span class="dash-hint">
-                    Arrastra los widgets para moverlos y usa el borde inferior
-                    derecho para redimensionarlos.
+                    Los widgets se mueven arrastrándolos y se redimensionan
+                    mediante el borde inferior derecho.
                   </span>
                 </div>
 
@@ -1594,13 +1593,6 @@
               <div class="deck-head-top">
                 <div class="deck-title-block">
                   <h2 class="deck-page-title">Gestión de Diapositivas</h2>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-back-carga-deck"
-                    type="button"
-                  >
-                    Carga
-                  </button>
                 </div>
                 <div class="deck-actions">
                   <span class="deck-status" id="deck-status"></span>
@@ -1686,7 +1678,7 @@
                     type="button"
                     hidden
                   >
-                    + Añadir nueva
+                    + Añadir diapositiva
                   </button>
                   <button
                     class="btn btn--danger btn--sm deck-add-slide"
@@ -1694,7 +1686,7 @@
                     type="button"
                     hidden
                   >
-                    Eliminar actual
+                    Eliminar diapositiva
                   </button>
                 </div>
                 <div class="deck-thumb-list" id="deck-thumb-list"></div>
@@ -1812,13 +1804,6 @@
           <section class="view view--envios" id="view-envios" hidden>
             <div class="dash-head">
               <div class="dash-title">
-                <button
-                  class="btn btn--ghost btn--sm"
-                  id="btn-back-carga-envios"
-                  type="button"
-                >
-                  Carga
-                </button>
                 <span>Envíos</span>
                 <span class="dash-sep">/</span>
                 <strong>Configuración de correos</strong>
@@ -1867,7 +1852,7 @@
                     type="button"
                     hidden
                   >
-                    + Grupo
+                    + Añadir grupo
                   </button>
                 </div>
                 <div class="envios-groups" id="envios-groups"></div>

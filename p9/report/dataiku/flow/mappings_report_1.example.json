@@ -1,0 +1,65 @@
+{
+  "terminal_dataset": "reporte_1",
+  "default_category": "No especificada",
+  "columns": {
+    "incident_number": ["number"],
+    "application": ["u_business_application", "app"],
+    "assignment_group": ["assignment_group"],
+    "priority": ["priority"],
+    "opened_at": ["opened_at"],
+    "resolved_at": ["resolved_at"],
+    "state": ["state"]
+  },
+  "value_sources": {
+    "causante": "TSA Activo"
+  },
+  "value_maps": {
+    "causante": {
+      "Si": "Citi",
+      "Sí": "Citi",
+      "No": "Banamex"
+    }
+  },
+  "sector_rules": [
+    {
+      "field": "assignment_group",
+      "contains": ["CTI", "TSA"],
+      "value": "Citi"
+    },
+    {
+      "field": "assignment_group",
+      "contains": ["INFRA", "NETWORK", "SERVER"],
+      "value": "Infraestructura"
+    },
+    {
+      "field": "assignment_group",
+      "contains": ["APPS", "APP", "DESARROLLO"],
+      "value": "Tecnología"
+    }
+  ],
+  "causa_raiz_rules": [
+    {
+      "field": "close_notes",
+      "rules": [
+        {"contains": "software", "value": "Software"},
+        {"contains": "hardware", "value": "Hardware"},
+        {"contains": "security", "value": "Security"},
+        {"contains": "capacity", "value": "Capacity"},
+        {"contains": "implementation", "value": "Implementation"},
+        {"contains": "undelivered", "value": "Undelivered"}
+      ]
+    }
+  ],
+  "phases": [
+    {"name": "Detect", "start": "sys_created_on", "end": "opened_at"},
+    {"name": "Escalate", "start": "opened_at", "end": "escalated_at"},
+    {"name": "Diagnose", "start": "escalated_at", "end": "diagnosed_at"},
+    {"name": "Repair", "start": "diagnosed_at", "end": "repaired_at"},
+    {"name": "Restore", "start": "repaired_at", "end": "resolved_at"}
+  ],
+  "aging": {
+    "edges": [30, 60, 90],
+    "labels": ["0-30", "31-60", "61-90", ">90"]
+  },
+  "dedupe": ["number"]
+}

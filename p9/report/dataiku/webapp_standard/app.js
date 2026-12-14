@@ -12,14 +12,22 @@ const POLL_MS = 2000;
 const POLL_MAX_ATTEMPTS = 450;
 const GRID_COLUMNS = 12;
 const GRID_ROW_HEIGHT = 64;
+const DASH_REFRESH_MS = 30000;
 
 const dashState = {
   rid: null,
   dashboard: null,
+  datasets: [],
+  columnsByDataset: {},
+  studioDataset: null,
   columns: [],
   selectedColumns: null,
   search: "",
   chartEditId: null,
+  filters: { values: {}, dates: {} },
+  filtersByDataset: {},
+  filterDefs: [],
+  filtersTimer: null,
   table: { page: 1, page_size: 25, sort: null, dir: "asc", total: 0, pages: 1 },
   dirty: false,
   renderToken: 0,
@@ -29,6 +37,9 @@ const dashState = {
   inspectorTab: "datos",
   history: [],
   future: [],
+  crossFilter: {},
+  refreshTimer: null,
+  lastVersion: null,
 };
 
 const enviosState = {
@@ -37,8 +48,11 @@ const enviosState = {
   scenarios: [],
   artefactos: {},
   estado: {},
+  autorizados: {},
+  tags: [],
   dirty: false,
-  loading: false,
+  saving: false,
+  sending: false,
 };
 
 /* --------------------------------------------------------------- Utilidades */
@@ -203,6 +217,105 @@ function sectionLabel(rid) {
   return (section && section.nombre) || rid;
 }
 
+function datasetById(rid) {
+  return dashState.datasets.find((item) => item.seccion_id === rid) || null;
+}
+
+function datasetLabel(rid) {
+  const dataset = datasetById(rid);
+  return (dataset && (dataset.nombre || dataset.seccion_id)) || rid || "—";
+}
+
+function datasetColumns(rid) {
+  if (!rid) return [];
+  if (!dashState.columnsByDataset[rid]) dashState.columnsByDataset[rid] = [];
+  return dashState.columnsByDataset[rid];
+}
+
+function storeDatasetColumns(rid, columns) {
+  if (!rid) return;
+  dashState.columnsByDataset[rid] = Array.isArray(columns) ? columns : [];
+}
+
+function readyDatasets() {
+  return dashState.datasets.filter(
+    (item) => item.estado === "listo" && item.activo !== false
+  );
+}
+
+function firstReadyDataset() {
+  const ready = readyDatasets();
+  return ready.length ? ready[0].seccion_id : null;
+}
+
+function fallbackDataset() {
+  return firstReadyDataset() || (dashState.datasets[0] || {}).seccion_id || null;
+}
+
+function datasetFilters(rid) {
+  if (!rid) return { values: {}, dates: {} };
+  if (!dashState.filtersByDataset[rid]) {
+    dashState.filtersByDataset[rid] = { values: {}, dates: {} };
+  }
+  return dashState.filtersByDataset[rid];
+}
+
+function crossFilterFor(rid) {
+  if (!rid) return { values: {} };
+  if (!dashState.crossFilter[rid]) dashState.crossFilter[rid] = { values: {} };
+  return dashState.crossFilter[rid];
+}
+
+function datasetFilterPayload(rid) {
+  const filters = datasetFilters(rid);
+  const cross = crossFilterFor(rid);
+  return {
+    values: Object.assign({}, filters.values, cross.values),
+    dates: Object.assign({}, filters.dates),
+  };
+}
+
+function activeFiltersPayload() {
+  const result = {};
+  const ids = new Set([
+    ...Object.keys(dashState.filtersByDataset || {}),
+    ...Object.keys(dashState.crossFilter || {}),
+  ]);
+  ids.forEach((rid) => {
+    const payload = datasetFilterPayload(rid);
+    if (
+      Object.keys(payload.values).length ||
+      Object.keys(payload.dates).length
+    ) {
+      result[rid] = payload;
+    }
+  });
+  return result;
+}
+
+function syncColumnsFor(rid) {
+  const columns = datasetColumns(rid);
+  const changed = dashState.columns !== columns;
+  dashState.columns = columns;
+  if (changed) {
+    dashState.selectedColumns = null;
+  }
+  return changed;
+}
+
+function currentStudioDataset(widget) {
+  if (widget && isDataWidget(widget) && widget.dataset) return widget.dataset;
+  return (
+    dashState.studioDataset ||
+    dashState.rid ||
+    fallbackDataset()
+  );
+}
+
+function syncStudioColumns(widget) {
+  return syncColumnsFor(currentStudioDataset(widget));
+}
+
 function applyEstado(rid, estado) {
   const section = sectionById(rid);
   if (!section) return;
@@ -219,6 +332,7 @@ function applyEstado(rid, estado) {
 /* ------------------------------------------------------------------- Render */
 function renderNavReports() {
   const container = document.getElementById("nav-reports");
+  if (!container) return;
   container.innerHTML = "";
   state.secciones
     .filter((section) => section.activo !== false)
@@ -704,23 +818,28 @@ function escapeAttr(value) {
 }
 
 function showView(name) {
+  if (!isEditor() && name !== "dashboard") return;
   const carga = document.getElementById("view-carga");
   const preDashView = document.getElementById("view-pre-dashboard");
   const dashboardView = document.getElementById("view-dashboard");
   const deckView = document.getElementById("view-presentacion");
   const enviosView = document.getElementById("view-envios");
+  const slidesView = document.getElementById("view-slides");
   carga.hidden = name !== "carga";
   if (preDashView) preDashView.hidden = name !== "pre-dashboard";
   dashboardView.hidden = name !== "dashboard";
   if (deckView) deckView.hidden = name !== "presentacion";
   if (enviosView) enviosView.hidden = name !== "envios";
+  if (slidesView) slidesView.hidden = name !== "slides";
+  if (name !== "dashboard") stopDashboardRefresh();
   document.querySelectorAll(".sidebar-nav .nav-item").forEach((button) => {
     const nav = button.dataset.nav;
     let active = false;
     if (name === "carga") active = nav === "carga";
     else if (name === "pre-dashboard") active = nav === state.viewRid;
-    else if (name === "dashboard") active = nav === dashState.rid;
+    else if (name === "dashboard") active = nav === "dashboard";
     else if (name === "presentacion") active = nav === "diapositivas";
+    else if (name === "slides") active = nav === "slides";
     else if (name === "envios") active = nav === "envios";
     button.classList.toggle("nav-item--active", active);
   });
@@ -763,7 +882,7 @@ function isStaticWidget(widget) {
 function isDataWidget(widget) {
   return (
     widget &&
-    ["chart", "kpi", "table"].indexOf(widget.tipo) >= 0
+    ["chart", "kpi", "table", "insights"].indexOf(widget.tipo) >= 0
   );
 }
 
@@ -780,14 +899,19 @@ function applyGridStyle(node, grid) {
   node.style.gridRow = `${grid.y + 1} / span ${grid.h}`;
 }
 
-async function openDashboard(rid) {
-  const section = sectionById(rid);
-  dashState.rid = rid;
+async function openDashboard(datasetId) {
+  dashState.rid = datasetId || null;
   dashState.dashboard = null;
+  dashState.datasets = [];
+  dashState.columnsByDataset = {};
+  dashState.studioDataset = null;
   dashState.columns = [];
   dashState.selectedColumns = null;
   dashState.search = "";
   dashState.chartEditId = null;
+  dashState.filters = { values: {}, dates: {} };
+  dashState.filtersByDataset = {};
+  dashState.filterDefs = [];
   dashState.table = {
     page: 1,
     page_size: 25,
@@ -803,29 +927,138 @@ async function openDashboard(rid) {
   dashState.inspectorTab = "datos";
   dashState.history = [];
   dashState.future = [];
+  dashState.crossFilter = {};
+  dashState.lastVersion = null;
   const studioOverlay = document.getElementById("studio-overlay");
   if (studioOverlay) studioOverlay.hidden = true;
   document.body.classList.remove("studio-open");
-  document.getElementById("dash-report-id").textContent = section
-    ? section.nombre || rid
-    : rid;
+  document.getElementById("dash-report-id").textContent = "Análisis";
   document.getElementById("btn-save-dashboard").hidden = true;
-  document.getElementById("btn-add-chart").hidden = true;
+  const editor = isEditor();
   const editButton = document.getElementById("btn-edit-dashboard");
-  if (editButton) editButton.hidden = !isEditor();
-  document.getElementById("table-search").value = "";
-  document.getElementById("table-page-size").value = "25";
+  if (editButton) editButton.hidden = !editor;
+  const tableSearch = document.getElementById("table-search");
+  if (tableSearch) tableSearch.value = "";
+  const tablePageSize = document.getElementById("table-page-size");
+  if (tablePageSize) tablePageSize.value = "25";
   showView("dashboard");
   try {
-    const data = await api(`/api/dashboard/${rid}`);
+    const [catalog, data] = await Promise.all([
+      api("/api/datasets"),
+      api("/api/dashboard"),
+    ]);
+    dashState.datasets = catalog.datasets || [];
+    dashState.datasets.forEach((dataset) => {
+      storeDatasetColumns(dataset.seccion_id, dataset.columns || []);
+    });
     dashState.dashboard = data.dashboard;
+    const preferred =
+      (datasetId && datasetById(datasetId) ? datasetId : null) ||
+      firstReadyDataset() ||
+      fallbackDataset();
+    dashState.rid = preferred;
+    dashState.studioDataset = preferred;
+    syncColumnsFor(preferred);
     activePage();
-    await loadTable(1);
+    if (editor && preferred && (datasetById(preferred) || {}).estado === "listo") {
+      await loadTable(1);
+    } else if (editor) {
+      renderTable({
+        rows: [],
+        columns: [],
+        selected: [],
+        page: 1,
+        pages: 1,
+        total: 0,
+      });
+      renderColumnList();
+    }
+    await loadDashboardFilters();
     renderDashboard();
+    startDashboardRefresh();
   } catch (error) {
     showError(error.message);
-    showView("carga");
+    if (isEditor()) showView("carga");
   }
+}
+
+let dashVisibilityHandler = null;
+
+function setDashRefreshStatus(text) {
+  const node = document.getElementById("dash-refresh-status");
+  if (node) node.textContent = text || "";
+}
+
+function stopDashboardRefresh() {
+  if (dashState.refreshTimer) {
+    clearInterval(dashState.refreshTimer);
+    dashState.refreshTimer = null;
+  }
+  if (dashVisibilityHandler) {
+    document.removeEventListener("visibilitychange", dashVisibilityHandler);
+    dashVisibilityHandler = null;
+  }
+}
+
+async function reloadDatasetsCatalog() {
+  const data = await api("/api/datasets");
+  dashState.datasets = data.datasets || [];
+  dashState.datasets.forEach((dataset) => {
+    storeDatasetColumns(dataset.seccion_id, dataset.columns || []);
+  });
+  renderDatasetList();
+  renderTableDatasetSelect();
+}
+
+async function checkDashboardVersion() {
+  if (
+    state.view !== "dashboard" ||
+    document.visibilityState === "hidden"
+  ) {
+    return;
+  }
+  try {
+    const data = await api("/api/dashboard/version");
+    const signature = JSON.stringify(data.version || {});
+    if (dashState.lastVersion === null) {
+      dashState.lastVersion = signature;
+      setDashRefreshStatus("Actualizado " + new Date().toLocaleTimeString("es-MX"));
+      return;
+    }
+    if (signature !== dashState.lastVersion) {
+      dashState.lastVersion = signature;
+      await reloadDatasetsCatalog();
+      await loadDashboardFilters();
+      if (dashState.rid) {
+        const active = datasetById(dashState.rid);
+        if (!active || active.estado !== "listo") {
+          dashState.rid = firstReadyDataset() || fallbackDataset();
+          dashState.studioDataset = dashState.rid;
+          syncColumnsFor(dashState.rid);
+          renderDatasetList();
+          renderTableDatasetSelect();
+          renderColumnList();
+        }
+        if (isEditor()) await loadTable(1);
+      }
+      renderSchemaWarning();
+      renderWidgets();
+      setDashRefreshStatus("Actualizado " + new Date().toLocaleTimeString("es-MX"));
+    }
+  } catch (error) {
+    setDashRefreshStatus("Sin conexión");
+  }
+}
+
+function startDashboardRefresh() {
+  stopDashboardRefresh();
+  setDashRefreshStatus("");
+  dashState.refreshTimer = setInterval(checkDashboardVersion, DASH_REFRESH_MS);
+  dashVisibilityHandler = () => {
+    if (document.visibilityState === "visible") checkDashboardVersion();
+  };
+  document.addEventListener("visibilitychange", dashVisibilityHandler);
+  checkDashboardVersion();
 }
 
 async function loadTable(page) {
@@ -843,8 +1076,17 @@ async function loadTable(page) {
   if (dashState.selectedColumns && dashState.selectedColumns.length) {
     params.set("columns", dashState.selectedColumns.join(","));
   }
+  const filters = datasetFilterPayload(dashState.rid);
+  if (
+    (filters.values && Object.keys(filters.values).length) ||
+    (filters.dates && Object.keys(filters.dates).length) ||
+    filters.search
+  ) {
+    params.set("filters", JSON.stringify(filters));
+  }
   const data = await api(`/api/table/${dashState.rid}?${params.toString()}`);
-  dashState.columns = data.columns || [];
+  storeDatasetColumns(dashState.rid, data.columns || []);
+  dashState.columns = datasetColumns(dashState.rid);
   if (dashState.selectedColumns && dashState.selectedColumns.length) {
     const available = new Set(dashState.columns.map((column) => column.name));
     const valid = dashState.selectedColumns.filter((name) => available.has(name));
@@ -857,9 +1099,219 @@ async function loadTable(page) {
   dashState.table.page = data.page || 1;
   dashState.table.pages = data.pages || 1;
   dashState.table.total = data.total || 0;
+  if (
+    dashState.dashboard &&
+    Array.isArray(dashState.dashboard.derived_fields)
+  ) {
+    dashState.dashboard.derived_fields
+      .filter(
+        (field) =>
+          !field.dataset || field.dataset === dashState.rid
+      )
+      .forEach(registerDerivedColumn);
+  }
   renderTable(data);
   renderColumnList();
   return data;
+}
+
+async function loadDashboardFilters() {
+  try {
+    const data = await api("/api/dashboard/filters");
+    dashState.filterDefs = data.filters || [];
+    if (dashState.dashboard && Array.isArray(dashState.dashboard.derived_fields)) {
+      dashState.dashboard.derived_fields
+        .filter(
+          (field) =>
+            !field.dataset || field.dataset === dashState.rid
+        )
+        .forEach(registerDerivedColumn);
+    }
+    dashState.filterDefs.forEach((def) => {
+      const rid = def.dataset || dashState.rid;
+      const scoped = datasetFilters(rid);
+      const valid = new Set(
+        dashState.filterDefs
+          .filter((item) => (item.dataset || dashState.rid) === rid)
+          .map((item) => item.field)
+      );
+      Object.keys(scoped.values).forEach((field) => {
+        if (!valid.has(field)) delete scoped.values[field];
+      });
+      Object.keys(scoped.dates).forEach((field) => {
+        if (!valid.has(field)) delete scoped.dates[field];
+      });
+    });
+  } catch (error) {
+    dashState.filterDefs = [];
+  }
+  renderDashboardFilters();
+}
+
+function renderDashboardFilters() {
+  const container = document.getElementById("dash-filters");
+  if (!container) return;
+  container.innerHTML = "";
+  if (!dashState.filterDefs.length) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  dashState.filterDefs.forEach((def) => {
+    const rid = def.dataset || dashState.rid;
+    const scoped = datasetFilters(rid);
+    const wrap = el("label", "dash-filter");
+    wrap.appendChild(
+      el(
+        "span",
+        "dash-filter-label",
+        `${datasetLabel(rid)} · ${def.label || def.field}`
+      )
+    );
+    if (def.tipo === "date_range") {
+      const current = scoped.dates[def.field] || {};
+      const from = document.createElement("input");
+      from.type = "date";
+      from.value = current.from || "";
+      const to = document.createElement("input");
+      to.type = "date";
+      to.value = current.to || "";
+      const update = () => {
+        scoped.dates[def.field] = {
+          from: from.value,
+          to: to.value,
+        };
+        scheduleDashboardRefresh();
+      };
+      from.addEventListener("change", update);
+      to.addEventListener("change", update);
+      wrap.appendChild(from);
+      wrap.appendChild(el("span", "dash-filter-sep", "a"));
+      wrap.appendChild(to);
+    } else if (def.tipo === "search") {
+      const input = document.createElement("input");
+      input.type = "search";
+      input.placeholder = "Buscar";
+      input.value = (scoped.values[def.field] || [])[0] || "";
+      input.addEventListener("input", () => {
+        if (input.value) {
+          scoped.values[def.field] = [input.value];
+        } else {
+          delete scoped.values[def.field];
+        }
+        scheduleDashboardRefresh();
+      });
+      wrap.appendChild(input);
+    } else {
+      const select = document.createElement("select");
+      select.multiple = true;
+      select.size = Math.min(4, Math.max(2, (def.options || []).length));
+      const active = new Set(
+        (scoped.values[def.field] || []).map(String)
+      );
+      (def.options || []).forEach((option) => {
+        const item = document.createElement("option");
+        item.value = String(option);
+        item.textContent = String(option);
+        if (active.has(String(option))) item.selected = true;
+        select.appendChild(item);
+      });
+      select.addEventListener("change", () => {
+        const picked = Array.from(select.selectedOptions).map(
+          (option) => option.value
+        );
+        if (picked.length) {
+          scoped.values[def.field] = picked;
+        } else {
+          delete scoped.values[def.field];
+        }
+        scheduleDashboardRefresh();
+      });
+      wrap.appendChild(select);
+    }
+    container.appendChild(wrap);
+  });
+  const reset = el("button", "btn btn--ghost btn--sm", "Limpiar filtros");
+  reset.type = "button";
+  reset.addEventListener("click", () => {
+    dashState.filtersByDataset = {};
+    dashState.crossFilter = {};
+    renderDashboardFilters();
+    renderCrossFilterChips();
+    scheduleDashboardRefresh(true);
+  });
+  container.appendChild(reset);
+}
+
+function scheduleDashboardRefresh(immediate) {
+  if (dashState.filtersTimer) clearTimeout(dashState.filtersTimer);
+  dashState.filtersTimer = setTimeout(() => {
+    dashState.filtersTimer = null;
+    refreshDashboardData();
+  }, immediate ? 0 : 250);
+}
+
+function renderCrossFilterChips() {
+  const container = document.getElementById("dash-crossfilters");
+  if (!container) return;
+  const entries = [];
+  Object.keys(dashState.crossFilter || {}).forEach((rid) => {
+    const values =
+      (dashState.crossFilter[rid] &&
+        dashState.crossFilter[rid].values) ||
+      {};
+    Object.keys(values).forEach((field) => {
+      entries.push({ rid, field, values: values[field] });
+    });
+  });
+  if (!entries.length) {
+    container.hidden = true;
+    container.innerHTML = "";
+    return;
+  }
+  container.hidden = false;
+  container.innerHTML = "";
+  container.appendChild(el("span", "dash-filter-label", "Cruce:"));
+  entries.forEach((entry) => {
+    const chip = el(
+      "button",
+      "dash-chip",
+      `${datasetLabel(entry.rid)} · ${entry.field}: ${(entry.values || []).join(
+        ", "
+      )} ×`
+    );
+    chip.type = "button";
+    chip.addEventListener("click", () => {
+      const cross = crossFilterFor(entry.rid);
+      delete cross.values[entry.field];
+      scheduleDashboardRefresh(true);
+    });
+    container.appendChild(chip);
+  });
+  const clear = el("button", "btn btn--ghost btn--sm", "Limpiar cruce");
+  clear.type = "button";
+  clear.addEventListener("click", () => {
+    dashState.crossFilter = {};
+    scheduleDashboardRefresh(true);
+  });
+  container.appendChild(clear);
+}
+
+function applyCrossFilter(rid, field, value) {
+  if (!field || value === undefined || value === null || value === "") return;
+  const cross = crossFilterFor(rid || dashState.rid);
+  const selected = (cross.values[field] || []).map(String);
+  const text = String(value);
+  const next = selected.includes(text)
+    ? selected.filter((item) => item !== text)
+    : selected.concat(text);
+  if (next.length) {
+    cross.values[field] = next;
+  } else {
+    delete cross.values[field];
+  }
+  renderCrossFilterChips();
+  scheduleDashboardRefresh(true);
 }
 
 function formatCell(value, formato) {
@@ -983,20 +1435,113 @@ function renderColumnList() {
 function renderDashboard() {
   if (!dashState.dashboard) return;
   activePage();
-  document.getElementById("dash-report-id").textContent =
-    (sectionById(dashState.rid) || {}).nombre || dashState.rid;
+  syncColumnsFor(dashState.rid);
+  document.getElementById("dash-report-id").textContent = dashState.rid
+    ? datasetLabel(dashState.rid)
+    : "Análisis";
   const saveButton = document.getElementById("btn-save-dashboard");
   if (saveButton) saveButton.hidden = true;
-  const addButton = document.getElementById("btn-add-chart");
-  if (addButton) addButton.hidden = true;
   const editButton = document.getElementById("btn-edit-dashboard");
   if (editButton) editButton.hidden = !isEditor();
   const toolbar = document.querySelector(".dash-toolbar");
   if (toolbar) toolbar.hidden = !isEditor();
+  renderDatasetList();
+  renderTableDatasetSelect();
   renderPages();
   renderColumnList();
+  renderDashboardFilters();
+  renderCrossFilterChips();
   renderSchemaWarning();
   renderWidgets();
+}
+
+function renderDatasetList() {
+  const container = document.getElementById("dataset-list");
+  if (!container) return;
+  container.innerHTML = "";
+  if (!dashState.datasets.length) {
+    container.appendChild(el("p", "dash-hint", "Sin datasets disponibles."));
+    return;
+  }
+  dashState.datasets.forEach((dataset) => {
+    const card = el("button", "dataset-card");
+    card.type = "button";
+    if (dataset.seccion_id === dashState.rid) {
+      card.classList.add("is-active");
+    }
+    card.disabled =
+      dataset.estado !== "listo" || dataset.activo === false;
+    card.appendChild(
+      el("span", "dataset-name", dataset.nombre || dataset.seccion_id)
+    );
+    const badge = el(
+      "span",
+      "dataset-badge",
+      dataset.estado || "sin_archivo"
+    );
+    if (dataset.estado === "listo") badge.classList.add("is-ready");
+    card.appendChild(badge);
+    const meta = [];
+    if (dataset.dataset_terminal) meta.push(dataset.dataset_terminal);
+    if (dataset.rows !== undefined && dataset.rows !== null) {
+      meta.push(
+        `${Number(dataset.rows).toLocaleString("es-MX")} filas`
+      );
+    }
+    meta.push(`${(dataset.columns || []).length} columnas`);
+    card.appendChild(el("span", "dataset-meta", meta.join(" · ")));
+    card.addEventListener("click", () =>
+      setActiveDataset(dataset.seccion_id).catch((error) =>
+        showError(error.message)
+      )
+    );
+    container.appendChild(card);
+  });
+  const label = document.getElementById("dataset-active-label");
+  if (label) {
+    label.textContent = dashState.rid ? datasetLabel(dashState.rid) : "—";
+  }
+}
+
+function renderTableDatasetSelect() {
+  const select = document.getElementById("table-dataset");
+  if (!select) return;
+  select.innerHTML = "";
+  readyDatasets().forEach((dataset) => {
+    const option = document.createElement("option");
+    option.value = dataset.seccion_id;
+    option.textContent = dataset.nombre || dataset.seccion_id;
+    if (dataset.seccion_id === dashState.rid) option.selected = true;
+    select.appendChild(option);
+  });
+}
+
+async function setActiveDataset(rid) {
+  const dataset = datasetById(rid);
+  if (!dataset) return;
+  if (dataset.estado !== "listo" || dataset.activo === false) {
+    showError("El dataset todavía no está listo.");
+    return;
+  }
+  dashState.rid = rid;
+  dashState.studioDataset = rid;
+  syncColumnsFor(rid);
+  dashState.selectedColumns = null;
+  dashState.table.page = 1;
+  const header = document.getElementById("dash-report-id");
+  if (header) header.textContent = datasetLabel(rid);
+  renderDatasetList();
+  renderTableDatasetSelect();
+  renderColumnList();
+  renderDashboardFilters();
+  renderCrossFilterChips();
+  renderSchemaWarning();
+  try {
+    await loadTable(1);
+    renderWidgets();
+  } catch (error) {
+    showError(error.message);
+  }
 }
 
 function renderPages() {
@@ -1027,13 +1572,27 @@ function renderPages() {
 }
 
 function missingWidgetColumns() {
-  const available = new Set(dashState.columns.map((column) => column.name));
-  const keys = ["x", "y", "color", "field", "measure"];
   const missing = new Set();
   dashboardWidgets().forEach((widget) => {
+    if (!isDataWidget(widget)) return;
+    const rid = widget.dataset || dashState.rid;
+    const available = new Set(
+      datasetColumns(rid).map((column) => column.name)
+    );
     const spec = widget.spec || {};
-    keys.forEach((key) => {
-      const value = spec[key];
+    ["x", "y", "color", "field", "measure", "rows", "columns"].forEach(
+      (key) => {
+        const value = spec[key];
+        if (value && !available.has(value)) missing.add(value);
+      }
+    );
+    (spec.measures || []).forEach((measure) => {
+      const value =
+        typeof measure === "string" ? measure : measure && measure.field;
+      if (value && !available.has(value)) missing.add(value);
+    });
+    const unpivot = spec.unpivot || {};
+    (unpivot.fields || []).forEach((value) => {
       if (value && !available.has(value)) missing.add(value);
     });
   });
@@ -1089,13 +1648,30 @@ async function renderWidgetPayload(widget, body, payload) {
     body.appendChild(el("p", "widget-error", "Sin datos para este widget."));
     return;
   }
-  if (widget.tipo === "kpi" || payload.kind === "kpi") {
+  if (payload.kind === "insights") {
+    renderInsights(body, payload);
+  } else if (widget.tipo === "kpi" || payload.kind === "kpi") {
     renderKpi(body, payload, widget.formato);
   } else if (payload.kind === "table") {
     renderTableWidget(body, payload, widget.formato);
   } else {
-    await renderFigure(body, payload.figure);
+    await renderFigure(body, payload.figure, widget);
   }
+}
+
+function crossFilterFromPoint(widget, point) {
+  const spec = (widget && widget.spec) || {};
+  if (!point) return null;
+  if (spec.tipo === "pie" || spec.tipo === "doughnut") {
+    return { field: spec.x, value: point.label };
+  }
+  if (spec.color && point.data && point.data.name) {
+    return { field: spec.color, value: point.data.name };
+  }
+  if (spec.x) {
+    return { field: spec.x, value: point.x };
+  }
+  return null;
 }
 
 async function renderWidgetNodes(container, options = {}) {
@@ -1106,13 +1682,53 @@ async function renderWidgetNodes(container, options = {}) {
   const widgets = dashboardWidgets();
   const token = ++dashState.renderToken;
   if (!widgets.length) {
-    container.appendChild(
-      el(
-        "p",
-        "widget-empty",
-        "Aún no se han añadido widgets. Usa “Editar dashboard” para incorporar elementos."
-      )
-    );
+    const guide = el("div", "widget-guide");
+    const editable = isEditor() && !studio;
+    if (studio) {
+      guide.appendChild(
+        el("h3", "widget-guide-title", "Lienzo del dashboard")
+      );
+      guide.appendChild(
+        el(
+          "p",
+          "widget-guide-text",
+          "Utilizar el panel «Elementos» para agregar indicadores, gráficas, tablas, matrices, filtros y campos calculados."
+        )
+      );
+    } else {
+      guide.appendChild(
+        el(
+          "h3",
+          "widget-guide-title",
+          editable
+            ? "Espacio de construcción del dashboard"
+            : "Dashboard en construcción"
+        )
+      );
+      guide.appendChild(
+        el(
+          "p",
+          "widget-guide-text",
+          editable
+            ? "Este apartado está destinado a la creación de indicadores, gráficas, tablas y matrices del reporte, conforme a las necesidades de análisis."
+            : "El equipo de Reportes aún no ha publicado contenido para este dashboard. Una vez configurado, este espacio permitirá consultar los indicadores y gráficos del reporte."
+        )
+      );
+      if (editable) {
+        guide.appendChild(
+          el(
+            "p",
+            "widget-guide-text",
+            "Para iniciar, ejecutar el reporte, seleccionar «Editar dashboard» y utilizar el panel «Elementos». Los cambios se conservan mediante «Guardar cambios»."
+          )
+        );
+        const button = el("button", "btn btn--danger", "Editar dashboard");
+        button.type = "button";
+        button.addEventListener("click", openStudio);
+        guide.appendChild(button);
+      }
+    }
+    container.appendChild(guide);
     return;
   }
 
@@ -1131,6 +1747,15 @@ async function renderWidgetNodes(container, options = {}) {
 
     const head = el("div", "widget-head");
     head.appendChild(el("span", "widget-title", widgetTitle(widget)));
+    if (isDataWidget(widget)) {
+      head.appendChild(
+        el(
+          "span",
+          "widget-dataset",
+          datasetLabel(widget.dataset || dashState.rid)
+        )
+      );
+    }
     if (editable) {
       const actions = el("div", "widget-actions");
       const settings = el("button", "icon-btn", "⚙");
@@ -1179,13 +1804,18 @@ async function renderWidgetNodes(container, options = {}) {
   const request = chartWidgets.map((widget) => ({
     id: widget.id,
     tipo: widget.tipo,
+    dataset: widget.dataset || dashState.rid,
     spec: widgetSpec(widget),
   }));
   try {
-    const data = await api(`/api/dashboard/${dashState.rid}/charts`, {
+    const data = await api("/api/dashboard/charts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ widgets: request }),
+      body: JSON.stringify({
+        widgets: request,
+        filters: activeFiltersPayload(),
+        derived_fields: (dashState.dashboard && dashState.dashboard.derived_fields) || [],
+      }),
     });
     if (token !== dashState.renderToken) return;
     const results = data.results || {};
@@ -1297,13 +1927,47 @@ async function renderWidgetBody(widget, body, token) {
     body.textContent = widget.texto || "";
     return;
   }
+  if (widget.tipo === "insights") {
+    const rid = widget.dataset || dashState.rid;
+    try {
+      const rules = ((widget.spec && widget.spec.rules) || []).map(
+        (rule) => Object.assign({}, rule, { dataset: rid })
+      );
+      const data = await api("/api/dashboard/insights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rules,
+          dataset: rid,
+          filters: activeFiltersPayload(),
+          derived_fields:
+            (dashState.dashboard && dashState.dashboard.derived_fields) || [],
+        }),
+      });
+      if (token !== dashState.renderToken) return;
+      await renderWidgetPayload(widget, body, {
+        kind: "insights",
+        items: data.items || [],
+      });
+    } catch (error) {
+      if (token !== dashState.renderToken) return;
+      body.innerHTML = "";
+      body.appendChild(el("p", "widget-error", error.message));
+    }
+    return;
+  }
+  const rid = widget.dataset || dashState.rid;
   try {
     const payload = await api("/api/chart", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        rid: dashState.rid,
+        rid,
         spec: widgetSpec(widget),
+        filters: datasetFilterPayload(rid),
+        derived_fields: (
+          (dashState.dashboard && dashState.dashboard.derived_fields) || []
+        ).filter((field) => !field.dataset || field.dataset === rid),
       }),
     });
     if (token !== dashState.renderToken) return;
@@ -1340,6 +2004,24 @@ function renderKpi(body, payload, formato) {
   body.appendChild(el("div", "kpi-label", payload.label || ""));
 }
 
+function renderInsights(body, payload) {
+  body.innerHTML = "";
+  const items = payload.items || [];
+  if (!items.length) {
+    body.appendChild(el("p", "dash-hint", "Sin hallazgos para los filtros actuales."));
+    return;
+  }
+  const list = el("ul", "insight-list");
+  items.forEach((item) => {
+    const row = el("li", "insight-item");
+    row.classList.add(`insight-${item.severidad || "info"}`);
+    row.appendChild(el("strong", "insight-title", item.titulo || "Hallazgo"));
+    row.appendChild(el("span", "insight-text", item.texto || ""));
+    list.appendChild(row);
+  });
+  body.appendChild(list);
+}
+
 function renderTableWidget(body, payload, formato) {
   body.innerHTML = "";
   const rows = payload.rows || [];
@@ -1363,7 +2045,8 @@ function renderTableWidget(body, payload, formato) {
     const row = document.createElement("tr");
     columns.forEach((name) => {
       const cell = document.createElement("td");
-      cell.textContent = formatCell(record[name], formato);
+      const columnFormat = (payload.formato || {})[name] || formato;
+      cell.textContent = formatCell(record[name], columnFormat);
       row.appendChild(cell);
     });
     tbody.appendChild(row);
@@ -1372,7 +2055,7 @@ function renderTableWidget(body, payload, formato) {
   body.appendChild(table);
 }
 
-async function renderFigure(body, figure) {
+async function renderFigure(body, figure, widget) {
   try {
     await ensurePlotly();
   } catch (error) {
@@ -1393,6 +2076,19 @@ async function renderFigure(body, figure) {
     responsive: true,
     displayModeBar: false,
   });
+  if (widget) {
+    plot.on("plotly_click", (event) => {
+      const point = event.points && event.points[0];
+      const target = crossFilterFromPoint(widget, point);
+      if (target) {
+        applyCrossFilter(
+          widget.dataset || dashState.rid,
+          target.field,
+          target.value
+        );
+      }
+    });
+  }
 }
 
 function overlaps(a, b) {
@@ -1539,7 +2235,7 @@ async function saveDashboard(silent) {
   const payload = JSON.parse(JSON.stringify(dashState.dashboard));
   delete payload.persisted;
   try {
-    const data = await api(`/api/dashboard/${dashState.rid}`, {
+    const data = await api("/api/dashboard", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1550,6 +2246,7 @@ async function saveDashboard(silent) {
     if (studioSave) studioSave.classList.remove("is-dirty");
     activePage();
     renderPages();
+    await loadDashboardFilters();
     if (dashState.studioOpen) {
       renderStudioPages();
       renderStudioWidgets();
@@ -1575,7 +2272,8 @@ async function saveDashboard(silent) {
 
 async function refreshDashboardData() {
   try {
-    await loadTable(1);
+    if (isEditor()) await loadTable(1);
+    renderCrossFilterChips();
     renderSchemaWarning();
     renderWidgets();
   } catch (error) {
@@ -1731,6 +2429,8 @@ async function previewChart() {
       body: JSON.stringify({
         rid: dashState.rid,
         spec,
+        filters: activeFiltersPayload(),
+        derived_fields: (dashState.dashboard && dashState.dashboard.derived_fields) || [],
       }),
     });
     preview.innerHTML = "";
@@ -1801,25 +2501,6 @@ function confirmAddChart() {
   markDirty();
   renderWidgets();
   renderStudioInspector();
-}
-
-function openAddChart() {
-  if (!isEditor() || !dashState.dashboard) return;
-  if (!dashState.columns.length) {
-    showError("Primero se debe ejecutar el reporte para obtener las columnas.");
-    return;
-  }
-  dashState.chartEditId = null;
-  showModal({
-    title: "Añadir gráfico",
-    html: true,
-    body: chartFormHtml(null),
-    actions: [
-      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
-      { label: "Previsualizar", className: "btn--ghost", onClick: previewChart },
-      { label: "Añadir", className: "btn--danger", onClick: confirmAddChart },
-    ],
-  });
 }
 
 function openEditChart(widget) {
@@ -1948,6 +2629,7 @@ const STUDIO_CHART_TYPES = [
   ["histogram", "Histograma"],
   ["box", "Caja"],
   ["heatmap", "Mapa de calor"],
+  ["pivot", "Matriz"],
 ];
 const STUDIO_AGGS = ["count", "sum", "avg", "min", "max", "median", "nunique"];
 
@@ -2021,19 +2703,49 @@ function openStudio() {
   dashState.inspectorTab = "datos";
   dashState.history = [];
   dashState.future = [];
+  dashState.studioDataset =
+    dashState.studioDataset || dashState.rid || fallbackDataset();
   const overlay = document.getElementById("studio-overlay");
   if (overlay) overlay.hidden = false;
   document.body.classList.add("studio-open");
-  document.getElementById("studio-report-name").textContent =
-    (sectionById(dashState.rid) || {}).nombre || dashState.rid;
+  document.getElementById("studio-report-name").textContent = "Dashboard";
   const save = document.getElementById("studio-save");
   if (save) save.classList.remove("is-dirty");
+  renderStudioDatasetPicker();
   renderStudioPages();
   renderStudioAdd();
+  syncStudioColumns();
   renderStudioFields();
   renderStudioWidgets();
   renderStudioInspector();
   updateUndoButtons();
+}
+
+function renderStudioDatasetPicker() {
+  const container = document.getElementById("studio-dataset");
+  if (!container) return;
+  container.innerHTML = "";
+  const options = readyDatasets().map((dataset) => [
+    dataset.seccion_id,
+    dataset.nombre || dataset.seccion_id,
+  ]);
+  if (!options.length) {
+    container.appendChild(
+      el("p", "studio-hint", "Sin datasets listos.")
+    );
+    return;
+  }
+  const select = studioSelect(
+    options,
+    currentStudioDataset(),
+    (value) => {
+      dashState.studioDataset = value;
+      syncStudioColumns();
+      renderStudioFields();
+      renderStudioInspector();
+    }
+  );
+  container.appendChild(select);
 }
 
 function closeStudio(force) {
@@ -2093,6 +2805,13 @@ function selectWidget(id) {
   document.querySelectorAll("#studio-grid .widget").forEach((node) => {
     node.classList.toggle("is-selected", node.dataset.widgetId === id);
   });
+  const widget = widgetById(id);
+  if (widget && isDataWidget(widget) && widget.dataset) {
+    dashState.studioDataset = widget.dataset;
+    renderStudioDatasetPicker();
+  }
+  syncStudioColumns(widget);
+  renderStudioFields();
   renderStudioInspector();
 }
 
@@ -2224,7 +2943,10 @@ function renderStudioAdd() {
     ["shape", "Forma"],
     ["kpi", "KPI"],
     ["chart", "Gráfica"],
+    ["pivot", "Matriz"],
     ["table", "Tabla"],
+    ["insights", "Hallazgos"],
+    ["filter", "Filtro"],
   ];
   items.forEach(([tipo, label]) => {
     const button = el("button", "studio-add-btn", label);
@@ -2237,6 +2959,7 @@ function renderStudioAdd() {
 function renderStudioFields() {
   const container = document.getElementById("studio-fields");
   if (!container) return;
+  syncStudioColumns(widgetById(dashState.selectedWidgetId));
   container.innerHTML = "";
   if (!dashState.columns.length) {
     container.appendChild(
@@ -2260,6 +2983,13 @@ function renderStudioFields() {
 
 function createStudioWidget(tipo) {
   if (!isEditor()) return;
+  syncStudioColumns();
+  const datasetId = currentStudioDataset();
+  const dataTypes = ["kpi", "table", "chart", "pivot", "insights"];
+  if (dataTypes.indexOf(tipo) >= 0 && !datasetId) {
+    showError("Primero carga y ejecuta un dataset.");
+    return;
+  }
   const widgets = dashboardWidgets();
   let widget = null;
   if (tipo === "title") {
@@ -2293,6 +3023,7 @@ function createStudioWidget(tipo) {
     widget = {
       id: uniqueWidgetId(),
       tipo: "kpi",
+      dataset: datasetId,
       grid: nextGridPosition(widgets, 3, 2),
       spec: { tipo: "kpi", agg: "count", label: "KPI" },
     };
@@ -2300,6 +3031,7 @@ function createStudioWidget(tipo) {
     widget = {
       id: uniqueWidgetId(),
       tipo: "table",
+      dataset: datasetId,
       grid: nextGridPosition(widgets, 6, 4),
       spec: { tipo: "table" },
     };
@@ -2314,6 +3046,7 @@ function createStudioWidget(tipo) {
     widget = {
       id: uniqueWidgetId(),
       tipo: "chart",
+      dataset: datasetId,
       grid: nextGridPosition(widgets, 6, 4),
       spec: {
         tipo: "bar",
@@ -2322,6 +3055,84 @@ function createStudioWidget(tipo) {
         titulo: "Gráfica",
       },
     };
+  } else if (tipo === "pivot") {
+    if (!dashState.columns.length) {
+      showError("Primero ejecuta el reporte para obtener las columnas.");
+      return;
+    }
+    const categorical =
+      dashState.columns.find((column) => column.kind === "categorical") ||
+      dashState.columns[0];
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "chart",
+      dataset: datasetId,
+      grid: nextGridPosition(widgets, 6, 4),
+      spec: {
+        tipo: "pivot",
+        agg: "count",
+        rows: categorical.name,
+        measures: [],
+        titulo: "Matriz",
+      },
+    };
+  } else if (tipo === "insights") {
+    if (!dashState.columns.length) {
+      showError("Primero ejecuta el reporte para obtener las columnas.");
+      return;
+    }
+    const categorical =
+      dashState.columns.find((column) => column.kind === "categorical") ||
+      dashState.columns[0];
+    const numeric = dashState.columns.find(
+      (column) => column.kind === "numeric"
+    );
+    const dateColumn = dashState.columns.find(
+      (column) => column.kind === "date"
+    );
+    const rules = [];
+    if (categorical) {
+      rules.push({
+        id: "top",
+        tipo: "top_n",
+        dimension: categorical.name,
+        n: 3,
+      });
+      rules.push({
+        id: "share",
+        tipo: "share",
+        dimension: categorical.name,
+        min_share: 0.4,
+      });
+    }
+    if (dateColumn) {
+      rules.push({
+        id: "trend",
+        tipo: "trend",
+        date_field: dateColumn.name,
+        grain: "month",
+      });
+    }
+    if (categorical && numeric) {
+      rules.push({
+        id: "outlier",
+        tipo: "outlier",
+        group: categorical.name,
+        measure: numeric.name,
+        agg: "avg",
+        k: 2,
+      });
+    }
+    widget = {
+      id: uniqueWidgetId(),
+      tipo: "insights",
+      dataset: datasetId,
+      grid: nextGridPosition(widgets, 6, 4),
+      spec: { rules },
+    };
+  } else if (tipo === "filter") {
+    addDashboardFilter();
+    return;
   }
   if (!widget) return;
   dashPushHistory();
@@ -2331,6 +3142,742 @@ function createStudioWidget(tipo) {
   markDirty();
   renderStudioWidgets();
   renderStudioInspector();
+}
+
+function studioMultiSelect(options, values, onChange) {
+  const select = document.createElement("select");
+  select.multiple = true;
+  select.size = Math.min(5, Math.max(2, options.length));
+  const active = new Set((values || []).map(String));
+  options.forEach(([value, text]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    if (active.has(String(value))) option.selected = true;
+    select.appendChild(option);
+  });
+  select.addEventListener("change", () =>
+    onChange(Array.from(select.selectedOptions).map((item) => item.value))
+  );
+  return select;
+}
+
+function categoryColumns() {
+  return dashState.columns.filter(
+    (column) => column.kind === "categorical" || column.kind === "text"
+  );
+}
+
+function addDashboardFilter() {
+  if (!dashState.dashboard) return;
+  syncStudioColumns();
+  const datasetId = currentStudioDataset();
+  const existing = new Set(
+    (dashState.dashboard.filters || [])
+      .filter((item) => (item.dataset || dashState.rid) === datasetId)
+      .map((item) => item.field)
+  );
+  const column = categoryColumns().find((item) => !existing.has(item.name));
+  if (!column) {
+    showError("No hay columnas categóricas disponibles para filtrar.");
+    return;
+  }
+  dashPushHistory();
+  dashState.dashboard.filters = dashState.dashboard.filters || [];
+  dashState.dashboard.filters.push({
+    id: "f_" + Math.random().toString(36).slice(2, 7),
+    dataset: datasetId,
+    field: column.name,
+    tipo: "multi",
+    label: column.name,
+  });
+  markDirty();
+  renderStudioInspector();
+}
+
+function removeDashboardFilter(index) {
+  if (!dashState.dashboard || !Array.isArray(dashState.dashboard.filters)) return;
+  dashPushHistory();
+  dashState.dashboard.filters.splice(index, 1);
+  markDirty();
+  renderStudioInspector();
+}
+
+function renderStudioDashboardSettings(body) {
+  const dashboard = dashState.dashboard;
+  if (!dashboard) return;
+
+  body.appendChild(el("div", "panel-title", "Filtros del dashboard"));
+  const filters = dashboard.filters || [];
+  if (!filters.length) {
+    body.appendChild(
+      el("p", "studio-hint", "Aún no hay filtros configurados.")
+    );
+  }
+  filters.forEach((filter, index) => {
+    const row = el("div", "studio-derived-row");
+    row.appendChild(
+      el(
+        "span",
+        "studio-derived-label",
+        `${datasetLabel(filter.dataset || dashState.rid)} · ${
+          filter.label || filter.field
+        } (${filter.tipo})`
+      )
+    );
+    const remove = el("button", "btn btn--ghost btn--sm", "Quitar");
+    remove.type = "button";
+    remove.addEventListener("click", () => removeDashboardFilter(index));
+    row.appendChild(remove);
+    body.appendChild(row);
+  });
+  const filterForm = el("div", "studio-derived-form");
+  const fieldSelect = studioColumnSelect("", () => {});
+  const typeSelect = studioSelect(
+    [
+      ["multi", "Lista"],
+      ["date_range", "Rango de fechas"],
+      ["search", "Búsqueda"],
+    ],
+    "multi",
+    () => {}
+  );
+  filterForm.appendChild(studioRow("Columna", fieldSelect));
+  filterForm.appendChild(studioRow("Tipo", typeSelect));
+  const addFilter = el(
+    "button",
+    "btn btn--danger btn--sm",
+    "Agregar filtro"
+  );
+  addFilter.type = "button";
+  addFilter.addEventListener("click", () => {
+    if (!fieldSelect.value) {
+      showError("Selecciona una columna.");
+      return;
+    }
+    dashPushHistory();
+    dashboard.filters = filters;
+    filters.push({
+      id: "f_" + Math.random().toString(36).slice(2, 7),
+      field: fieldSelect.value,
+      tipo: typeSelect.value,
+      label: fieldSelect.value,
+    });
+    markDirty();
+    renderStudioInspector();
+  });
+  filterForm.appendChild(addFilter);
+  body.appendChild(filterForm);
+
+  body.appendChild(el("div", "panel-title", "Campos calculados"));
+  const derived = dashboard.derived_fields || [];
+  if (!derived.length) {
+    body.appendChild(
+      el("p", "studio-hint", "Aún no hay campos calculados.")
+    );
+  }
+  derived.forEach((field, index) => {
+    const row = el("div", "studio-derived-row");
+    row.appendChild(
+      el(
+        "span",
+        "studio-derived-label",
+        `${datasetLabel(field.dataset || dashState.rid)} · ${
+          field.label || field.id
+        } (${field.tipo})`
+      )
+    );
+    const save = el("button", "btn btn--ghost btn--sm", "Biblioteca");
+    save.type = "button";
+    save.addEventListener("click", () => {
+      api("/api/derived-fields", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields: [field] }),
+      })
+        .then(() => showModal({
+          title: "Biblioteca",
+          body: "Campo guardado en la biblioteca.",
+          actions: [{ label: "Cerrar", className: "btn--danger", onClick: closeModal }],
+        }))
+        .catch((error) => showError(error.message));
+    });
+    const remove = el("button", "btn btn--ghost btn--sm", "Quitar");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      dashPushHistory();
+      derived.splice(index, 1);
+      markDirty();
+      renderStudioInspector();
+    });
+    row.appendChild(save);
+    row.appendChild(remove);
+    body.appendChild(row);
+  });
+
+  const form = el("div", "studio-derived-form");
+  const typeSelectDerived = studioSelect(
+    [
+      ["date_diff", "Diferencia de fechas"],
+      ["date_part", "Parte de fecha"],
+      ["arithmetic", "Aritmética"],
+      ["concat", "Concatenar"],
+      ["text", "Texto"],
+      ["if_else", "Condición"],
+      ["copy", "Copia"],
+      ["map", "Mapear / lookup"],
+      ["contains_map", "Clasificar por texto"],
+      ["regex_map", "Clasificar por regex"],
+      ["case", "Caso múltiple"],
+      ["coalesce", "Coalescer"],
+      ["bucket", "Bucket"],
+    ],
+    "date_diff",
+    () => {
+      renderDerivedFields(fieldsContainer, typeSelectDerived.value);
+    }
+  );
+  typeSelectDerived.id = "derived-type";
+  form.appendChild(studioRow("Tipo", typeSelectDerived));
+  const idInput = studioInput("", "text", () => {});
+  idInput.id = "derived-id";
+  form.appendChild(studioRow("Id", idInput));
+  const labelInput = studioInput("", "text", () => {});
+  labelInput.id = "derived-label";
+  form.appendChild(studioRow("Etiqueta", labelInput));
+  const fieldsContainer = el("div", "studio-derived-fields");
+  form.appendChild(fieldsContainer);
+  renderDerivedFields(fieldsContainer, "date_diff");
+  const addDerived = el(
+    "button",
+    "btn btn--danger btn--sm",
+    "Agregar campo"
+  );
+  addDerived.type = "button";
+  addDerived.addEventListener("click", () => addDerivedField());
+  form.appendChild(addDerived);
+  const preview = el(
+    "button",
+    "btn btn--ghost btn--sm",
+    "Vista previa"
+  );
+  preview.type = "button";
+  preview.addEventListener("click", () => previewDerivedField());
+  form.appendChild(preview);
+  const library = el(
+    "button",
+    "btn btn--ghost btn--sm",
+    "Importar de biblioteca"
+  );
+  library.type = "button";
+  library.addEventListener("click", importDerivedLibrary);
+  form.appendChild(library);
+  body.appendChild(form);
+}
+
+function derivedFieldControl(id, control) {
+  control.id = id;
+  return control;
+}
+
+function renderDerivedFields(container, type) {
+  container.innerHTML = "";
+  if (type === "date_diff") {
+    container.appendChild(
+      studioRow(
+        "Inicio",
+        derivedFieldControl("derived-start", studioColumnSelect("", () => {}))
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Fin",
+        derivedFieldControl("derived-end", studioColumnSelect("", () => {}))
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Unidad",
+        derivedFieldControl(
+          "derived-unit",
+          studioSelect(
+            [
+              ["hours", "Horas"],
+              ["days", "Días"],
+              ["minutes", "Minutos"],
+              ["seconds", "Segundos"],
+            ],
+            "hours",
+            () => {}
+          )
+        )
+      )
+    );
+  } else if (type === "date_part") {
+    container.appendChild(
+      studioRow(
+        "Campo",
+        derivedFieldControl("derived-field", studioColumnSelect("", () => {}))
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Parte",
+        derivedFieldControl(
+          "derived-part",
+          studioSelect(
+            [
+              ["year", "Año"],
+              ["month", "Mes"],
+              ["day", "Día"],
+              ["hour", "Hora"],
+              ["weekday", "Día de semana"],
+              ["week", "Semana"],
+            ],
+            "month",
+            () => {}
+          )
+        )
+      )
+    );
+  } else if (type === "arithmetic") {
+    container.appendChild(
+      studioRow(
+        "Operación",
+        derivedFieldControl(
+          "derived-op",
+          studioSelect(
+            [
+              ["add", "Sumar"],
+              ["subtract", "Restar"],
+              ["multiply", "Multiplicar"],
+              ["divide", "Dividir"],
+            ],
+            "add",
+            () => {}
+          )
+        )
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Columna izquierda",
+        derivedFieldControl("derived-left", studioColumnSelect("", () => {}))
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Columna derecha",
+        derivedFieldControl("derived-right", studioColumnSelect("", () => {}))
+      )
+    );
+    const constant = studioInput("", "number", () => {});
+    constant.id = "derived-constant";
+    container.appendChild(studioRow("Constante", constant));
+  } else if (type === "concat") {
+    container.appendChild(
+      studioRow(
+        "Campos",
+        derivedFieldControl(
+          "derived-fields",
+          studioMultiSelect(
+            dashState.columns.map((column) => [column.name, column.name]),
+            [],
+            () => {}
+          )
+        )
+      )
+    );
+    const separator = studioInput("", "text", () => {});
+    separator.id = "derived-separator";
+    container.appendChild(studioRow("Separador", separator));
+  } else if (type === "text") {
+    container.appendChild(
+      studioRow(
+        "Campo",
+        derivedFieldControl("derived-field", studioColumnSelect("", () => {}))
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Operación",
+        derivedFieldControl(
+          "derived-op",
+          studioSelect(
+            [
+              ["upper", "Mayúsculas"],
+              ["lower", "Minúsculas"],
+              ["trim", "Recortar"],
+              ["length", "Longitud"],
+            ],
+            "upper",
+            () => {}
+          )
+        )
+      )
+    );
+  } else if (type === "if_else") {
+    container.appendChild(
+      studioRow(
+        "Campo",
+        derivedFieldControl("derived-cfield", studioColumnSelect("", () => {}))
+      )
+    );
+    container.appendChild(
+      studioRow(
+        "Operador",
+        derivedFieldControl(
+          "derived-cop",
+          studioSelect(
+            [
+              ["==", "Igual"],
+              ["!=", "Distinto"],
+              [">", "Mayor"],
+              [">=", "Mayor o igual"],
+              ["<", "Menor"],
+              ["<=", "Menor o igual"],
+              ["contains", "Contiene"],
+            ],
+            "==",
+            () => {}
+          )
+        )
+      )
+    );
+    const value = studioInput("", "text", () => {});
+    value.id = "derived-cvalue";
+    container.appendChild(studioRow("Valor", value));
+    const thenValue = studioInput("", "text", () => {});
+    thenValue.id = "derived-then";
+    container.appendChild(studioRow("Si cumple", thenValue));
+    const elseValue = studioInput("", "text", () => {});
+    elseValue.id = "derived-else";
+    container.appendChild(studioRow("Si no cumple", elseValue));
+  } else if (type === "copy") {
+    container.appendChild(
+      studioRow(
+        "Origen",
+        derivedFieldControl("derived-source", studioColumnSelect("", () => {}))
+      )
+    );
+  } else if (type === "map" || type === "lookup") {
+    container.appendChild(
+      studioRow(
+        "Campo",
+        derivedFieldControl("derived-field", studioColumnSelect("", () => {}))
+      )
+    );
+    const mapping = studioTextarea("", 4, () => {});
+    mapping.id = "derived-mapping";
+    mapping.placeholder = '{"valor_origen": "valor_destino"}';
+    container.appendChild(studioRow("Mapeo (JSON)", mapping));
+    const def = studioInput("", "text", () => {});
+    def.id = "derived-default";
+    hiddenInput("derived-default", def, container);
+  } else if (type === "contains_map" || type === "regex_map") {
+    container.appendChild(
+      studioRow(
+        "Campo",
+        derivedFieldControl("derived-field", studioColumnSelect("", () => {}))
+      )
+    );
+    const rules = studioTextarea("", 4, () => {});
+    rules.id = "derived-rules";
+    rules.placeholder =
+      type === "contains_map"
+        ? '[{"contains": "texto", "value": "Categoria"}]'
+        : '[{"pattern": "regex", "value": "Categoria"}]';
+    container.appendChild(studioRow("Reglas (JSON)", rules));
+    const def = studioInput("", "text", () => {});
+    def.id = "derived-default";
+    hiddenInput("derived-default", def, container);
+  } else if (type === "case") {
+    const branches = studioTextarea("", 4, () => {});
+    branches.id = "derived-branches";
+    branches.placeholder =
+      '[{"condition": {"field": "col", "op": "==", "value": "x"}, "then": "A"}]';
+    container.appendChild(studioRow("Ramas (JSON)", branches));
+    const elseValue = studioInput("", "text", () => {});
+    elseValue.id = "derived-else";
+    hiddenInput("derived-else", elseValue, container);
+  } else if (type === "coalesce") {
+    container.appendChild(
+      studioRow(
+        "Campos",
+        derivedFieldControl(
+          "derived-fields",
+          studioMultiSelect(
+            dashState.columns.map((column) => [column.name, column.name]),
+            [],
+            () => {}
+          )
+        )
+      )
+    );
+    const def = studioInput("", "text", () => {});
+    def.id = "derived-default";
+    hiddenInput("derived-default", def, container);
+  } else if (type === "bucket") {
+    container.appendChild(
+      studioRow(
+        "Campo",
+        derivedFieldControl("derived-field", studioColumnSelect("", () => {}))
+      )
+    );
+    const edges = studioInput("30,60,90", "text", () => {});
+    edges.id = "derived-edges";
+    container.appendChild(studioRow("Cortes", edges));
+    const labels = studioInput("0-30,31-60,61-90,>90", "text", () => {});
+    labels.id = "derived-labels";
+    container.appendChild(studioRow("Etiquetas", labels));
+  }
+}
+
+function hiddenInput(id, input, container) {
+  const wrap = studioRow("Valor por defecto", input);
+  wrap.hidden = false;
+  container.appendChild(wrap);
+}
+
+function inputValue(id) {
+  const node = document.getElementById(id);
+  return node ? node.value : "";
+}
+
+function collectDerivedField() {
+  const dashboard = dashState.dashboard;
+  if (!dashboard) return null;
+  const id = String(inputValue("derived-id")).trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(id)) {
+    showError("El id debe iniciar con letra o guion bajo y no tener espacios.");
+    return;
+  }
+  const type = inputValue("derived-type");
+  const field = {
+    id,
+    label: String(inputValue("derived-label")).trim() || id,
+    tipo: type,
+    dataset: currentStudioDataset(),
+  };
+  if (type === "date_diff") {
+    field.start = inputValue("derived-start");
+    field.end = inputValue("derived-end");
+    field.unit = inputValue("derived-unit") || "hours";
+  } else if (type === "date_part") {
+    field.field = inputValue("derived-field");
+    field.part = inputValue("derived-part") || "month";
+  } else if (type === "arithmetic") {
+    field.op = inputValue("derived-op") || "add";
+    field.left = inputValue("derived-left");
+    const right = inputValue("derived-right");
+    if (right) {
+      field.right = right;
+    } else {
+      field.constant = Number(inputValue("derived-constant")) || 0;
+    }
+  } else if (type === "concat") {
+    const node = document.getElementById("derived-fields");
+    field.fields = node
+      ? Array.from(node.selectedOptions).map((option) => option.value)
+      : [];
+    field.separator = inputValue("derived-separator");
+  } else if (type === "text") {
+    field.field = inputValue("derived-field");
+    field.op = inputValue("derived-op") || "upper";
+  } else if (type === "if_else") {
+    field.condition = {
+      field: inputValue("derived-cfield"),
+      op: inputValue("derived-cop") || "==",
+      value: inputValue("derived-cvalue"),
+    };
+    field.then = inputValue("derived-then");
+    field.else = inputValue("derived-else");
+  } else if (type === "copy") {
+    field.source = inputValue("derived-source");
+  } else if (type === "map" || type === "lookup") {
+    field.field = inputValue("derived-field");
+    try {
+      field.mapping = JSON.parse(inputValue("derived-mapping") || "{}");
+    } catch (error) {
+      showError("El mapeo debe ser JSON válido.");
+      return;
+    }
+    field.default = inputValue("derived-default");
+    field.case_sensitive = false;
+  } else if (type === "contains_map" || type === "regex_map") {
+    field.field = inputValue("derived-field");
+    try {
+      field.rules = JSON.parse(inputValue("derived-rules") || "[]");
+    } catch (error) {
+      showError("Las reglas deben ser JSON válido.");
+      return;
+    }
+    field.default = inputValue("derived-default");
+  } else if (type === "case") {
+    try {
+      field.branches = JSON.parse(inputValue("derived-branches") || "[]");
+    } catch (error) {
+      showError("Las ramas deben ser JSON válido.");
+      return;
+    }
+    field.else = inputValue("derived-else");
+  } else if (type === "coalesce") {
+    const node = document.getElementById("derived-fields");
+    field.fields = node
+      ? Array.from(node.selectedOptions).map((option) => option.value)
+      : [];
+    field.default = inputValue("derived-default");
+  } else if (type === "bucket") {
+    field.field = inputValue("derived-field");
+    field.edges = inputValue("derived-edges")
+      .split(",")
+      .map((value) => Number(value.trim()))
+      .filter((value) => Number.isFinite(value));
+    field.labels = inputValue("derived-labels")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+  }
+  if (
+    (type === "date_diff" && (!field.start || !field.end)) ||
+    (type === "date_part" && !field.field) ||
+    (type === "arithmetic" && !field.left) ||
+    (type === "concat" && (!field.fields || !field.fields.length)) ||
+    (type === "text" && !field.field) ||
+    (type === "if_else" && !field.condition.field) ||
+    (type === "copy" && !field.source) ||
+    ((type === "map" || type === "lookup") && !field.field) ||
+    ((type === "contains_map" || type === "regex_map") &&
+      (!field.field || !field.rules || !field.rules.length)) ||
+    (type === "case" && (!field.branches || !field.branches.length)) ||
+    (type === "coalesce" && (!field.fields || !field.fields.length)) ||
+    (type === "bucket" && (!field.field || !field.edges.length))
+  ) {
+    showError("Completa los campos requeridos.");
+    return null;
+  }
+  return field;
+}
+
+function addDerivedField() {
+  const field = collectDerivedField();
+  if (!field) return;
+  dashPushHistory();
+  dashState.dashboard.derived_fields =
+    dashState.dashboard.derived_fields || [];
+  dashState.dashboard.derived_fields.push(field);
+  registerDerivedColumn(field);
+  markDirty();
+  renderStudioInspector();
+}
+
+function previewDerivedField() {
+  const field = collectDerivedField();
+  if (!field || !dashState.rid) return;
+  api("/api/dashboard/derived/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ field }),
+  })
+    .then((data) => {
+      const columns = data.columns || [];
+      const rows = data.rows || [];
+      const head = columns
+        .map((name) => `<th>${escapeAttr(name)}</th>`)
+        .join("");
+      const body = rows.length
+        ? rows
+            .map(
+              (row) =>
+                `<tr>${columns
+                  .map(
+                    (name) =>
+                      `<td>${escapeAttr(formatCell(row[name]))}</td>`
+                  )
+                  .join("")}</tr>`
+            )
+            .join("")
+        : `<tr><td colspan="${Math.max(
+            1,
+            columns.length
+          )}" class="table-empty">Sin filas para previsualizar.</td></tr>`;
+      showModal({
+        title: "Vista previa del campo calculado",
+        html: true,
+        body: `<div class="preview-wrap"><table class="data-table preview-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`,
+        actions: [
+          { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+        ],
+      });
+    })
+    .catch((error) => showError(error.message));
+}
+
+function registerDerivedColumn(field) {
+  if (!field || !field.id) return;
+  const rid = field.dataset || dashState.rid;
+  if (!rid) return;
+  const columns = datasetColumns(rid);
+  if (columns.some((column) => column.name === field.id)) return;
+  const numeric = ["date_diff", "arithmetic", "bucket"].indexOf(field.tipo) >= 0;
+  columns.push({
+    name: field.id,
+    dtype: "derived",
+    kind: numeric ? "numeric" : "categorical",
+    unique: 0,
+  });
+  if (rid === dashState.rid) {
+    dashState.columns = columns;
+  }
+  renderColumnList();
+  renderStudioFields();
+}
+
+function importDerivedLibrary() {
+  api("/api/derived-fields")
+    .then((data) => {
+      const fields = data.fields || [];
+      if (!fields.length) {
+        showError("La biblioteca está vacía.");
+        return;
+      }
+      const options = fields
+        .map(
+          (field, index) =>
+            `<option value="${index}">${escapeAttr(
+              field.label || field.id
+            )} (${escapeAttr(field.tipo)})</option>`
+        )
+        .join("");
+      showModal({
+        title: "Importar campo calculado",
+        html: true,
+        body: `<select id="derived-library-select">${options}</select>`,
+        actions: [
+          { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+          {
+            label: "Importar",
+            className: "btn--danger",
+            onClick: () => {
+              const select = document.getElementById("derived-library-select");
+              const field = fields[Number(select.value)];
+              if (!field) return;
+              const imported = JSON.parse(JSON.stringify(field));
+              imported.dataset = currentStudioDataset();
+              dashPushHistory();
+              dashState.dashboard.derived_fields =
+                dashState.dashboard.derived_fields || [];
+              dashState.dashboard.derived_fields.push(imported);
+              registerDerivedColumn(imported);
+              markDirty();
+              closeModal();
+              renderStudioInspector();
+            },
+          },
+        ],
+      });
+    })
+    .catch((error) => showError(error.message));
 }
 
 function assignFieldToSelected(name) {
@@ -2484,16 +4031,13 @@ function renderStudioInspector() {
   const body = document.getElementById("studio-inspector-body");
   if (!tabsNode || !body) return;
   const widget = widgetById(dashState.selectedWidgetId);
+  if (syncStudioColumns(widget)) {
+    renderStudioFields();
+  }
   renderStudioInspectorTabs(tabsNode, widget);
   body.innerHTML = "";
   if (!widget) {
-    body.appendChild(
-      el(
-        "p",
-        "studio-hint",
-        "Selecciona un elemento en el lienzo para editar sus propiedades."
-      )
-    );
+    renderStudioDashboardSettings(body);
     return;
   }
   if (dashState.inspectorTab === "datos") {
@@ -2536,7 +4080,146 @@ function renderStudioInspector() {
   body.appendChild(actions);
 }
 
+function renderInsightsEditor(body, widget) {
+  const spec = widget.spec || (widget.spec = {});
+  const rules = Array.isArray(spec.rules) ? spec.rules : [];
+  const categorical = dashState.columns.find(
+    (column) => column.kind === "categorical"
+  );
+  const numeric = dashState.columns.find((column) => column.kind === "numeric");
+  const dateColumn = dashState.columns.find((column) => column.kind === "date");
+  body.appendChild(
+    el(
+      "p",
+      "studio-hint",
+      "Reglas genéricas: se aplican a las columnas de este reporte."
+    )
+  );
+  const presets = el("div", "studio-presets");
+  const addPreset = (label, rule) => {
+    const button = el("button", "btn btn--ghost btn--sm", label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      dashPushHistory();
+      rules.push(rule);
+      spec.rules = rules;
+      markDirty();
+      renderStudioInspector();
+    });
+    presets.appendChild(button);
+  };
+  if (categorical) {
+    addPreset("Top categorías", {
+      id: "top",
+      tipo: "top_n",
+      dimension: categorical.name,
+      n: 3,
+    });
+    addPreset("Participación", {
+      id: "share",
+      tipo: "share",
+      dimension: categorical.name,
+      min_share: 0.4,
+    });
+  }
+  if (dateColumn) {
+    addPreset("Tendencia", {
+      id: "trend",
+      tipo: "trend",
+      date_field: dateColumn.name,
+      grain: "month",
+    });
+  }
+  if (numeric) {
+    addPreset("Añejamiento", {
+      id: "aging",
+      tipo: "aging",
+      field: numeric.name,
+      buckets: [30, 60, 90],
+    });
+  }
+  addPreset("Calidad de datos", {
+    id: "dq",
+    tipo: "data_quality",
+    fields: dashState.columns.slice(0, 5).map((column) => column.name),
+    threshold: 0.05,
+  });
+  body.appendChild(presets);
+
+  const textarea = studioTextarea(
+    JSON.stringify(rules, null, 2),
+    10,
+    () => {}
+  );
+  textarea.id = "insights-rules-json";
+  body.appendChild(studioRow("Reglas (JSON)", textarea));
+  const apply = el("button", "btn btn--danger btn--sm", "Aplicar reglas");
+  apply.type = "button";
+  apply.addEventListener("click", () => {
+    try {
+      const parsed = JSON.parse(inputValue("insights-rules-json") || "[]");
+      if (!Array.isArray(parsed)) throw new Error("Debe ser una lista.");
+      dashPushHistory();
+      spec.rules = parsed;
+      markDirty();
+      renderStudioWidgets();
+      renderStudioInspector();
+    } catch (error) {
+      showError("JSON inválido: " + error.message);
+    }
+  });
+  body.appendChild(apply);
+  rules.forEach((rule, index) => {
+    const row = el("div", "studio-derived-row");
+    row.appendChild(
+      el(
+        "span",
+        "studio-derived-label",
+        `${rule.tipo || "regla"} ${rule.id ? "· " + rule.id : ""}`
+      )
+    );
+    const remove = el("button", "btn btn--ghost btn--sm", "Quitar");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      dashPushHistory();
+      rules.splice(index, 1);
+      spec.rules = rules;
+      markDirty();
+      renderStudioInspector();
+    });
+    row.appendChild(remove);
+    body.appendChild(row);
+  });
+}
+
+function renderWidgetDatasetRow(widget) {
+  const options = readyDatasets().map((dataset) => [
+    dataset.seccion_id,
+    dataset.nombre || dataset.seccion_id,
+  ]);
+  return studioRow(
+    "Dataset",
+    studioSelect(
+      options,
+      widget.dataset || currentStudioDataset(),
+      (value) => {
+        dashState.studioDataset = value;
+        editSelectedWidget((item) => {
+          item.dataset = value;
+        });
+        renderStudioDatasetPicker();
+        renderStudioFields();
+      }
+    )
+  );
+}
+
 function renderInspectorData(body, widget) {
+  body.appendChild(renderWidgetDatasetRow(widget));
+  if (widget.tipo === "insights") {
+    renderInsightsEditor(body, widget);
+    return;
+  }
   const spec = widget.spec || {};
   if (widget.tipo === "table") {
     body.appendChild(
@@ -2598,6 +4281,69 @@ function renderInspectorData(body, widget) {
       )
     )
   );
+  body.appendChild(renderUnpivotEditor(widget));
+  if (spec.tipo === "pivot") {
+    body.appendChild(
+      studioRow(
+        "Filas",
+        studioColumnDrop(spec.rows || "", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.rows = value || null;
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Columnas",
+        studioColumnSelect(spec.columns || "", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.columns = value || null;
+          })
+        )
+      )
+    );
+    body.appendChild(renderMeasuresEditor(widget));
+    body.appendChild(
+      studioCheckbox(
+        !!spec.include_totals,
+        "Incluir fila Total",
+        (checked) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.include_totals = checked;
+          })
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Medida (única)",
+        studioColumnDrop(spec.measure || "", (value) =>
+          editSelectedWidget((item) => {
+            item.spec = item.spec || {};
+            item.spec.measure = value || null;
+          })
+        )
+      )
+    );
+    body.appendChild(
+      studioRow(
+        "Agregación",
+        studioSelect(
+          STUDIO_AGGS.map((agg) => [agg, agg]),
+          spec.agg || "count",
+          (value) =>
+            editSelectedWidget((item) => {
+              item.spec = item.spec || {};
+              item.spec.agg = value;
+            })
+        )
+      )
+    );
+    return;
+  }
   body.appendChild(
     studioRow(
       "Eje X",
@@ -2674,6 +4420,250 @@ function renderInspectorData(body, widget) {
       )
     )
   );
+}
+
+function renderUnpivotEditor(widget) {
+  const spec = widget.spec || (widget.spec = {});
+  const wrap = el("div", "studio-unpivot");
+  const unpivot = spec.unpivot || null;
+  const numeric = dashState.columns
+    .filter((column) => column.kind === "numeric")
+    .map((column) => [column.name, column.name]);
+  const fields = studioMultiSelect(
+    numeric,
+    (unpivot && unpivot.fields) || [],
+    () => {}
+  );
+  fields.id = "unpivot-fields";
+  const varInput = studioInput((unpivot && unpivot.var) || "fase", "text", () => {});
+  varInput.id = "unpivot-var";
+  const valueInput = studioInput(
+    (unpivot && unpivot.value) || "duracion",
+    "text",
+    () => {}
+  );
+  valueInput.id = "unpivot-value";
+  const labelsInput = studioTextarea(
+    JSON.stringify((unpivot && unpivot.labels) || {}),
+    2,
+    () => {}
+  );
+  labelsInput.id = "unpivot-labels";
+  labelsInput.placeholder = '{"fase_repair_hours": "Reparación"}';
+  wrap.appendChild(studioRow("Medidas a filas", fields));
+  wrap.appendChild(studioRow("Nombre de fila", varInput));
+  wrap.appendChild(studioRow("Nombre de valor", valueInput));
+  wrap.appendChild(studioRow("Etiquetas (JSON)", labelsInput));
+  const apply = el(
+    "button",
+    "btn btn--ghost btn--sm",
+    unpivot ? "Actualizar unpivot" : "Convertir medidas a filas"
+  );
+  apply.type = "button";
+  apply.addEventListener("click", () => {
+    const node = document.getElementById("unpivot-fields");
+    const selected = node
+      ? Array.from(node.selectedOptions).map((option) => option.value)
+      : [];
+    let labels = {};
+    const rawLabels = inputValue("unpivot-labels").trim();
+    if (rawLabels) {
+      try {
+        const parsed = JSON.parse(rawLabels);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          labels = parsed;
+        }
+      } catch (error) {
+        showError("Las etiquetas deben ser un JSON válido.");
+        return;
+      }
+    }
+    dashPushHistory();
+    if (!selected.length) {
+      delete spec.unpivot;
+    } else {
+      spec.unpivot = {
+        fields: selected,
+        var: inputValue("unpivot-var") || "fase",
+        value: inputValue("unpivot-value") || "duracion",
+        labels,
+      };
+      if (spec.tipo === "pivot") {
+        spec.rows = spec.rows || null;
+        spec.columns = spec.unpivot.var;
+        spec.measure = spec.unpivot.value;
+        spec.agg = spec.agg || "avg";
+        spec.measures = [];
+      } else if (["pie", "doughnut", "bar", "bar_stacked", "bar_100", "bar_horizontal"].indexOf(spec.tipo) >= 0) {
+        spec.x = spec.unpivot.var;
+        spec.y = spec.unpivot.value;
+        spec.agg = spec.agg || "avg";
+      }
+    }
+    markDirty();
+    renderStudioWidgets();
+    renderStudioInspector();
+  });
+  const clear = el("button", "btn btn--ghost btn--sm", "Quitar unpivot");
+  clear.type = "button";
+  clear.addEventListener("click", () => {
+    dashPushHistory();
+    delete spec.unpivot;
+    markDirty();
+    renderStudioWidgets();
+    renderStudioInspector();
+  });
+  wrap.appendChild(apply);
+  wrap.appendChild(clear);
+  return wrap;
+}
+
+function renderMeasuresEditor(widget) {
+  const wrap = el("div", "studio-measures");
+  const spec = widget.spec || (widget.spec = {});
+  const measures = (Array.isArray(spec.measures) ? spec.measures : []).map(
+    (measure) =>
+      typeof measure === "string"
+        ? { field: measure, agg: spec.agg || "count", label: measure }
+        : measure
+  );
+  spec.measures = measures;
+  if (!measures.length) {
+    wrap.appendChild(
+      el("p", "studio-hint", "Agrega medidas con su propia agregación.")
+    );
+  }
+  measures.forEach((measure, index) => {
+    const block = el("div", "studio-measure-block");
+    const row = el("div", "studio-measure-row");
+    const field = studioColumnSelect(measure.field || "", (value) => {
+      editSelectedWidget((item) => {
+        item.spec = item.spec || {};
+        item.spec.measures =
+          item.spec.measures || [];
+        item.spec.measures[index] = Object.assign(
+          {},
+          item.spec.measures[index],
+          { field: value || null }
+        );
+      });
+    });
+    const agg = studioSelect(
+      STUDIO_AGGS.map((name) => [name, name]),
+      measure.agg || "count",
+      (value) => {
+        editSelectedWidget((item) => {
+          item.spec = item.spec || {};
+          item.spec.measures = item.spec.measures || [];
+          item.spec.measures[index] = Object.assign(
+            {},
+            item.spec.measures[index],
+            { agg: value }
+          );
+        });
+      }
+    );
+    const label = studioInput(measure.label || "", "text", (value) => {
+      editSelectedWidget((item) => {
+        item.spec = item.spec || {};
+        item.spec.measures = item.spec.measures || [];
+        item.spec.measures[index] = Object.assign(
+          {},
+          item.spec.measures[index],
+          { label: value }
+        );
+      });
+    });
+    label.placeholder = "Etiqueta";
+    const remove = el("button", "icon-btn icon-btn--danger", "✕");
+    remove.type = "button";
+    remove.title = "Quitar medida";
+    remove.addEventListener("click", () => {
+      dashPushHistory();
+      measures.splice(index, 1);
+      markDirty();
+      renderStudioWidgets();
+      renderStudioInspector();
+    });
+    row.appendChild(field);
+    row.appendChild(agg);
+    row.appendChild(label);
+    row.appendChild(remove);
+    block.appendChild(row);
+    block.appendChild(renderMeasureFormat(measure, index));
+    wrap.appendChild(block);
+  });
+  const add = el("button", "btn btn--ghost btn--sm", "Agregar medida");
+  add.type = "button";
+  add.addEventListener("click", () => {
+    dashPushHistory();
+    measures.push({ field: null, agg: "count", label: "# Casos" });
+    markDirty();
+    renderStudioWidgets();
+    renderStudioInspector();
+  });
+  wrap.appendChild(add);
+  return wrap;
+}
+
+function updateMeasureFormat(index, key, value) {
+  editSelectedWidget((item) => {
+    item.spec = item.spec || {};
+    const list = Array.isArray(item.spec.measures)
+      ? item.spec.measures
+      : [];
+    const measure = Object.assign({}, list[index] || {});
+    const formato = Object.assign({}, measure.formato || {});
+    if (value === null || value === undefined || value === "") {
+      delete formato[key];
+    } else {
+      formato[key] = value;
+    }
+    if (Object.keys(formato).length) {
+      measure.formato = formato;
+    } else {
+      delete measure.formato;
+    }
+    list[index] = measure;
+    item.spec.measures = list;
+  });
+}
+
+function renderMeasureFormat(measure, index) {
+  const formato = measure.formato || {};
+  const wrap = el("div", "studio-measure-format");
+  const decimals = studioInput(
+    formato.decimales === undefined ? "" : formato.decimales,
+    "number",
+    (value) =>
+      updateMeasureFormat(
+        index,
+        "decimales",
+        value === ""
+          ? null
+          : Math.max(0, Math.min(6, Number(value) || 0))
+      ),
+    { min: "0", max: "6" }
+  );
+  decimals.placeholder = "Decimales";
+  const miles = studioCheckbox(
+    formato.miles !== false,
+    "Miles",
+    (checked) => updateMeasureFormat(index, "miles", checked)
+  );
+  const prefix = studioInput(formato.prefijo || "", "text", (value) =>
+    updateMeasureFormat(index, "prefijo", value)
+  );
+  prefix.placeholder = "Prefijo";
+  const suffix = studioInput(formato.sufijo || "", "text", (value) =>
+    updateMeasureFormat(index, "sufijo", value)
+  );
+  suffix.placeholder = "Sufijo";
+  wrap.appendChild(decimals);
+  wrap.appendChild(miles);
+  wrap.appendChild(prefix);
+  wrap.appendChild(suffix);
+  return wrap;
 }
 
 function renderInspectorDesign(body, widget) {
@@ -3032,6 +5022,7 @@ const deckState = {
 };
 
 async function openPresentation() {
+  if (!isEditor()) return;
   showView("presentacion");
   try {
     const data = await api("/api/deck");
@@ -4973,7 +6964,11 @@ async function openEnvios() {
     enviosState.scenarios = data.scenarios || [];
     enviosState.artefactos = data.artefactos || {};
     enviosState.estado = data.estado || {};
+    enviosState.autorizados = data.autorizados || {};
+    enviosState.tags = data.tags || [];
     enviosState.dirty = false;
+    enviosState.saving = false;
+    enviosState.sending = false;
     renderEnvios();
   } catch (error) {
     showError(error.message);
@@ -4991,13 +6986,16 @@ function enviosSetStatus() {
   if (!node) return;
   const estado = enviosState.estado || {};
   const glob = (enviosState.correos && enviosState.correos.global) || {};
+  const autorizados = enviosState.autorizados || {};
+  const keys = Object.keys(autorizados);
   const parts = [];
   if (enviosState.dirty) parts.push("Cambios sin guardar");
-  if (estado.version_autorizada) {
-    parts.push(`PPT autorizado: ${estado.version_autorizada}`);
+  if (keys.length) {
+    parts.push(`PPT autorizado: ${keys.join(", ")}`);
   } else {
     parts.push("Sin PPT autorizado");
   }
+  if (estado.desactualizado) parts.push("Presentación desactualizada");
   if (glob.modo_prueba) parts.push("Modo prueba");
   node.textContent = parts.join(" · ");
 }
@@ -5202,24 +7200,6 @@ function renderEnviosGroup(group, index, editor) {
   });
   grid.appendChild(scenario.wrapper);
 
-  const sectionOptions = [{ value: "consolidado", label: "Consolidado" }].concat(
-    enviosState.secciones.map((item) => ({
-      value: item.seccion_id,
-      label: item.nombre || item.seccion_id,
-    }))
-  );
-  const section = enviosSelect(
-    "Sección",
-    sectionOptions,
-    group.seccion_id || "consolidado"
-  );
-  section.select.disabled = !editor;
-  section.select.addEventListener("change", () => {
-    group.seccion_id = section.select.value;
-    enviosMarkDirty();
-  });
-  grid.appendChild(section.wrapper);
-
   const subject = enviosField("Asunto", "text", group.asunto);
   subject.input.disabled = !editor;
   subject.input.addEventListener("input", () => {
@@ -5243,11 +7223,95 @@ function renderEnviosGroup(group, index, editor) {
     grid.appendChild(area.wrapper);
   });
 
-  const artifacts = el("div", "envios-field envios-field--wide");
-  artifacts.appendChild(el("span", "envios-field-label", "Adjuntos"));
-  const artifactList = el("div", "envios-artifacts");
-  Object.entries(enviosState.artefactos).forEach(([key, label]) => {
-    const option = enviosField(label, "checkbox", (group.adjuntos || []).includes(key));
+  let pptValue = "";
+  if ((group.adjuntos || []).includes("ppt_general")) pptValue = "general";
+  else if ((group.adjuntos || []).includes("ppt_tag")) {
+    pptValue = group.audiencia || "general";
+  }
+  const pptOptions = [{ value: "", label: "(ninguno)" }];
+  if (enviosState.autorizados.general) {
+    pptOptions.push({ value: "general", label: "PPT general" });
+  }
+  enviosState.tags.forEach((tag) => {
+    pptOptions.push({ value: tag, label: `PPT ${tag}` });
+  });
+  if (pptValue && !pptOptions.some((item) => item.value === pptValue)) {
+    pptOptions.push({
+      value: pptValue,
+      label: `PPT ${pptValue} (sin autorizar)`,
+    });
+  }
+  const audiencia = enviosSelect("Audiencia PPT", pptOptions, pptValue);
+  audiencia.select.disabled = !editor;
+  audiencia.select.addEventListener("change", () => {
+    const value = audiencia.select.value;
+    const selected = new Set(group.adjuntos || []);
+    selected.delete("ppt_general");
+    selected.delete("ppt_tag");
+    if (value === "general") {
+      selected.add("ppt_general");
+      group.audiencia = "general";
+    } else if (value) {
+      selected.add("ppt_tag");
+      group.audiencia = value;
+    }
+    group.adjuntos = Array.from(selected);
+    enviosMarkDirty();
+    renderEnviosGroups();
+  });
+  grid.appendChild(audiencia.wrapper);
+
+  if (pptValue) {
+    const authorized = enviosState.autorizados[pptValue];
+    grid.appendChild(
+      el(
+        "p",
+        "envios-hint",
+        authorized
+          ? `Versión autorizada: ${authorized}`
+          : "Sin versión autorizada para esta audiencia."
+      )
+    );
+  }
+
+  const sectionOptions = enviosState.secciones.map((item) => ({
+    value: item.seccion_id,
+    label: item.nombre || item.seccion_id,
+  }));
+  if (!sectionOptions.length) {
+    sectionOptions.push({ value: "", label: "Sin reportes" });
+  }
+  const currentSection =
+    group.seccion_id && group.seccion_id !== "consolidado"
+      ? group.seccion_id
+      : sectionOptions[0].value;
+  if (group.seccion_id !== currentSection) {
+    group.seccion_id = currentSection;
+  }
+  const section = enviosSelect(
+    "Reporte Excel",
+    sectionOptions,
+    currentSection
+  );
+  section.select.disabled = !editor;
+  section.select.addEventListener("change", () => {
+    group.seccion_id = section.select.value;
+    enviosMarkDirty();
+  });
+  grid.appendChild(section.wrapper);
+
+  const excel = el("div", "envios-field envios-field--wide");
+  excel.appendChild(el("span", "envios-field-label", "Excel"));
+  const excelList = el("div", "envios-artifacts");
+  [
+    ["excel_seccion", "Excel por reporte"],
+    ["excel_consolidado", "Excel consolidado"],
+  ].forEach(([key, label]) => {
+    const option = enviosField(
+      label,
+      "checkbox",
+      (group.adjuntos || []).includes(key)
+    );
     option.input.disabled = !editor;
     option.input.addEventListener("change", () => {
       const selected = new Set(group.adjuntos || []);
@@ -5256,12 +7320,19 @@ function renderEnviosGroup(group, index, editor) {
       group.adjuntos = Array.from(selected);
       enviosMarkDirty();
     });
-    artifactList.appendChild(option.wrapper);
+    excelList.appendChild(option.wrapper);
   });
-  artifacts.appendChild(artifactList);
-  grid.appendChild(artifacts);
+  excel.appendChild(excelList);
+  grid.appendChild(excel);
 
   card.appendChild(grid);
+
+  if (editor) {
+    const test = el("button", "btn btn--ghost btn--sm", "Enviar prueba");
+    test.type = "button";
+    test.addEventListener("click", () => sendEnviosTest(group.id));
+    card.appendChild(test);
+  }
   return card;
 }
 
@@ -5269,16 +7340,33 @@ function addEnviosGroup() {
   if (!isEditor()) return;
   if (!enviosState.correos) return;
   if (!Array.isArray(enviosState.correos.grupos)) enviosState.correos.grupos = [];
-  const first = enviosState.scenarios[0];
+  const first = enviosState.scenarios[0] || {};
+  const allowed = [
+    "ppt_general",
+    "ppt_tag",
+    "excel_seccion",
+    "excel_consolidado",
+  ];
+  let adjuntos = (first.adjuntos || ["excel_consolidado"]).filter((item) =>
+    allowed.includes(item)
+  );
+  if (!adjuntos.length) adjuntos = ["excel_consolidado"];
+  let audiencia = "general";
+  if (adjuntos.includes("ppt_tag")) {
+    audiencia = enviosState.tags[0] || "general";
+  }
+  const sectionId =
+    (enviosState.secciones[0] || {}).seccion_id || "reporte_1";
   enviosState.correos.grupos.push({
     id: `g_${Date.now()}`,
-    scenario: first ? first.id : "sc_excel",
-    seccion_id: "consolidado",
+    scenario: first.id || "sc_excel",
+    audiencia,
+    seccion_id: sectionId,
     nombre: "Nuevo grupo",
     to: [],
     cc: [],
     bcc: [],
-    adjuntos: ["excel_consolidado"],
+    adjuntos,
     link_viewer: true,
     asunto: "Reporte de Incidentes",
     activo: false,
@@ -5287,8 +7375,26 @@ function addEnviosGroup() {
   renderEnviosGroups();
 }
 
-async function saveEnvios() {
-  if (!isEditor() || !enviosState.correos) return;
+function enviosBusy(busy) {
+  enviosState.saving = busy;
+  enviosState.sending = busy;
+  [
+    "btn-envios-save",
+    "btn-envios-test",
+    "btn-envios-send",
+    "btn-envios-add-group",
+  ].forEach((id) => {
+    const button = document.getElementById(id);
+    if (button) button.disabled = busy;
+  });
+  document.querySelectorAll(".envios-group button").forEach((button) => {
+    button.disabled = busy;
+  });
+}
+
+async function saveEnvios(silent) {
+  if (!isEditor() || !enviosState.correos || enviosState.saving) return false;
+  enviosBusy(true);
   try {
     const data = await api("/api/correos", {
       method: "POST",
@@ -5298,31 +7404,45 @@ async function saveEnvios() {
     enviosState.correos = data.correos || enviosState.correos;
     enviosState.dirty = false;
     renderEnvios();
-    showModal({
-      title: "Configuración guardada",
-      body: "Los grupos de envío se actualizaron correctamente.",
-      actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
-    });
+    if (!silent) {
+      showModal({
+        title: "Configuración guardada",
+        body: "Los grupos de envío se actualizaron correctamente.",
+        actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
+      });
+    }
+    return true;
   } catch (error) {
     showError(error.message);
+    return false;
+  } finally {
+    enviosBusy(false);
   }
 }
 
-async function sendEnviosTest() {
-  if (!isEditor() || !enviosState.correos) return;
+async function sendEnviosTest(grupoId) {
+  if (!isEditor() || !enviosState.correos || enviosState.sending) return;
+  enviosBusy(true);
   try {
+    const body = { correos: enviosState.correos };
+    if (grupoId) body.grupo_id = grupoId;
     const data = await api("/api/correos/test", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({global: enviosState.correos.global}),
+      body: JSON.stringify(body),
     });
+    const attachments = (data.adjuntos || []).length
+      ? ` Adjuntos: ${data.adjuntos.join(", ")}.`
+      : " Sin adjuntos.";
     showModal({
       title: "Prueba enviada",
-      body: `Se envió el correo de prueba a: ${(data.to || []).join(", ")}`,
+      body: `Se envió la prueba a: ${(data.to || []).join(", ")}.${attachments}`,
       actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
     });
   } catch (error) {
     showError(error.message);
+  } finally {
+    enviosBusy(false);
   }
 }
 
@@ -5336,17 +7456,24 @@ function enviosResultText(data) {
   return results
     .map((item) => {
       let line = `${item.grupo || "Grupo"}: ${item.status}`;
+      if (item.audiencia) line += ` · audiencia: ${item.audiencia}`;
       if (item.motivo) line += ` (${item.motivo})`;
+      if (item.status === "excede_tamano") {
+        line += ` · ${item.bytes} / ${item.limite} bytes`;
+      }
       if (item.omitidos && item.omitidos.length) {
-        line += ` · omitidos: ${item.omitidos.map((x) => x.tipo).join(", ")}`;
+        line += ` · omitidos: ${item.omitidos
+          .map((x) => `${x.tipo} (${x.motivo || "sin motivo"})`)
+          .join(", ")}`;
       }
       return line;
     })
     .join("\n");
 }
 
-async function sendEnvios() {
-  if (!isEditor()) return;
+async function doSendEnvios() {
+  if (!isEditor() || enviosState.sending) return;
+  enviosBusy(true);
   try {
     const data = await api("/api/send", {
       method: "POST",
@@ -5355,23 +7482,77 @@ async function sendEnvios() {
     });
     showModal({
       title: "Resultado del envío",
-      body: enviosResultText(data),
+      html: true,
+      body: enviosResultText(data)
+        .split("\n")
+        .map((line) => `<p>${escapeAttr(line)}</p>`)
+        .join(""),
       actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
     });
   } catch (error) {
     showError(error.message);
+  } finally {
+    enviosBusy(false);
   }
+}
+
+async function sendEnvios() {
+  if (!isEditor() || !enviosState.correos) return;
+  if (enviosState.estado.desactualizado) {
+    showError(
+      "La presentación está desactualizada. Regenérala y autorízala antes de enviar."
+    );
+    return;
+  }
+  const groups = (enviosState.correos.grupos || []).filter(
+    (group) => group.activo
+  );
+  if (!groups.length) {
+    showError("Activa al menos un grupo antes de enviar.");
+    return;
+  }
+  const global = enviosState.correos.global || {};
+  const items = groups
+    .map((group) => {
+      const destino = global.modo_prueba
+        ? `prueba → ${global.correo_prueba || "sin correo"}`
+        : (group.to || []).join(", ") || "sin destinatarios";
+      return `<li><strong>${escapeAttr(
+        group.nombre || group.id
+      )}</strong> · ${escapeAttr(group.audiencia || "general")} · ${escapeAttr(
+        (group.adjuntos || []).join(", ")
+      )}<br><span>${escapeAttr(destino)}</span></li>`;
+    })
+    .join("");
+  showModal({
+    title: "Confirmar envío",
+    html: true,
+    body: `<p>Se enviarán ${groups.length} grupo(s).</p><ul>${items}</ul><p>${
+      global.modo_prueba ? "Modo prueba activo." : "Envío real."
+    }</p>`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Enviar",
+        className: "btn--danger",
+        onClick: () => {
+          closeModal();
+          doSendEnvios();
+        },
+      },
+    ],
+  });
 }
 
 function bindEnviosShell() {
   const nav = document.querySelector('[data-nav="envios"]');
   if (nav) nav.addEventListener("click", () => openEnvios());
   const save = document.getElementById("btn-envios-save");
-  if (save) save.addEventListener("click", saveEnvios);
+  if (save) save.addEventListener("click", () => saveEnvios());
   const test = document.getElementById("btn-envios-test");
-  if (test) test.addEventListener("click", sendEnviosTest);
+  if (test) test.addEventListener("click", () => sendEnviosTest());
   const send = document.getElementById("btn-envios-send");
-  if (send) send.addEventListener("click", sendEnvios);
+  if (send) send.addEventListener("click", () => sendEnvios());
   const add = document.getElementById("btn-envios-add-group");
   if (add) add.addEventListener("click", addEnviosGroup);
 }
@@ -5403,13 +7584,28 @@ function bindShell() {
   if (cargaNav) {
     cargaNav.addEventListener("click", () => showView("carga"));
   }
+  const dashboardNav = document.querySelector('[data-nav="dashboard"]');
+  if (dashboardNav) {
+    dashboardNav.addEventListener("click", () => {
+      openDashboard(dashState.rid || null).catch((error) =>
+        showError(error.message)
+      );
+    });
+  }
   document.getElementById("btn-gestion-reportes").addEventListener("click", () => {
     showView("carga");
   });
+  const tableDataset = document.getElementById("table-dataset");
+  if (tableDataset) {
+    tableDataset.addEventListener("change", (event) => {
+      setActiveDataset(event.target.value).catch((error) =>
+        showError(error.message)
+      );
+    });
+  }
   document
     .getElementById("btn-save-dashboard")
     .addEventListener("click", () => saveDashboard());
-  document.getElementById("btn-add-chart").addEventListener("click", openAddChart);
   const editDashboard = document.getElementById("btn-edit-dashboard");
   if (editDashboard) editDashboard.addEventListener("click", openStudio);
   const studioClose = document.getElementById("studio-close");
@@ -5472,9 +7668,21 @@ async function initPanel() {
   panelInitialized = true;
   setDate();
   bindShell();
-  bindDeckShell();
-  bindEnviosShell();
   try {
+    const data = await api("/api/session");
+    state.role = data.role || "viewer";
+    const editor = isEditor();
+    document.body.classList.toggle("is-viewer", !editor);
+    document.body.classList.toggle("is-editor", editor);
+    if (!editor) {
+      const gestionButton = document.getElementById("btn-gestion-reportes");
+      if (gestionButton) gestionButton.hidden = true;
+      await openDashboard();
+      return;
+    }
+    bindDeckShell();
+    bindEnviosShell();
+    showView("carga");
     await loadSections();
   } catch (error) {
     showError(error.message);

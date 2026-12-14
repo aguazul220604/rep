@@ -3,7 +3,7 @@
 
 Uso desde terminal / receta:
 
-    python scenario_envios_setup.py --project PROJECT_KEY
+    python scenario_deliveries_setup.py --project PROJECT_KEY
 
 Uso desde un notebook de DSS (recomendado, sin argparse):
 
@@ -58,7 +58,7 @@ SCENARIOS = [
 SCENARIO_CODE = '''# -*- coding: utf-8 -*-
 """Envio automatico del panel de reportes."""
 
-from reportes_lib import deliveries
+from reports_platform.webapp import deliveries
 
 SCENARIO_ID = "{scenario_id}"
 
@@ -66,7 +66,12 @@ result = deliveries.send(scenario=SCENARIO_ID, user="scenario")
 errors = [
     item
     for item in result.get("results") or []
-    if item.get("status") == "error"
+    if item.get("status") in (
+        "error",
+        "excede_tamano",
+        "sin_adjuntos",
+        "sin_destinatarios",
+    )
 ]
 if errors:
     raise RuntimeError("Errores de envio: {{}}".format(errors))

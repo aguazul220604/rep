@@ -25,9 +25,11 @@
           </button>
           <div class="nav-section" id="nav-dashboards">
             <div class="nav-section-label">Dashboards</div>
-            <div class="nav-group nav-group--nested" id="nav-reports"></div>
+            <button class="nav-item" data-nav="dashboard" type="button">
+              Dashboard
+            </button>
           </div>
-          <button class="nav-item" data-nav="diapositivas" type="button">
+          <button class="nav-item" data-nav="slides" type="button">
             Gestión de diapositivas
           </button>
           <button class="nav-item" data-nav="envios" type="button">
@@ -1476,7 +1478,7 @@
         </header>
 
         <main class="page">
-          <section class="view view--carga" id="view-carga">
+          <section class="view view--carga" id="view-carga" hidden>
             <p class="page-description">
               Sistema centralizado para la gestión operativa del control de
               incidentes. Permite la carga de los reportes generados en
@@ -1512,6 +1514,7 @@
                 <span id="dash-report-id"></span>
                 <span class="dash-sep">/</span>
                 <strong>Dashboard</strong>
+                <span class="dash-refresh" id="dash-refresh-status"></span>
               </div>
               <div class="dash-head-actions">
                 <button
@@ -1534,16 +1537,26 @@
             </div>
 
             <div class="dash-pages" id="dash-pages"></div>
+            <div class="dash-crossfilters" id="dash-crossfilters" hidden></div>
+            <div class="dash-filters" id="dash-filters" hidden></div>
 
             <div class="dash-layout">
               <aside class="dash-side">
-                <div class="panel-title">Columnas</div>
+                <div class="panel-title">Datasets</div>
+                <div class="dataset-list" id="dataset-list"></div>
+                <div class="panel-title">
+                  Columnas · <span id="dataset-active-label"></span>
+                </div>
                 <div class="column-list" id="column-list"></div>
               </aside>
 
               <div class="dash-main">
                 <section class="table-panel">
                   <div class="table-toolbar">
+                    <label class="table-page">
+                      Dataset
+                      <select id="table-dataset"></select>
+                    </label>
                     <input
                       type="search"
                       id="table-search"
@@ -1583,13 +1596,6 @@
                 </section>
 
                 <div class="dash-toolbar">
-                  <button
-                    class="btn btn--danger"
-                    id="btn-add-chart"
-                    type="button"
-                  >
-                    Añadir gráfico
-                  </button>
                   <span class="dash-hint">
                     Usa “Editar dashboard” para abrir el Studio, añadir
                     elementos, moverlos y ajustar su diseño.
@@ -1874,6 +1880,74 @@
               </section>
             </div>
           </section>
+
+          <section class="view view--slides" id="view-slides" hidden>
+            <div class="sl-head">
+              <div class="sl-title-block">
+                <h2 class="sl-heading">Gestión de diapositivas</h2>
+                <span class="sl-status" id="sl-status"></span>
+              </div>
+              <div class="sl-actions">
+                <button class="btn btn--ghost btn--sm" id="sl-save" type="button">
+                  Guardar
+                </button>
+                <button class="btn btn--danger btn--sm" id="sl-generate" type="button">
+                  Generar .pptx
+                </button>
+                <button class="btn btn--ghost btn--sm" id="sl-authorize" type="button">
+                  Autorizar
+                </button>
+                <button class="btn btn--ghost btn--sm" id="sl-download" type="button">
+                  Descargar
+                </button>
+              </div>
+            </div>
+            <div class="sl-body">
+              <aside class="sl-left">
+                <div class="panel-title">Diapositivas</div>
+                <div class="sl-slides" id="sl-slides"></div>
+                <button class="btn btn--danger btn--sm" id="sl-add-slide" type="button">
+                  + Diapositiva
+                </button>
+                <div class="panel-title">Audiencias (tags)</div>
+                <div class="sl-tags" id="sl-tags"></div>
+              </aside>
+              <main class="sl-canvas-wrap">
+                <div class="sl-toolbar">
+                  <button class="btn btn--ghost btn--sm" data-sl-add="texto" type="button">
+                    Texto
+                  </button>
+                  <button class="btn btn--ghost btn--sm" data-sl-add="forma" type="button">
+                    Forma
+                  </button>
+                  <button class="btn btn--ghost btn--sm" data-sl-add="logo" type="button">
+                    Logo
+                  </button>
+                  <button class="btn btn--ghost btn--sm" data-sl-add="widget" type="button">
+                    Widget
+                  </button>
+                  <button class="btn btn--ghost btn--sm" id="sl-delete" type="button">
+                    Eliminar
+                  </button>
+                  <label class="sl-check">
+                    <input type="checkbox" id="sl-snap" checked />
+                    Snap
+                  </label>
+                  <span class="sl-zoom" id="sl-zoom-label"></span>
+                  <button class="btn btn--ghost btn--sm" id="sl-zoom-out" type="button">
+                    −
+                  </button>
+                  <button class="btn btn--ghost btn--sm" id="sl-zoom-in" type="button">
+                    +
+                  </button>
+                </div>
+                <div class="sl-stage-wrap" id="sl-stage-wrap">
+                  <div class="sl-stage" id="sl-stage"></div>
+                </div>
+              </main>
+              <aside class="sl-inspector" id="sl-inspector"></aside>
+            </div>
+          </section>
         </main>
       </div>
     </div>
@@ -1907,6 +1981,8 @@
         </header>
         <div class="studio-body">
           <aside class="studio-left">
+            <div class="panel-title">Dataset</div>
+            <div class="studio-dataset-picker" id="studio-dataset"></div>
             <div class="panel-title">Elementos</div>
             <div class="studio-add" id="studio-add"></div>
             <div class="panel-title studio-fields-title">Datos</div>
@@ -1936,6 +2012,7 @@
       </div>
     </div>
 
+    <script src="/slides.js"></script>
     <script>
       (function () {
         if (typeof getWebAppBackendUrl !== "undefined") return;
@@ -1946,6 +2023,9 @@
         var script = document.createElement("script");
         script.src = "app.js";
         document.body.appendChild(script);
+        var slidesScript = document.createElement("script");
+        slidesScript.src = "slides.js";
+        document.body.appendChild(slidesScript);
       })();
     </script>
   </body>

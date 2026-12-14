@@ -4,15 +4,29 @@
 Rutas:
     GET  /                         -> index.html
     GET  /styles.css, /app.js      -> assets
-    GET  /api/session              -> rol y login
-    GET  /api/sections             -> secciones + estado
+    GET  /api/session              -> rol y login (publico)
+    GET  /api/sections             -> secciones + estado (editor)
     POST /api/sections             -> renombrar (editor)
-    GET  /vendor/plotly.js         -> Plotly.js del paquete instalado
-    GET  /api/table/<rid>          -> tabla paginada con filtros
-    POST /api/chart                -> spec -> figura/KPI/tabla
-    GET  /api/dashboard/<rid>      -> dashboard guardado o seed
-    POST /api/dashboard/<rid>      -> guardar dashboard (editor)
-    GET  /api/deck/versions        -> versiones del deck
+    GET  /vendor/plotly.js         -> Plotly.js del paquete instalado (publico)
+    GET  /api/table/<rid>          -> tabla paginada con filtros (editor)
+    GET  /api/derived-fields       -> biblioteca de campos calculados (editor)
+    POST /api/derived-fields       -> guardar campos calculados (editor)
+    POST /api/chart                -> spec -> figura/KPI/tabla (publico)
+    GET  /api/datasets             -> catalogo de datasets (publico)
+    GET  /api/dashboard            -> dashboard unificado (publico)
+    POST /api/dashboard            -> guardar dashboard unificado (editor)
+    POST /api/dashboard/charts     -> widgets unificados en lote (publico)
+    GET  /api/dashboard/version    -> version por dataset (publico)
+    GET  /api/dashboard/filters    -> filtros unificados y opciones (publico)
+    POST /api/dashboard/insights   -> quick insights unificados (publico)
+    GET  /api/dashboard/<rid>      -> dashboard guardado o seed (editor, legacy)
+    POST /api/dashboard/<rid>/charts -> widgets en lote (editor, legacy)
+    GET  /api/dashboard/<rid>/filters -> filtros configurados y opciones (editor, legacy)
+    GET  /api/dashboard/<rid>/version -> version del terminal (editor, legacy)
+    POST /api/dashboard/<rid>/insights -> quick insights (editor, legacy)
+    POST /api/dashboard/<rid>/derived/preview -> previsualiza campo calculado (editor)
+    POST /api/dashboard/<rid>      -> guardar dashboard (editor, legacy)
+    GET  /api/deck/versions        -> versiones del deck (editor)
     POST /api/deck/versions        -> subir version PPT editada (editor)
     POST /api/deck/authorize       -> autorizar version (editor)
     GET  /api/correos              -> config de envios (editor)
@@ -20,7 +34,7 @@ Rutas:
     POST /api/correos/test         -> enviar correo de prueba (editor)
     GET  /api/export/<tipo>        -> generar PPT/Excel (editor)
     POST /api/send                 -> despachar version autorizada (editor)
-    GET  /api/status/<rid>         -> estado de una seccion
+    GET  /api/status/<rid>         -> estado de una seccion (editor)
     POST /api/upload/<rid>         -> subir archivo (editor)
     POST /api/execute/<rid>        -> ejecutar proceso (editor)
     POST /api/execute-all          -> plan de ejecucion encadenada (editor)
@@ -40,20 +54,22 @@ import time
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from reportes_lib import (
+from reports_platform import config, storage
+from reports_platform.webapp import (
     analytics,
     charts,
-    config,
     dashboards,
     deliveries,
-    exports,
     panel,
     presentations,
 )
-from reportes_lib.dashboards import DashboardValidationError
-from reportes_lib.deliveries import DeliveryValidationError, MailDeliveryError
-from reportes_lib.flowgraph import TerminalAmbiguousError
-from reportes_lib.presentations import PresentationValidationError
+from reports_platform.webapp.dashboards import DashboardValidationError
+from reports_platform.webapp.deliveries import (
+    DeliveryValidationError,
+    MailDeliveryError,
+)
+from reports_platform.webapp.panel import TerminalAmbiguousError
+from reports_platform.webapp.presentations import PresentationValidationError
 
 GRUPOS_EDITORES = {"INCreport_team", "administrators"}
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -144,11 +160,89 @@ def _int_arg(name: str, default: int) -> int:
         raise ValueError("El parámetro '{}' debe ser un entero.".format(name)) from exc
 
 
+def _datasets_catalog():
+    result = []
+    for state in panel.list_states():
+        rid = state.get("seccion_id")
+        if not rid:
+            continue
+        columns = []
+        if state.get("estado") == panel.ESTADO_LISTO:
+            try:
+                columns = analytics.dataset_schema(rid)
+            except Exception:
+                columns = []
+        result.append(
+            {
+                "seccion_id": rid,
+                "nombre": state.get("nombre") or rid,
+                "estado": state.get("estado"),
+                "dataset_terminal": state.get("dataset_terminal"),
+                "rows": state.get("rows"),
+                "activo": bool(state.get("activo", True)),
+                "columns": columns,
+            }
+        )
+    return result
+
+
+def _dataset_columns_map():
+    catalog = _datasets_catalog()
+    return {
+        item["seccion_id"]: ([column["name"] for column in item["columns"]] or None)
+        for item in catalog
+    }
+
+
+def _insights_rules(dashboard, rid, spec):
+    rules = spec.get("rules") if isinstance(spec, dict) else None
+    if isinstance(rules, list) and rules:
+        return rules
+    configured = dashboard.get("insights") if isinstance(dashboard, dict) else None
+    if isinstance(configured, dict):
+        if configured.get("enabled") is False:
+            return []
+        return [
+            rule
+            for rule in configured.get("rules") or []
+            if isinstance(rule, dict)
+            and str(rule.get("dataset") or "").strip() == rid
+        ]
+    return []
+
+
+def _rule_columns(rules):
+    columns = []
+    for rule in rules or []:
+        if not isinstance(rule, dict):
+            continue
+        for key in ("dimension", "field", "measure", "group", "date_field"):
+            value = rule.get(key)
+            if value:
+                columns.append(str(value))
+        for key in ("fields", "measures"):
+            for value in rule.get(key) or []:
+                columns.append(str(value))
+    return columns
+
+
+def _dataset_filters(runtime_filters, rid):
+    if not isinstance(runtime_filters, dict):
+        return {}
+    scoped = runtime_filters.get(rid)
+    if isinstance(scoped, dict):
+        return scoped
+    if any(key in runtime_filters for key in ("values", "dates", "search")):
+        return runtime_filters
+    return {}
+
+
 def register_static_routes(app) -> None:
     static_files = {
         "/": "index.html",
         "/styles.css": "styles.css",
         "/app.js": "app.js",
+        "/slides.js": "slides.js",
     }
     for route, filename in static_files.items():
         if not os.path.exists(os.path.join(BASE_DIR, filename)):
@@ -180,6 +274,7 @@ def register_api_routes(app) -> None:
         return jsonify({"role": role, "user": user})
 
     @app.get("/api/sections")
+    @require_editor
     def sections():
         role, _ = _current_role()
         try:
@@ -202,19 +297,75 @@ def register_api_routes(app) -> None:
             return _handle_error(exc)
         return jsonify({"ok": True, "seccion": section})
 
+    def _derived_library():
+        folder = storage.get_folder()
+        data = storage.read_json(folder, config.CALCULADOS_POINTER) or {}
+        fields = data.get("fields") if isinstance(data, dict) else data
+        return folder, fields if isinstance(fields, list) else []
+
+    @app.get("/api/derived-fields")
+    @require_editor
+    def get_derived_fields():
+        try:
+            _folder, fields = _derived_library()
+            return jsonify({"ok": True, "fields": fields})
+        except Exception as exc:
+            return _handle_error(exc)
+
+    @app.post("/api/derived-fields")
+    @require_editor
+    def save_derived_fields():
+        payload = request.get_json(silent=True) or {}
+        incoming = payload.get("fields") if isinstance(payload, dict) else payload
+        if not isinstance(incoming, list):
+            return _error("Falta la lista 'fields'.")
+        try:
+            normalized = dashboards.validate_derived_fields(incoming)
+            folder, existing = _derived_library()
+            by_id = {
+                str(item.get("id")): item
+                for item in existing
+                if isinstance(item, dict) and item.get("id")
+            }
+            for item in normalized:
+                by_id[str(item["id"])] = item
+            fields = list(by_id.values())
+            storage.write_json(
+                folder, config.CALCULADOS_POINTER, {"fields": fields}
+            )
+            return jsonify({"ok": True, "fields": fields})
+        except Exception as exc:
+            return _handle_error(exc)
+
     @app.get("/api/table/<rid>")
+    @require_editor
     def table(rid):
         try:
             sample = analytics.load_table_sample(rid)
+            frame = sample["frame"]
+            try:
+                dashboard = dashboards.load_dashboard(rid)
+                derived_fields = dashboard.get("derived_fields") or []
+                frame = analytics.apply_derived_fields(frame, derived_fields)
+            except Exception:
+                pass
+            filters = None
+            raw_filters = request.args.get("filters")
+            if raw_filters:
+                try:
+                    filters = json.loads(raw_filters)
+                except (TypeError, ValueError):
+                    filters = None
             payload = analytics.table_page(
-                sample["frame"],
+                frame,
                 page=_int_arg("page", 1),
                 page_size=_int_arg("page_size", config.DEFAULT_PAGE_SIZE),
                 search=str(request.args.get("search") or ""),
                 sort=request.args.get("sort") or None,
                 direction=request.args.get("dir") or "asc",
                 columns=_parse_columns(request.args.get("columns")),
-                profile=sample.get("profile"),
+                filters=filters,
+                profile=analytics.column_profile(frame),
                 dataset_total=sample.get("dataset_total"),
                 is_sample=sample.get("is_sample", True),
                 sample_size=sample.get("sample_size"),
@@ -231,20 +382,381 @@ def register_api_routes(app) -> None:
             return _error("Falta el parámetro 'rid'.")
         try:
             spec = payload.get("spec") or {}
-            frame = analytics.load_chart_frame(
-                rid, columns=charts.spec_columns(spec)
-            )
+            derived_fields = payload.get("derived_fields") or []
+            role, _ = _current_role()
+            if role != "editor":
+                try:
+                    dashboard = dashboards.load_dashboard(rid)
+                    derived_fields = dashboard.get("derived_fields") or []
+                except Exception:
+                    derived_fields = []
+            if derived_fields:
+                frame = analytics.load_terminal_frame(rid)
+            else:
+                frame = analytics.load_chart_frame(
+                    rid, columns=charts.spec_columns(spec)
+                )
+            if derived_fields:
+                frame = analytics.apply_derived_fields(frame, derived_fields)
+            filters = payload.get("filters")
+            if isinstance(filters, dict) and filters:
+                frame = analytics.filter_frame(frame, filters)
             result = charts.build_payload(frame, spec)
             return jsonify(result)
         except Exception as exc:
             return _handle_error(exc)
 
+    @app.get("/api/datasets")
+    def datasets_catalog():
+        role, _ = _current_role()
+        return jsonify({"ok": True, "role": role, "datasets": _datasets_catalog()})
+
+    @app.get("/api/dashboard")
+    def get_project_dashboard():
+        role, _ = _current_role()
+        try:
+            dashboard = dashboards.load_project_dashboard()
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "role": role, "dashboard": dashboard})
+
+    @app.post("/api/dashboard")
+    @require_editor
+    def save_project_dashboard_route():
+        payload = request.get_json(silent=True) or {}
+        _, user = _current_role()
+        try:
+            datasets = _dataset_columns_map()
+            saved = dashboards.save_project_dashboard(
+                payload, user=user, datasets=datasets
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "dashboard": saved})
+
+    @app.post("/api/dashboard/charts")
+    def project_dashboard_charts():
+        payload = request.get_json(silent=True) or {}
+        items = payload.get("widgets")
+        if not isinstance(items, list) or not items:
+            return _error("Falta la lista 'widgets'.")
+        runtime_filters = payload.get("filters")
+        try:
+            dashboard = dashboards.load_project_dashboard()
+        except Exception:
+            dashboard = {}
+        role, _ = _current_role()
+        derived_map = dashboards.derived_by_dataset(dashboard)
+        if role == "editor" and isinstance(payload.get("derived_fields"), list):
+            derived_map = dashboards.derived_by_dataset(
+                {"derived_fields": payload.get("derived_fields")}
+            )
+        results = {}
+        groups = {}
+        columns_map = {}
+        seen_any = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            widget_id = str(item.get("id") or "").strip()
+            if not widget_id:
+                continue
+            spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+            tipo = str(
+                item.get("tipo") or spec.get("tipo") or "chart"
+            ).strip().lower()
+            if tipo in dashboards.STATIC_WIDGET_TYPES:
+                continue
+            seen_any = True
+            rid = str(item.get("dataset") or "").strip()
+            if not rid:
+                results[widget_id] = {
+                    "ok": False,
+                    "error": "El widget no tiene 'dataset'.",
+                }
+                continue
+            groups.setdefault(rid, []).append((widget_id, spec, tipo))
+            if tipo == "insights":
+                rules = _insights_rules(dashboard, rid, spec)
+                columns_map.setdefault(rid, []).extend(_rule_columns(rules))
+            else:
+                columns_map.setdefault(rid, []).extend(
+                    charts.spec_columns(spec)
+                )
+        if not seen_any:
+            return _error("No hay widgets validos.")
+        if not groups:
+            return jsonify({"ok": True, "results": results})
+        versions = {}
+        ready = {}
+        for rid, widgets in groups.items():
+            try:
+                versions[rid] = analytics.terminal_version(rid)
+                ready[rid] = widgets
+            except Exception as exc:
+                message = str(exc) or "El dataset no esta listo."
+                for widget_id, _spec, _tipo in widgets:
+                    results[widget_id] = {"ok": False, "error": message}
+        if not ready:
+            return jsonify({"ok": True, "results": results})
+        cache_payload = {
+            "widgets": ready,
+            "filters": runtime_filters if isinstance(runtime_filters, dict) else {},
+            "derived_fields": derived_map,
+        }
+        cache_key = (
+            "project",
+            tuple(sorted((rid, versions[rid]) for rid in ready)),
+            hashlib.sha256(
+                json.dumps(
+                    cache_payload, sort_keys=True, default=str
+                ).encode("utf-8")
+            ).hexdigest(),
+        )
+        now = time.time()
+        with _CHART_PAYLOAD_LOCK:
+            cached = _CHART_PAYLOAD_CACHE.get(cache_key)
+            if (
+                cached
+                and now - cached[0] <= config.DASHBOARD_CACHE_TTL_SECONDS
+            ):
+                merged = dict(cached[1].get("results") or {})
+                merged.update(results)
+                return jsonify({"ok": True, "results": merged})
+        try:
+            for rid, widgets in ready.items():
+                fields = derived_map.get(rid) or []
+                if fields:
+                    frame = analytics.load_terminal_frame(rid)
+                else:
+                    frame = analytics.load_chart_frame(
+                        rid, columns=columns_map.get(rid)
+                    )
+                frame = analytics.apply_derived_fields(frame, fields)
+                scoped = _dataset_filters(runtime_filters, rid)
+                if scoped:
+                    frame = analytics.filter_frame(frame, scoped)
+                for widget_id, spec, tipo in widgets:
+                    try:
+                        if tipo == "insights":
+                            rules = _insights_rules(dashboard, rid, spec)
+                            result_payload = {
+                                "kind": "insights",
+                                "items": analytics.build_insights(frame, rules),
+                            }
+                        else:
+                            result_payload = charts.build_payload(frame, spec)
+                        results[widget_id] = {
+                            "ok": True,
+                            "payload": result_payload,
+                        }
+                    except Exception as exc:
+                        results[widget_id] = {
+                            "ok": False,
+                            "error": str(exc),
+                        }
+        except Exception as exc:
+            return _handle_error(exc)
+        response = {"ok": True, "results": results}
+        with _CHART_PAYLOAD_LOCK:
+            if len(_CHART_PAYLOAD_CACHE) >= 16:
+                _CHART_PAYLOAD_CACHE.clear()
+            _CHART_PAYLOAD_CACHE[cache_key] = (now, response)
+        return jsonify(response)
+
+    @app.get("/api/dashboard/version")
+    def project_dashboard_version():
+        try:
+            dashboard = dashboards.load_project_dashboard()
+        except Exception:
+            dashboard = {}
+        versions = {}
+        for state in panel.list_states():
+            rid = state.get("seccion_id")
+            if not rid:
+                continue
+            if state.get("estado") != panel.ESTADO_LISTO:
+                versions[rid] = None
+                continue
+            try:
+                versions[rid] = analytics.terminal_version(rid)
+            except Exception:
+                versions[rid] = None
+        return jsonify(
+            {
+                "ok": True,
+                "version": {
+                    "datasets": versions,
+                    "dashboard": dashboard.get("updated_at"),
+                    "layout": dashboard.get("version"),
+                },
+            }
+        )
+
+    @app.get("/api/dashboard/filters")
+    def project_dashboard_filters():
+        try:
+            dashboard = dashboards.load_project_dashboard()
+        except Exception:
+            dashboard = {}
+        derived_map = dashboards.derived_by_dataset(dashboard)
+        frames = {}
+        result = []
+        for item in dashboard.get("filters") or []:
+            if not isinstance(item, dict):
+                continue
+            rid = str(item.get("dataset") or "").strip()
+            entry = {
+                "id": item.get("id"),
+                "dataset": rid,
+                "field": item.get("field"),
+                "tipo": item.get("tipo") or "multi",
+                "label": item.get("label") or item.get("field"),
+                "options": [],
+            }
+            if rid and rid not in frames:
+                try:
+                    frame = analytics.load_terminal_frame(rid)
+                    frame = analytics.apply_derived_fields(
+                        frame, derived_map.get(rid) or []
+                    )
+                    frames[rid] = frame
+                except Exception:
+                    frames[rid] = None
+            frame = frames.get(rid)
+            if frame is not None:
+                try:
+                    entry["options"] = analytics.distinct_values(
+                        frame, entry["field"]
+                    )
+                except Exception:
+                    entry["options"] = []
+            result.append(entry)
+        return jsonify({"ok": True, "filters": result})
+
+    @app.post("/api/dashboard/insights")
+    def project_dashboard_insights():
+        payload = request.get_json(silent=True) or {}
+        rules = payload.get("rules")
+        if rules is None:
+            rules = payload.get("insights")
+        try:
+            dashboard = dashboards.load_project_dashboard()
+        except Exception:
+            dashboard = {}
+        if not isinstance(rules, list):
+            configured = (
+                dashboard.get("insights")
+                if isinstance(dashboard, dict)
+                else None
+            )
+            if isinstance(configured, dict):
+                if configured.get("enabled") is False:
+                    rules = []
+                else:
+                    rules = [
+                        rule
+                        for rule in configured.get("rules") or []
+                        if isinstance(rule, dict)
+                    ]
+        if not isinstance(rules, list):
+            return _error("Falta la lista 'rules'.")
+        default_dataset = str(payload.get("dataset") or "").strip()
+        groups = {}
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            rid = str(rule.get("dataset") or default_dataset).strip()
+            if not rid:
+                continue
+            groups.setdefault(rid, []).append(rule)
+        derived_map = dashboards.derived_by_dataset(dashboard)
+        runtime_filters = payload.get("filters")
+        items = []
+        try:
+            for rid, scoped_rules in groups.items():
+                frame = analytics.load_terminal_frame(rid)
+                frame = analytics.apply_derived_fields(
+                    frame, derived_map.get(rid) or []
+                )
+                scoped = _dataset_filters(runtime_filters, rid)
+                if scoped:
+                    frame = analytics.filter_frame(frame, scoped)
+                for item in analytics.build_insights(frame, scoped_rules):
+                    entry = dict(item)
+                    entry["dataset"] = rid
+                    items.append(entry)
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "items": items})
+
+    @app.post("/api/dashboard/derived/preview")
+    @require_editor
+    def project_derived_preview():
+        payload = request.get_json(silent=True) or {}
+        field = payload.get("field")
+        if not isinstance(field, dict):
+            return _error("Falta la definicion del campo calculado.")
+        rid = str(
+            field.get("dataset") or payload.get("dataset") or ""
+        ).strip()
+        if not rid:
+            return _error("Falta el 'dataset' del campo calculado.")
+        try:
+            frame = analytics.load_terminal_frame(rid)
+            clean = dict(field)
+            clean.pop("dataset", None)
+            preview = analytics.apply_derived_fields(frame, [clean])
+            field_id = str(clean.get("id") or "").strip()
+            if not field_id or field_id not in preview.columns:
+                return _error("No se pudo calcular el campo.")
+            sources = []
+            for key in ("start", "end", "field", "left", "right", "source"):
+                value = clean.get(key)
+                if value and value in preview.columns and value not in sources:
+                    sources.append(str(value))
+            for value in clean.get("fields") or []:
+                if value in preview.columns and value not in sources:
+                    sources.append(str(value))
+            selected = sources + [field_id]
+            sample = preview[selected].head(20)
+            return jsonify(
+                {
+                    "ok": True,
+                    "columns": [str(name) for name in selected],
+                    "rows": analytics.json_records(sample),
+                }
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+
     @app.post("/api/dashboard/<rid>/charts")
+    @require_editor
     def dashboard_charts(rid):
         payload = request.get_json(silent=True) or {}
         items = payload.get("widgets")
         if not isinstance(items, list) or not items:
             return _error("Falta la lista 'widgets'.")
+        runtime_filters = (
+            payload.get("filters")
+            if isinstance(payload.get("filters"), dict)
+            else {}
+        )
+        try:
+            dashboard = dashboards.load_dashboard(rid)
+        except Exception:
+            dashboard = {}
+        derived_fields = (
+            dashboard.get("derived_fields")
+            if isinstance(dashboard.get("derived_fields"), list)
+            else []
+        )
+        dashboard_insights = (
+            dashboard.get("insights") if isinstance(dashboard, dict) else None
+        )
+        role, _ = _current_role()
+        if role == "editor" and isinstance(payload.get("derived_fields"), list):
+            derived_fields = payload.get("derived_fields")
         requested = []
         columns = []
         seen_any = False
@@ -261,8 +773,38 @@ def register_api_routes(app) -> None:
             ).strip().lower()
             if tipo in dashboards.STATIC_WIDGET_TYPES:
                 continue
-            requested.append((widget_id, spec))
-            columns.extend(charts.spec_columns(spec))
+            if tipo == "insights":
+                rules = spec.get("rules")
+                if not (isinstance(rules, list) and rules):
+                    if isinstance(dashboard_insights, dict):
+                        rules = (
+                            []
+                            if dashboard_insights.get("enabled") is False
+                            else dashboard_insights.get("rules") or []
+                        )
+                    else:
+                        rules = []
+                    spec = dict(spec)
+                    spec["rules"] = rules
+                for rule in spec.get("rules") or []:
+                    if not isinstance(rule, dict):
+                        continue
+                    for key in (
+                        "dimension",
+                        "field",
+                        "measure",
+                        "group",
+                        "date_field",
+                    ):
+                        value = rule.get(key)
+                        if value:
+                            columns.append(str(value))
+                    for key in ("fields", "measures"):
+                        for value in rule.get(key) or []:
+                            columns.append(str(value))
+            else:
+                columns.extend(charts.spec_columns(spec))
+            requested.append((widget_id, spec, tipo))
         if not seen_any:
             return _error("No hay widgets válidos.")
         if not requested:
@@ -271,11 +813,18 @@ def register_api_routes(app) -> None:
             version = analytics.terminal_version(rid)
         except Exception as exc:
             return _handle_error(exc)
+        cache_payload = {
+            "widgets": requested,
+            "filters": runtime_filters,
+            "derived_fields": derived_fields,
+        }
         cache_key = (
             rid,
             version,
             hashlib.sha256(
-                json.dumps(requested, sort_keys=True, default=str).encode("utf-8")
+                json.dumps(
+                    cache_payload, sort_keys=True, default=str
+                ).encode("utf-8")
             ).hexdigest(),
         )
         now = time.time()
@@ -287,14 +836,24 @@ def register_api_routes(app) -> None:
             ):
                 return jsonify(cached[1])
         try:
-            frame = analytics.load_chart_frame(rid, columns=columns)
+            if derived_fields:
+                frame = analytics.load_terminal_frame(rid)
+            else:
+                frame = analytics.load_chart_frame(rid, columns=columns)
+            frame = analytics.apply_derived_fields(frame, derived_fields)
+            if runtime_filters:
+                frame = analytics.filter_frame(frame, runtime_filters)
             results = {}
-            for widget_id, spec in requested:
+            for widget_id, spec, tipo in requested:
                 try:
-                    results[widget_id] = {
-                        "ok": True,
-                        "payload": charts.build_payload(frame, spec),
-                    }
+                    if tipo == "insights":
+                        payload = {
+                            "kind": "insights",
+                            "items": analytics.build_insights(frame, spec),
+                        }
+                    else:
+                        payload = charts.build_payload(frame, spec)
+                    results[widget_id] = {"ok": True, "payload": payload}
                 except Exception as exc:
                     results[widget_id] = {"ok": False, "error": str(exc)}
             response = {"ok": True, "results": results}
@@ -306,7 +865,136 @@ def register_api_routes(app) -> None:
             _CHART_PAYLOAD_CACHE[cache_key] = (now, response)
         return jsonify(response)
 
+    @app.get("/api/dashboard/<rid>/version")
+    @require_editor
+    def dashboard_version(rid):
+        try:
+            version = analytics.terminal_version(rid)
+            return jsonify(
+                {
+                    "ok": True,
+                    "version": {
+                        "terminal": version[0],
+                        "finished_at": version[1],
+                        "updated_at": version[2],
+                    },
+                }
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+
+    @app.post("/api/dashboard/<rid>/insights")
+    @require_editor
+    def dashboard_insights(rid):
+        payload = request.get_json(silent=True) or {}
+        try:
+            dashboard = dashboards.load_dashboard(rid)
+        except Exception:
+            dashboard = {}
+        rules = payload.get("rules")
+        if rules is None:
+            rules = payload.get("insights")
+        if not isinstance(rules, list):
+            configured = (
+                dashboard.get("insights")
+                if isinstance(dashboard, dict)
+                else None
+            )
+            if isinstance(configured, dict) and configured.get("enabled") is False:
+                rules = []
+            elif isinstance(configured, dict):
+                rules = configured.get("rules")
+        if not isinstance(rules, list):
+            return _error("Falta la lista 'rules'.")
+        derived_fields = (
+            dashboard.get("derived_fields")
+            if isinstance(dashboard.get("derived_fields"), list)
+            else []
+        )
+        role, _ = _current_role()
+        if role == "editor" and isinstance(payload.get("derived_fields"), list):
+            derived_fields = payload.get("derived_fields")
+        try:
+            frame = analytics.load_terminal_frame(rid)
+            frame = analytics.apply_derived_fields(frame, derived_fields)
+            filters = payload.get("filters")
+            if isinstance(filters, dict) and filters:
+                frame = analytics.filter_frame(frame, filters)
+            return jsonify(
+                {"ok": True, "items": analytics.build_insights(frame, rules)}
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+
+    @app.get("/api/dashboard/<rid>/filters")
+    @require_editor
+    def dashboard_filters(rid):
+        try:
+            dashboard = dashboards.load_dashboard(rid)
+            frame = analytics.load_terminal_frame(rid)
+            derived_fields = dashboard.get("derived_fields") or []
+            if isinstance(derived_fields, list):
+                frame = analytics.apply_derived_fields(frame, derived_fields)
+            definitions = dashboard.get("filters") or []
+            result = []
+            for item in definitions if isinstance(definitions, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                field = item.get("field")
+                result.append(
+                    {
+                        "id": item.get("id") or field,
+                        "field": field,
+                        "tipo": item.get("tipo") or "multi",
+                        "label": item.get("label") or field,
+                        "options": analytics.distinct_values(frame, field),
+                    }
+                )
+            return jsonify(
+                {
+                    "ok": True,
+                    "filters": result,
+                    "columns": analytics.column_profile(frame),
+                }
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+
+    @app.post("/api/dashboard/<rid>/derived/preview")
+    @require_editor
+    def dashboard_derived_preview(rid):
+        payload = request.get_json(silent=True) or {}
+        field = payload.get("field")
+        if not isinstance(field, dict):
+            return _error("Falta la definición del campo calculado.")
+        try:
+            frame = analytics.load_terminal_frame(rid)
+            preview = analytics.apply_derived_fields(frame, [field])
+            field_id = str(field.get("id") or "").strip()
+            if not field_id or field_id not in preview.columns:
+                return _error("No se pudo calcular el campo.")
+            sources = []
+            for key in ("start", "end", "field", "left", "right", "source"):
+                value = field.get(key)
+                if value and value in preview.columns and value not in sources:
+                    sources.append(str(value))
+            for value in field.get("fields") or []:
+                if value in preview.columns and value not in sources:
+                    sources.append(str(value))
+            selected = sources + [field_id]
+            sample = preview[selected].head(20)
+            return jsonify(
+                {
+                    "ok": True,
+                    "columns": [str(name) for name in selected],
+                    "rows": analytics.json_records(sample),
+                }
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+
     @app.get("/api/dashboard/<rid>")
+    @require_editor
     def get_dashboard(rid):
         role, _ = _current_role()
         try:
@@ -327,6 +1015,7 @@ def register_api_routes(app) -> None:
         return jsonify({"ok": True, "dashboard": saved})
 
     @app.get("/api/deck")
+    @require_editor
     def get_deck():
         role, _ = _current_role()
         try:
@@ -365,6 +1054,7 @@ def register_api_routes(app) -> None:
         return jsonify({"ok": True, "asset": asset})
 
     @app.get("/presentacion/assets/<name>")
+    @require_editor
     def presentation_asset(name):
         try:
             data = presentations.read_asset(name)
@@ -390,6 +1080,7 @@ def register_api_routes(app) -> None:
         return jsonify(payload)
 
     @app.get("/api/deck/versions")
+    @require_editor
     def deck_versions():
         try:
             return jsonify(
@@ -454,10 +1145,107 @@ def register_api_routes(app) -> None:
         )
         return response
 
+    @app.get("/api/presentation")
+    @require_editor
+    def get_slides():
+        role, _ = _current_role()
+        try:
+            deck = presentations.load_slides_deck()
+            estado = presentations.load_slides_estado()
+            dashboard = dashboards.load_project_dashboard()
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify(
+            {
+                "ok": True,
+                "role": role,
+                "deck": deck,
+                "estado": estado,
+                "dashboard": dashboard,
+            }
+        )
+
+    @app.post("/api/presentation")
+    @require_editor
+    def save_slides():
+        payload = request.get_json(silent=True) or {}
+        _, user = _current_role()
+        try:
+            saved = presentations.save_slides_deck(payload, user=user)
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "deck": saved})
+
+    @app.post("/api/presentation/generate")
+    @require_editor
+    def generate_slides():
+        _, user = _current_role()
+        try:
+            result = presentations.generate_slides(user=user)
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify(
+            {
+                "ok": True,
+                "version": result.get("version"),
+                "versiones": result.get("versiones") or {},
+                "estado": result.get("estado") or {},
+                "size": result.get("size"),
+                "sizes": result.get("sizes") or {},
+            }
+        )
+
+    @app.post("/api/presentation/authorize")
+    @require_editor
+    def authorize_slides():
+        _, user = _current_role()
+        try:
+            estado = presentations.authorize_slides(user=user)
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "estado": estado})
+
+    @app.get("/api/presentation/versions")
+    @require_editor
+    def slides_versions():
+        try:
+            versions = presentations.list_slides_versions()
+            estado = presentations.load_slides_estado()
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "versions": versions, "estado": estado})
+
+    @app.get("/api/presentation/download/<name>")
+    @require_editor
+    def download_slides_version(name):
+        try:
+            data = presentations.read_slides_version(name)
+        except FileNotFoundError:
+            return _error("Versión no encontrada.", 404)
+        except Exception as exc:
+            return _handle_error(exc)
+        safe_name = os.path.basename(name)
+        response = Response(
+            data,
+            mimetype=(
+                "application/vnd.openxmlformats-officedocument."
+                "presentationml.presentation"
+            ),
+        )
+        response.headers["Content-Disposition"] = (
+            'attachment; filename="{}"'.format(safe_name)
+        )
+        return response
+
     @app.get("/api/correos")
     @require_editor
     def get_correos():
         try:
+            slides_estado = presentations.load_slides_estado()
+            autorizados = slides_estado.get("versiones_autorizadas") or {}
+            tags = [
+                tag for tag in autorizados.keys() if tag != "general"
+            ]
             return jsonify(
                 {
                     "ok": True,
@@ -465,7 +1253,9 @@ def register_api_routes(app) -> None:
                     "secciones": panel.load_sections(),
                     "scenarios": deliveries.list_scenarios(),
                     "artefactos": deliveries.artifact_labels(),
-                    "estado": presentations.load_estado(),
+                    "estado": slides_estado,
+                    "autorizados": autorizados,
+                    "tags": sorted(tags),
                 }
             )
         except Exception as exc:
@@ -485,10 +1275,22 @@ def register_api_routes(app) -> None:
     @app.post("/api/correos/test")
     @require_editor
     def test_correos():
-        payload = request.get_json(silent=True) or None
+        body = request.get_json(silent=True) or {}
         _, user = _current_role()
+        correos = body.get("correos")
+        if not isinstance(correos, dict):
+            if isinstance(body.get("global"), dict):
+                correos = {
+                    "global": body.get("global"),
+                    "grupos": body.get("grupos") or [],
+                }
+            else:
+                correos = None
+        grupo_id = body.get("grupo_id")
         try:
-            result = deliveries.send_test(payload, user=user)
+            result = deliveries.send_test(
+                correos, grupo_id=grupo_id, user=user
+            )
         except Exception as exc:
             return _handle_error(exc)
         return jsonify(result)
@@ -497,25 +1299,51 @@ def register_api_routes(app) -> None:
     @require_editor
     def export_artifact(tipo):
         rid = request.args.get("rid") or None
+        tag = request.args.get("tag") or None
         try:
-            if tipo == "ppt_consolidado":
-                data = exports.build_deck_pptx(presentations.load_deck())
+            if tipo == "ppt_general":
+                estado = presentations.load_slides_estado()
+                versions = estado.get("versiones_autorizadas") or {}
+                name = versions.get("general")
+                if not name:
+                    raise DeliveryValidationError(
+                        "No hay un PPT general autorizado."
+                    )
+                data = presentations.read_slides_version(name)
+                filename = name
+            elif tipo == "ppt_tag":
+                if not tag:
+                    raise DeliveryValidationError("Falta el parámetro 'tag'.")
+                estado = presentations.load_slides_estado()
+                versions = estado.get("versiones_autorizadas") or {}
+                name = versions.get(tag)
+                if not name:
+                    raise DeliveryValidationError(
+                        "No hay un PPT autorizado para '{}'.".format(tag)
+                    )
+                data = presentations.read_slides_version(name)
+                filename = name
+            elif tipo == "ppt_consolidado":
+                data = presentations.build_deck_pptx(
+                    presentations.load_deck()
+                )
                 filename = "reporte_incidentes.pptx"
             elif tipo == "ppt_seccion":
                 if not rid:
                     raise DeliveryValidationError("Falta el parámetro 'rid'.")
-                data = exports.build_section_pptx(
+                data = presentations.build_section_pptx(
                     presentations.load_deck(), rid
                 )
                 filename = "{}.pptx".format(rid)
             elif tipo == "excel_seccion":
                 if not rid:
                     raise DeliveryValidationError("Falta el parámetro 'rid'.")
-                data = exports.build_excel_seccion(rid)
+                data = presentations.build_excel_seccion(rid)
                 filename = "{}.xlsx".format(rid)
             elif tipo == "excel_consolidado":
-                data = exports.build_excel_consolidado(
-                    presentations.load_deck()
+                sections = panel.load_sections() or config.default_sections()
+                data = presentations.build_excel_consolidado(
+                    {"secciones": sections}
                 )
                 filename = "reportes_consolidado.xlsx"
             else:
@@ -553,6 +1381,7 @@ def register_api_routes(app) -> None:
         return jsonify(result)
 
     @app.get("/api/status/<rid>")
+    @require_editor
     def status(rid):
         try:
             return jsonify(panel.refresh_status(rid))

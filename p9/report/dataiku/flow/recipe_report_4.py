@@ -4,7 +4,7 @@
 Salidas requeridas: reporte_4_base.
 """
 
-from reportes_lib import ingestion
+from reports_platform.recipes import ingestion
 
 REPORT_ID = "reporte_4"
 

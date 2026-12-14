@@ -1522,95 +1522,75 @@
                 <span class="dash-refresh" id="dash-refresh-status"></span>
               </div>
               <div class="dash-head-actions">
+                <p class="dash-head-note" id="dash-edit-note">
+                  El dashboard se visualiza y edita en el Studio.
+                </p>
                 <button
                   class="btn btn--danger"
                   id="btn-edit-dashboard"
                   type="button"
+                  aria-describedby="dash-edit-note"
                   hidden
                 >
                   Editar dashboard
                 </button>
-                <button
-                  class="btn btn--danger"
-                  id="btn-save-dashboard"
-                  type="button"
-                  hidden
-                >
-                  Guardar cambios
-                </button>
               </div>
             </div>
 
-            <div class="dash-pages" id="dash-pages"></div>
-            <div class="dash-crossfilters" id="dash-crossfilters" hidden></div>
-            <div class="dash-filters" id="dash-filters" hidden></div>
+            <div class="explorer-layout">
+              <section class="table-panel">
+                <div
+                  class="dataset-list"
+                  id="dataset-list"
+                  role="group"
+                  aria-label="Datasets"
+                ></div>
 
-            <div class="dash-layout">
-              <aside class="dash-side">
-                <div class="panel-title">Datasets</div>
-                <div class="dataset-list" id="dataset-list"></div>
+                <div class="table-toolbar">
+                  <input
+                    type="search"
+                    id="table-search"
+                    placeholder="Buscar en el reporte"
+                  />
+                  <label class="table-page">
+                    Filas
+                    <select id="table-page-size">
+                      <option value="25">25</option>
+                      <option value="50">50</option>
+                      <option value="100">100</option>
+                    </select>
+                  </label>
+                  <span class="table-info" id="table-info"></span>
+                  <span class="table-sample" id="table-sample" hidden>Muestra</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table" id="data-table"></table>
+                </div>
+                <div class="table-pager">
+                  <button
+                    class="btn btn--ghost btn--sm"
+                    id="table-prev"
+                    type="button"
+                  >
+                    Anterior
+                  </button>
+                  <span id="table-page-label"></span>
+                  <button
+                    class="btn btn--ghost btn--sm"
+                    id="table-next"
+                    type="button"
+                  >
+                    Siguiente
+                  </button>
+                </div>
+              </section>
+
+              <aside class="column-panel">
                 <div class="panel-title">
                   Columnas · <span id="dataset-active-label"></span>
                 </div>
                 <div class="column-list" id="column-list"></div>
               </aside>
-
-              <div class="dash-main">
-                <section class="table-panel">
-                  <div class="table-toolbar">
-                    <label class="table-page">
-                      Dataset
-                      <select id="table-dataset"></select>
-                    </label>
-                    <input
-                      type="search"
-                      id="table-search"
-                      placeholder="Buscar en el reporte"
-                    />
-                    <label class="table-page">
-                      Filas
-                      <select id="table-page-size">
-                        <option value="25">25</option>
-                        <option value="50">50</option>
-                        <option value="100">100</option>
-                      </select>
-                    </label>
-                    <span class="table-info" id="table-info"></span>
-                    <span class="table-sample" id="table-sample" hidden>Muestra</span>
-                  </div>
-                  <div class="table-scroll">
-                    <table class="data-table" id="data-table"></table>
-                  </div>
-                  <div class="table-pager">
-                    <button
-                      class="btn btn--ghost btn--sm"
-                      id="table-prev"
-                      type="button"
-                    >
-                      Anterior
-                    </button>
-                    <span id="table-page-label"></span>
-                    <button
-                      class="btn btn--ghost btn--sm"
-                      id="table-next"
-                      type="button"
-                    >
-                      Siguiente
-                    </button>
-                  </div>
-                </section>
-
-                <div class="dash-toolbar">
-                  <span class="dash-hint">
-                    Usa “Editar dashboard” para abrir el Studio, añadir
-                    elementos, moverlos y ajustar su diseño.
-                  </span>
-                </div>
-
-                <p class="dash-warning" id="dash-warning" hidden></p>
-
-                <div class="widget-grid" id="widget-grid"></div>
-              </div>
             </div>
           </section>
 
@@ -1991,6 +1971,15 @@
             <div class="studio-fields" id="studio-fields"></div>
           </aside>
           <section class="studio-canvas-wrap">
+            <div
+              class="studio-dashboard-chrome"
+              id="studio-dashboard-chrome"
+              hidden
+            >
+              <div class="dash-crossfilters" id="dash-crossfilters" hidden></div>
+              <div class="dash-filters" id="dash-filters" hidden></div>
+              <p class="dash-warning" id="dash-warning" hidden></p>
+            </div>
             <div class="studio-canvas">
               <div class="widget-grid studio-grid" id="studio-grid"></div>
             </div>

@@ -945,13 +945,17 @@ async function openDashboard(datasetId) {
   dashState.crossFilter = {};
   dashState.lastVersion = null;
   const studioOverlay = document.getElementById("studio-overlay");
-  if (studioOverlay) studioOverlay.hidden = true;
+  if (studioOverlay) {
+    studioOverlay.hidden = true;
+    studioOverlay.classList.remove("is-preview", "is-readonly");
+  }
   document.body.classList.remove("studio-open");
   document.getElementById("dash-report-id").textContent = "Análisis";
-  document.getElementById("btn-save-dashboard").hidden = true;
   const editor = isEditor();
   const editButton = document.getElementById("btn-edit-dashboard");
   if (editButton) editButton.hidden = !editor;
+  const editNote = document.getElementById("dash-edit-note");
+  if (editNote) editNote.hidden = !editor;
   const tableSearch = document.getElementById("table-search");
   if (tableSearch) tableSearch.value = "";
   const tablePageSize = document.getElementById("table-page-size");
@@ -989,7 +993,8 @@ async function openDashboard(datasetId) {
       renderColumnList();
     }
     await loadDashboardFilters();
-    renderDashboard();
+    renderExplorer();
+    if (!editor) openStudio();
     startDashboardRefresh();
   } catch (error) {
     showError(error.message);
@@ -1022,7 +1027,6 @@ async function reloadDatasetsCatalog() {
     storeDatasetColumns(dataset.seccion_id, dataset.columns || []);
   });
   renderDatasetList();
-  renderTableDatasetSelect();
 }
 
 async function checkDashboardVersion() {
@@ -1051,13 +1055,16 @@ async function checkDashboardVersion() {
           dashState.studioDataset = dashState.rid;
           syncColumnsFor(dashState.rid);
           renderDatasetList();
-          renderTableDatasetSelect();
           renderColumnList();
         }
         if (isEditor()) await loadTable(1);
       }
+      renderCrossFilterChips();
       renderSchemaWarning();
-      renderWidgets();
+      await renderWidgets();
+      if (dashState.studioOpen) {
+        renderStudioPages();
+      }
       setDashRefreshStatus("Actualizado " + new Date().toLocaleTimeString("es-MX"));
     }
   } catch (error) {
@@ -1163,12 +1170,24 @@ async function loadDashboardFilters() {
   renderDashboardFilters();
 }
 
+function syncStudioDashboardChrome() {
+  const chrome = document.getElementById("studio-dashboard-chrome");
+  if (!chrome) return;
+  const nodes = [
+    document.getElementById("dash-crossfilters"),
+    document.getElementById("dash-filters"),
+    document.getElementById("dash-warning"),
+  ];
+  chrome.hidden = !nodes.some((node) => node && !node.hidden);
+}
+
 function renderDashboardFilters() {
   const container = document.getElementById("dash-filters");
   if (!container) return;
   container.innerHTML = "";
   if (!dashState.filterDefs.length) {
     container.hidden = true;
+    syncStudioDashboardChrome();
     return;
   }
   container.hidden = false;
@@ -1256,6 +1275,7 @@ function renderDashboardFilters() {
     scheduleDashboardRefresh(true);
   });
   container.appendChild(reset);
+  syncStudioDashboardChrome();
 }
 
 function scheduleDashboardRefresh(immediate) {
@@ -1282,6 +1302,7 @@ function renderCrossFilterChips() {
   if (!entries.length) {
     container.hidden = true;
     container.innerHTML = "";
+    syncStudioDashboardChrome();
     return;
   }
   container.hidden = false;
@@ -1310,6 +1331,7 @@ function renderCrossFilterChips() {
     scheduleDashboardRefresh(true);
   });
   container.appendChild(clear);
+  syncStudioDashboardChrome();
 }
 
 function applyCrossFilter(rid, field, value) {
@@ -1447,27 +1469,19 @@ function renderColumnList() {
   });
 }
 
-function renderDashboard() {
+function renderExplorer() {
   if (!dashState.dashboard) return;
   activePage();
   syncColumnsFor(dashState.rid);
   document.getElementById("dash-report-id").textContent = dashState.rid
     ? datasetLabel(dashState.rid)
     : "Análisis";
-  const saveButton = document.getElementById("btn-save-dashboard");
-  if (saveButton) saveButton.hidden = true;
   const editButton = document.getElementById("btn-edit-dashboard");
   if (editButton) editButton.hidden = !isEditor();
-  const toolbar = document.querySelector(".dash-toolbar");
-  if (toolbar) toolbar.hidden = !isEditor();
+  const editNote = document.getElementById("dash-edit-note");
+  if (editNote) editNote.hidden = !isEditor();
   renderDatasetList();
-  renderTableDatasetSelect();
-  renderPages();
   renderColumnList();
-  renderDashboardFilters();
-  renderCrossFilterChips();
-  renderSchemaWarning();
-  renderWidgets();
 }
 
 function renderDatasetList() {
@@ -1481,9 +1495,11 @@ function renderDatasetList() {
   dashState.datasets.forEach((dataset) => {
     const card = el("button", "dataset-card");
     card.type = "button";
-    if (dataset.seccion_id === dashState.rid) {
+    const active = dataset.seccion_id === dashState.rid;
+    if (active) {
       card.classList.add("is-active");
     }
+    card.setAttribute("aria-pressed", String(active));
     card.disabled =
       dataset.estado !== "listo" || dataset.activo === false;
     card.appendChild(
@@ -1518,19 +1534,6 @@ function renderDatasetList() {
   }
 }
 
-function renderTableDatasetSelect() {
-  const select = document.getElementById("table-dataset");
-  if (!select) return;
-  select.innerHTML = "";
-  readyDatasets().forEach((dataset) => {
-    const option = document.createElement("option");
-    option.value = dataset.seccion_id;
-    option.textContent = dataset.nombre || dataset.seccion_id;
-    if (dataset.seccion_id === dashState.rid) option.selected = true;
-    select.appendChild(option);
-  });
-}
-
 async function setActiveDataset(rid) {
   const dataset = datasetById(rid);
   if (!dataset) return;
@@ -1546,44 +1549,12 @@ async function setActiveDataset(rid) {
   const header = document.getElementById("dash-report-id");
   if (header) header.textContent = datasetLabel(rid);
   renderDatasetList();
-  renderTableDatasetSelect();
   renderColumnList();
-  renderDashboardFilters();
-  renderCrossFilterChips();
-  renderSchemaWarning();
   try {
     await loadTable(1);
-    renderWidgets();
   } catch (error) {
     showError(error.message);
   }
-}
-
-function renderPages() {
-  const container = document.getElementById("dash-pages");
-  if (!container) return;
-  container.innerHTML = "";
-  const pages = (dashState.dashboard && dashState.dashboard.pages) || [];
-  if (pages.length <= 1) return;
-  pages.forEach((page) => {
-    const button = el("button", "dash-page-tab", page.titulo || page.id);
-    button.type = "button";
-    if (page.id === dashState.activePageId) {
-      button.classList.add("is-active");
-    }
-    button.addEventListener("click", () => {
-      dashState.activePageId = page.id;
-      dashState.selectedWidgetId = null;
-      if (dashState.studioOpen) {
-        renderStudioPages();
-        renderStudioWidgets();
-        renderStudioInspector();
-      } else {
-        renderDashboard();
-      }
-    });
-    container.appendChild(button);
-  });
 }
 
 function missingWidgetColumns() {
@@ -1621,12 +1592,14 @@ function renderSchemaWarning() {
   if (!missing.length) {
     node.hidden = true;
     node.textContent = "";
+    syncStudioDashboardChrome();
     return;
   }
   node.hidden = false;
   node.textContent = `Atención: el layout referencia columnas que ya no existen en el dataset terminal: ${missing.join(
     ", "
   )}. Ajusta o elimina esos widgets.`;
+  syncStudioDashboardChrome();
 }
 
 function widgetTitle(widget) {
@@ -1701,13 +1674,19 @@ async function renderWidgetNodes(container, options = {}) {
     const editable = isEditor() && !studio;
     if (studio) {
       guide.appendChild(
-        el("h3", "widget-guide-title", "Lienzo del dashboard")
+        el(
+          "h3",
+          "widget-guide-title",
+          isEditor() ? "Lienzo del dashboard" : "Dashboard en construcción"
+        )
       );
       guide.appendChild(
         el(
           "p",
           "widget-guide-text",
-          "Utilizar el panel «Elementos» para agregar indicadores, gráficas, tablas, matrices, filtros y campos calculados."
+          isEditor()
+            ? "Utilizar el panel «Elementos» para agregar indicadores, gráficas, tablas, matrices, filtros y campos calculados."
+            : "El equipo de Reportes aún no ha publicado contenido para este dashboard. Una vez configurado, este espacio permitirá consultar los indicadores y gráficos del reporte."
         )
       );
     } else {
@@ -1806,7 +1785,7 @@ async function renderWidgetNodes(container, options = {}) {
     if (isStaticWidget(widget)) {
       renderStaticWidget(widget, body);
     }
-    if (studio) {
+    if (studio && isEditor()) {
       node.addEventListener("pointerdown", () => selectWidget(widget.id));
     }
 
@@ -1866,16 +1845,12 @@ async function renderWidgetNodes(container, options = {}) {
 async function renderWidgets() {
   if (dashState.studioOpen) {
     await renderStudioWidgets();
-    return;
   }
-  await renderWidgetNodes(document.getElementById("widget-grid"), {
-    editable: false,
-  });
 }
 
 async function renderStudioWidgets() {
   await renderWidgetNodes(document.getElementById("studio-grid"), {
-    editable: true,
+    editable: isEditor(),
     studio: true,
   });
 }
@@ -2167,7 +2142,7 @@ function startWidgetDrag(event, node, widget, direction) {
   if (event.button !== undefined && event.button !== 0) return;
   event.preventDefault();
   const grid =
-    node.closest(".widget-grid") || document.getElementById("widget-grid");
+    node.closest(".widget-grid") || document.getElementById("studio-grid");
   const rect = grid.getBoundingClientRect();
   const gap = 12;
   const columnStep = (rect.width + gap) / GRID_COLUMNS;
@@ -2241,8 +2216,6 @@ function markDirty() {
   dashState.dirty = true;
   const studioSave = document.getElementById("studio-save");
   if (studioSave) studioSave.classList.add("is-dirty");
-  const button = document.getElementById("btn-save-dashboard");
-  if (button && !dashState.studioOpen && isEditor()) button.hidden = false;
 }
 
 async function saveDashboard(silent) {
@@ -2260,14 +2233,13 @@ async function saveDashboard(silent) {
     const studioSave = document.getElementById("studio-save");
     if (studioSave) studioSave.classList.remove("is-dirty");
     activePage();
-    renderPages();
     await loadDashboardFilters();
+    renderCrossFilterChips();
+    renderSchemaWarning();
     if (dashState.studioOpen) {
       renderStudioPages();
-      renderStudioWidgets();
+      await renderStudioWidgets();
       renderStudioInspector();
-    } else {
-      refreshDashboardData();
     }
     if (!silent) {
       showModal({
@@ -2287,10 +2259,13 @@ async function saveDashboard(silent) {
 
 async function refreshDashboardData() {
   try {
-    if (isEditor()) await loadTable(1);
-    renderCrossFilterChips();
-    renderSchemaWarning();
-    renderWidgets();
+    if (dashState.studioOpen) {
+      renderCrossFilterChips();
+      renderSchemaWarning();
+      await renderStudioWidgets();
+    } else if (isEditor()) {
+      await loadTable(1);
+    }
   } catch (error) {
     showError(error.message);
   }
@@ -2674,19 +2649,17 @@ function dashApplySnapshot(snapshot) {
   if (dashState.selectedWidgetId && !widgetById(dashState.selectedWidgetId)) {
     dashState.selectedWidgetId = null;
   }
-  renderPages();
   if (dashState.studioOpen) {
     renderStudioPages();
+    renderSchemaWarning();
     renderStudioWidgets();
     renderStudioInspector();
-  } else {
-    renderWidgets();
   }
   updateUndoButtons();
 }
 
 function dashUndo() {
-  if (!dashState.history.length) return;
+  if (!isEditor() || !dashState.history.length) return;
   const current = dashSnapshot();
   const previous = dashState.history.pop();
   if (current) dashState.future.push(current);
@@ -2695,7 +2668,7 @@ function dashUndo() {
 }
 
 function dashRedo() {
-  if (!dashState.future.length) return;
+  if (!isEditor() || !dashState.future.length) return;
   const current = dashSnapshot();
   const next = dashState.future.pop();
   if (current) dashState.history.push(current);
@@ -2711,7 +2684,8 @@ function updateUndoButtons() {
 }
 
 function openStudio() {
-  if (!isEditor() || !dashState.dashboard) return;
+  if (!dashState.dashboard) return;
+  const editor = isEditor();
   activePage();
   dashState.studioOpen = true;
   dashState.selectedWidgetId = null;
@@ -2721,16 +2695,25 @@ function openStudio() {
   dashState.studioDataset =
     dashState.studioDataset || dashState.rid || fallbackDataset();
   const overlay = document.getElementById("studio-overlay");
-  if (overlay) overlay.hidden = false;
+  if (overlay) {
+    overlay.hidden = false;
+    overlay.classList.toggle("is-readonly", !editor);
+    overlay.classList.toggle("is-preview", !editor);
+  }
   document.body.classList.add("studio-open");
   document.getElementById("studio-report-name").textContent = "Dashboard";
   const save = document.getElementById("studio-save");
   if (save) save.classList.remove("is-dirty");
+  const preview = document.getElementById("studio-preview");
+  if (preview) preview.textContent = "Vista previa";
   renderStudioDatasetPicker();
   renderStudioPages();
   renderStudioAdd();
   syncStudioColumns();
   renderStudioFields();
+  renderDashboardFilters();
+  renderCrossFilterChips();
+  renderSchemaWarning();
   renderStudioWidgets();
   renderStudioInspector();
   updateUndoButtons();
@@ -2764,6 +2747,7 @@ function renderStudioDatasetPicker() {
 }
 
 function closeStudio(force) {
+  if (!isEditor()) return;
   if (!force && dashState.dirty) {
     showModal({
       title: "Cambios sin guardar",
@@ -2796,16 +2780,26 @@ function closeStudio(force) {
 }
 
 function finishStudioClose() {
+  if (!isEditor()) return;
   dashState.studioOpen = false;
   dashState.selectedWidgetId = null;
   const overlay = document.getElementById("studio-overlay");
-  if (overlay) overlay.hidden = true;
+  if (overlay) {
+    overlay.hidden = true;
+    overlay.classList.remove("is-preview", "is-readonly");
+  }
+  const preview = document.getElementById("studio-preview");
+  if (preview) preview.textContent = "Vista previa";
   document.body.classList.remove("studio-open");
   dashState.renderToken += 1;
-  renderDashboard();
+  renderExplorer();
+  if (dashState.rid) {
+    loadTable(1).catch((error) => showError(error.message));
+  }
 }
 
 function toggleStudioPreview() {
+  if (!isEditor()) return;
   const overlay = document.getElementById("studio-overlay");
   const button = document.getElementById("studio-preview");
   if (!overlay) return;
@@ -2835,19 +2829,25 @@ function renderStudioPages() {
   if (!container) return;
   container.innerHTML = "";
   const pages = (dashState.dashboard && dashState.dashboard.pages) || [];
+  const select = document.createElement("select");
+  select.id = "studio-page-select";
+  select.className = "studio-page-select";
+  select.setAttribute("aria-label", "Página del dashboard");
   pages.forEach((page) => {
-    const button = el("button", "studio-page-tab", page.titulo || page.id);
-    button.type = "button";
-    if (page.id === dashState.activePageId) button.classList.add("is-active");
-    button.addEventListener("click", () => {
-      dashState.activePageId = page.id;
-      dashState.selectedWidgetId = null;
-      renderStudioPages();
-      renderStudioWidgets();
-      renderStudioInspector();
-    });
-    container.appendChild(button);
+    const option = document.createElement("option");
+    option.value = page.id;
+    option.textContent = (page.titulo || "").trim() || page.id || "Página";
+    if (page.id === dashState.activePageId) option.selected = true;
+    select.appendChild(option);
   });
+  select.addEventListener("change", () => {
+    dashState.activePageId = select.value;
+    dashState.selectedWidgetId = null;
+    renderStudioWidgets();
+    if (isEditor()) renderStudioInspector();
+  });
+  container.appendChild(select);
+  if (!isEditor()) return;
   const add = el("button", "btn btn--ghost btn--sm", "+ Página");
   add.type = "button";
   add.addEventListener("click", addStudioPage);
@@ -2872,7 +2872,6 @@ function addStudioPage() {
   dashState.activePageId = id;
   dashState.selectedWidgetId = null;
   markDirty();
-  renderPages();
   renderStudioPages();
   renderStudioWidgets();
   renderStudioInspector();
@@ -2900,7 +2899,6 @@ function renameStudioPage() {
           page.titulo = name;
           closeModal();
           markDirty();
-          renderPages();
           renderStudioPages();
         },
       },
@@ -2937,7 +2935,6 @@ function deleteStudioPage() {
           dashState.selectedWidgetId = null;
           closeModal();
           markDirty();
-          renderPages();
           renderStudioPages();
           renderStudioWidgets();
           renderStudioInspector();
@@ -3208,6 +3205,7 @@ function addDashboardFilter() {
   });
   markDirty();
   renderStudioInspector();
+  loadDashboardFilters().catch((error) => showError(error.message));
 }
 
 function removeDashboardFilter(index) {
@@ -3216,6 +3214,7 @@ function removeDashboardFilter(index) {
   dashState.dashboard.filters.splice(index, 1);
   markDirty();
   renderStudioInspector();
+  loadDashboardFilters().catch((error) => showError(error.message));
 }
 
 function renderStudioDashboardSettings(body) {
@@ -3280,6 +3279,7 @@ function renderStudioDashboardSettings(body) {
     });
     markDirty();
     renderStudioInspector();
+    loadDashboardFilters().catch((error) => showError(error.message));
   });
   filterForm.appendChild(addFilter);
   body.appendChild(filterForm);
@@ -7618,17 +7618,6 @@ function bindShell() {
   document.getElementById("btn-gestion-reportes").addEventListener("click", () => {
     showView("carga");
   });
-  const tableDataset = document.getElementById("table-dataset");
-  if (tableDataset) {
-    tableDataset.addEventListener("change", (event) => {
-      setActiveDataset(event.target.value).catch((error) =>
-        showError(error.message)
-      );
-    });
-  }
-  document
-    .getElementById("btn-save-dashboard")
-    .addEventListener("click", () => saveDashboard());
   const editDashboard = document.getElementById("btn-edit-dashboard");
   if (editDashboard) editDashboard.addEventListener("click", openStudio);
   const studioClose = document.getElementById("studio-close");
@@ -7642,7 +7631,7 @@ function bindShell() {
   const studioPreview = document.getElementById("studio-preview");
   if (studioPreview) studioPreview.addEventListener("click", toggleStudioPreview);
   document.addEventListener("keydown", (event) => {
-    if (!dashState.studioOpen) return;
+    if (!dashState.studioOpen || !isEditor()) return;
     const modal = document.getElementById("modal-overlay");
     if (modal && !modal.hidden) return;
     if (event.key === "Escape") {

@@ -242,7 +242,6 @@ def register_static_routes(app) -> None:
         "/": "index.html",
         "/styles.css": "styles.css",
         "/app.js": "app.js",
-        "/slides.js": "slides.js",
     }
     for route, filename in static_files.items():
         if not os.path.exists(os.path.join(BASE_DIR, filename)):

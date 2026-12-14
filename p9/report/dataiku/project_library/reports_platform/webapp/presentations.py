@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
-import math
 import os
 import re
 from datetime import date, datetime
@@ -628,7 +627,7 @@ def authorize(
 # V3: presentacion unificada, diapositivas planas, posiciones libres y tags
 # ---------------------------------------------------------------------------
 
-SLIDES_ELEMENT_TYPES = {"texto", "forma", "logo", "widget"}
+SLIDES_ELEMENT_TYPES = {"texto", "forma", "widget"}
 SLIDES_WIDGET_TYPES = {"chart", "kpi", "table"}
 SLIDES_AUDIT_PATH = "/slides/audit.jsonl"
 
@@ -764,8 +763,6 @@ def _validate_slides_element(
                 )
             )
         normalized["forma"] = forma
-    elif tipo == "logo":
-        pass
     elif tipo == "widget":
         widget_id = str(item.get("widget_id") or "").strip()
         if not widget_id:
@@ -831,6 +828,14 @@ def _validate_slides_slide(
         raise PresentationValidationError(
             "Los elementos de {} deben ser una lista.".format(slide_id)
         )
+    elementos = [
+        item
+        for item in elementos
+        if not (
+            isinstance(item, dict)
+            and str(item.get("tipo") or "texto").strip().lower() == "logo"
+        )
+    ]
     normalized_elementos = [
         _validate_slides_element(
             item, position, size, seen_elements, widget_map
@@ -884,6 +889,17 @@ def load_slides_deck(folder=None) -> Dict[str, Any]:
     folder_obj = storage.get_folder(folder=folder)
     data = storage.read_json(folder_obj, slides_deck_path())
     if isinstance(data, dict) and isinstance(data.get("slides"), list):
+        for slide in data["slides"]:
+            if not isinstance(slide, dict) or not isinstance(slide.get("elementos"), list):
+                continue
+            slide["elementos"] = [
+                item
+                for item in slide["elementos"]
+                if not (
+                    isinstance(item, dict)
+                    and str(item.get("tipo") or "texto").strip().lower() == "logo"
+                )
+            ]
         data["persisted"] = True
         return data
     seed = default_slides_deck()
@@ -1855,78 +1871,6 @@ def _add_widget_element(slide, element, widget, frame, dark: bool) -> None:
         _render_chart_spec(slide, element, spec, frame)
 
 
-def _add_logo_element(slide, element) -> None:
-    x = int(element.get("x") or 0)
-    y = int(element.get("y") or 0)
-    w = int(element.get("w") or 600000)
-    h = int(element.get("h") or 600000)
-    size = min(w, h)
-    cx = x + w / 2.0
-    cy = y + h / 2.0
-    red = _rgb("#E1251B")
-    dark = _rgb("#003B49")
-
-    def _shape(kind, left, top, width, height, color, angle: float = 0):
-        shape = slide.shapes.add_shape(
-            kind,
-            Emu(int(left)),
-            Emu(int(top)),
-            Emu(int(width)),
-            Emu(int(height)),
-        )
-        try:
-            shape.fill.solid()
-            shape.fill.fore_color.rgb = color
-        except Exception:
-            pass
-        try:
-            shape.line.fill.background()
-        except Exception:
-            pass
-        try:
-            shape.shadow.inherit = False
-        except Exception:
-            pass
-        if angle:
-            shape.rotation = angle
-        return shape
-
-    radius = size * 21.0 / 64.0
-    _shape(
-        MSO_SHAPE.OVAL,
-        cx - radius,
-        cy - radius,
-        radius * 2,
-        radius * 2,
-        red,
-    )
-    rect_w = size * 9.0 / 64.0
-    rect_h = size * 15.0 / 64.0
-    offset = size * 23.5 / 64.0
-    for angle in range(0, 360, 45):
-        radians = math.radians(angle)
-        center_x = cx + offset * math.sin(radians)
-        center_y = cy - offset * math.cos(radians)
-        _shape(
-            MSO_SHAPE.ROUNDED_RECTANGLE,
-            center_x - rect_w / 2.0,
-            center_y - rect_h / 2.0,
-            rect_w,
-            rect_h,
-            red,
-            float(angle),
-        )
-    inner = size * 9.0 / 64.0
-    _shape(
-        MSO_SHAPE.OVAL,
-        cx - inner,
-        cy - inner,
-        inner * 2,
-        inner * 2,
-        dark,
-    )
-
-
 def _render_slides_element(slide, element, folder, dark: bool) -> None:
     tipo = str(element.get("tipo") or "texto").strip().lower()
     if tipo == "texto":
@@ -1947,8 +1891,6 @@ def _render_slides_element(slide, element, folder, dark: bool) -> None:
         _apply_rotation(box, element)
     elif tipo == "forma":
         _add_shape_element(slide, element, {}, dark)
-    elif tipo == "logo":
-        _add_logo_element(slide, element)
     elif tipo == "widget":
         widget = _project_widget(element.get("widget_id"), folder=folder)
         if not widget:

@@ -23,12 +23,9 @@
           >
             Gestión de reportes
           </button>
-          <div class="nav-section" id="nav-dashboards">
-            <div class="nav-section-label">Dashboards</div>
-            <button class="nav-item" data-nav="dashboard" type="button">
-              Dashboard
-            </button>
-          </div>
+          <button class="nav-item" data-nav="dashboard" type="button">
+            Dashboard
+          </button>
           <button class="nav-item" data-nav="slides" type="button">
             Gestión de diapositivas
           </button>
@@ -1487,6 +1484,14 @@
 
             <div class="carga-actions">
               <button
+                class="btn btn--danger btn--pill"
+                id="btn-open-dashboard"
+                type="button"
+                disabled
+              >
+                Gestionar Dashboard
+              </button>
+              <button
                 class="btn btn--pill"
                 id="btn-execute-all"
                 type="button"
@@ -1919,9 +1924,6 @@
                   </button>
                   <button class="btn btn--ghost btn--sm" data-sl-add="forma" type="button">
                     Forma
-                  </button>
-                  <button class="btn btn--ghost btn--sm" data-sl-add="logo" type="button">
-                    Logo
                   </button>
                   <button class="btn btn--ghost btn--sm" data-sl-add="widget" type="button">
                     Widget

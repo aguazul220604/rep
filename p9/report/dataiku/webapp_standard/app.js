@@ -393,7 +393,7 @@ function actionFor(section) {
     case "procesando":
       return { label: "Procesando…", disabled: true, danger: false };
     case "listo":
-      return { label: "Gestionar Dashboard", disabled: !editor, danger: true };
+      return null;
     case "error":
       return { label: "Reintentar", disabled: !editor, danger: false };
     default:
@@ -442,6 +442,7 @@ function buildDropzone(section, { large = false } = {}) {
 
 function buildSectionAction(section) {
   const action = actionFor(section);
+  if (!action) return null;
   const button = el(
     "button",
     `btn ${action.danger ? "btn--danger" : ""}`.trim(),
@@ -484,9 +485,12 @@ function renderGrid() {
     }
 
     if (isEditor()) {
-      const actions = el("div", "card-actions");
-      actions.appendChild(buildSectionAction(section));
-      card.appendChild(actions);
+      const actionButton = buildSectionAction(section);
+      if (actionButton) {
+        const actions = el("div", "card-actions");
+        actions.appendChild(actionButton);
+        card.appendChild(actions);
+      }
     }
 
     grid.appendChild(card);
@@ -527,9 +531,12 @@ function renderPreDashboard() {
   body.appendChild(status);
 
   if (isEditor()) {
-    const actions = el("div", "pre-dash-actions");
-    actions.appendChild(buildSectionAction(section));
-    body.appendChild(actions);
+    const actionButton = buildSectionAction(section);
+    if (actionButton) {
+      const actions = el("div", "pre-dash-actions");
+      actions.appendChild(actionButton);
+      body.appendChild(actions);
+    }
   }
 }
 
@@ -705,6 +712,14 @@ function updateFooterButton() {
     button.textContent = "Ejecutar todos los procesos";
     button.disabled = true;
     button.dataset.mode = "execute";
+  }
+
+  const dashboardButton = document.getElementById("btn-open-dashboard");
+  if (dashboardButton) {
+    const hayListos = state.secciones.some(
+      (section) => section.activo !== false && section.estado === "listo"
+    );
+    dashboardButton.disabled = !isEditor() || state.busy || !hayListos;
   }
 }
 
@@ -7574,6 +7589,14 @@ function bindShell() {
   });
   syncSidebarToggle();
   document.getElementById("btn-execute-all").addEventListener("click", onExecuteAll);
+  const openDashboardButton = document.getElementById("btn-open-dashboard");
+  if (openDashboardButton) {
+    openDashboardButton.addEventListener("click", () => {
+      openDashboard(firstReadyDataset()).catch((error) =>
+        showError(error.message)
+      );
+    });
+  }
   document.getElementById("modal-overlay").addEventListener("click", (event) => {
     if (event.target.id === "modal-overlay" && document.getElementById("modal-actions").children.length > 0) {
       closeModal();
@@ -8102,10 +8125,6 @@ if (document.readyState === "loading") {
       shape.style.background = style.color || "#002E3A";
       if (element.forma === "oval") shape.style.borderRadius = "50%";
       wrapper.appendChild(shape);
-    } else if (element.tipo === "logo") {
-      const logo = node("div", "sl-logo");
-      logo.innerHTML = logoSvg();
-      wrapper.appendChild(logo);
     } else if (element.tipo === "widget") {
       const body = node("div", "sl-widget");
       wrapper.appendChild(body);
@@ -8721,10 +8740,6 @@ if (document.readyState === "loading") {
           })
         )
       );
-    } else if (element.tipo === "logo") {
-      host.appendChild(
-        node("p", "sl-empty", "Logo del sistema (no editable).")
-      );
     } else if (element.tipo === "widget") {
       const options = Object.keys(state.widgetMap).map((id) => {
         const widget = state.widgetMap[id];
@@ -8853,11 +8868,6 @@ if (document.readyState === "loading") {
       base.estilo = { color: "#002E3A" };
       base.x = Math.round((STAGE_W - 300) / 2) * EMU;
       base.y = Math.round((STAGE_H - 150) / 2) * EMU;
-    } else if (tipo === "logo") {
-      base.w = 60 * EMU;
-      base.h = 60 * EMU;
-      base.x = Math.round(STAGE_W - 90) * EMU;
-      base.y = 20 * EMU;
     }
     slide.elementos.push(base);
     state.elementId = base.id;
@@ -8929,23 +8939,6 @@ if (document.readyState === "loading") {
     render();
   }
 
-  function logoSvg() {
-    return (
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">' +
-      '<g fill="#E1251B"><g transform="translate(32 32)">' +
-      '<circle r="21"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(45)"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(90)"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(135)"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(180)"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(225)"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(270)"/>' +
-      '<rect x="-4.5" y="-31" width="9" height="15" rx="2.5" transform="rotate(315)"/>' +
-      '</g><circle cx="32" cy="32" r="9" fill="#003B49"/></g></svg>'
-    );
-  }
-
   /* ------------------------------------------------------------- publishing */
   async function open() {
     if (
@@ -8961,6 +8954,13 @@ if (document.readyState === "loading") {
       const data = await api("/api/presentation");
       state.role = data.role || "viewer";
       state.deck = data.deck || { slides: [] };
+      (state.deck.slides || []).forEach((slide) => {
+        if (slide && Array.isArray(slide.elementos)) {
+          slide.elementos = slide.elementos.filter(
+            (item) => !item || String(item.tipo || "").toLowerCase() !== "logo"
+          );
+        }
+      });
       state.estado = data.estado || {};
       state.dashboard = data.dashboard || { pages: [] };
       state.widgetMap = widgetMapFromDashboard(state.dashboard);

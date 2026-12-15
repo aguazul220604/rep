@@ -1244,16 +1244,25 @@ def register_api_routes(app) -> None:
             tags = [
                 tag for tag in autorizados.keys() if tag != "general"
             ]
+            correos = deliveries.load_correos()
+            seleccion = (
+                (correos.get("global") or {}).get("canal_correo") or ""
+            )
+            canal = deliveries.mail_channel_status(seleccion)
             return jsonify(
                 {
                     "ok": True,
-                    "correos": deliveries.load_correos(),
+                    "correos": correos,
                     "secciones": panel.load_sections(),
                     "scenarios": deliveries.list_scenarios(),
                     "artefactos": deliveries.artifact_labels(),
                     "estado": slides_estado,
                     "autorizados": autorizados,
                     "tags": sorted(tags),
+                    "canales_correo": canal["canales"],
+                    "canal_correo_override": canal["override"],
+                    "canal_correo_resuelto": canal["resuelto"],
+                    "canal_correo_error": canal["error"],
                 }
             )
         except Exception as exc:

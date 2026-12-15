@@ -50,6 +50,7 @@ const enviosState = {
   estado: {},
   autorizados: {},
   tags: [],
+  canalCorreo: {canales: null, override: "", resuelto: "", error: ""},
   dirty: false,
   saving: false,
   sending: false,
@@ -6981,6 +6982,14 @@ async function openEnvios() {
     enviosState.estado = data.estado || {};
     enviosState.autorizados = data.autorizados || {};
     enviosState.tags = data.tags || [];
+    enviosState.canalCorreo = {
+      canales: Array.isArray(data.canales_correo)
+        ? data.canales_correo
+        : null,
+      override: data.canal_correo_override || "",
+      resuelto: data.canal_correo_resuelto || "",
+      error: data.canal_correo_error || "",
+    };
     enviosState.dirty = false;
     enviosState.saving = false;
     enviosState.sending = false;
@@ -7002,6 +7011,7 @@ function enviosSetStatus() {
   const estado = enviosState.estado || {};
   const autorizados = enviosState.autorizados || {};
   const keys = Object.keys(autorizados);
+  const canal = enviosState.canalCorreo || {};
   const parts = [];
   if (enviosState.dirty) parts.push("Cambios sin guardar");
   if (keys.length) {
@@ -7010,6 +7020,7 @@ function enviosSetStatus() {
     parts.push("Sin PPT autorizado");
   }
   if (estado.desactualizado) parts.push("Presentación desactualizada");
+  if (canal.error) parts.push("Canal de correo DSS pendiente");
   node.textContent = parts.join(" · ");
 }
 
@@ -7061,11 +7072,40 @@ function enviosSelect(label, options, value) {
   return { wrapper, select };
 }
 
+function enviosSendBlockedReason() {
+  const info = enviosState.canalCorreo || {};
+  if (info.override) return "";
+  const canales = Array.isArray(info.canales) ? info.canales : null;
+  if (!canales) return "";
+  if (!canales.length) {
+    return (
+      info.error ||
+      "No hay canal de correo mail configurado en DSS; no se pueden enviar correos."
+    );
+  }
+  if (!info.override && canales.length > 1) {
+    const glob = (enviosState.correos && enviosState.correos.global) || {};
+    if (!canales.includes(glob.canal_correo)) {
+      return "Selecciona un canal de correo DSS antes de enviar.";
+    }
+  }
+  return "";
+}
+
+function enviosUpdateSendButton() {
+  const button = document.getElementById("btn-envios-send");
+  if (!button) return;
+  const blocked = enviosSendBlockedReason();
+  button.disabled = enviosState.sending || enviosState.saving || Boolean(blocked);
+  button.title = blocked || "";
+}
+
 function renderEnvios() {
   applyEnviosRole();
   renderEnviosGlobal();
   renderEnviosGroups();
   enviosSetStatus();
+  enviosUpdateSendButton();
 }
 
 function applyEnviosRole() {
@@ -7078,6 +7118,13 @@ function applyEnviosRole() {
     const button = document.getElementById(id);
     if (button) button.hidden = !editor;
   });
+  enviosUpdateSendButton();
+}
+
+function enviosReadonlyField(label, value) {
+  const field = enviosField(label, "text", value);
+  field.input.disabled = true;
+  return field.wrapper;
 }
 
 function renderEnviosGlobal() {
@@ -7095,17 +7142,54 @@ function renderEnviosGlobal() {
   });
   container.appendChild(sender.wrapper);
 
-  const channel = enviosField(
-    "Canal de correo DSS",
-    "text",
-    glob.canal_correo || "mail-reportes"
-  );
-  channel.input.disabled = !editor;
-  channel.input.addEventListener("input", () => {
-    glob.canal_correo = channel.input.value.trim();
-    enviosMarkDirty();
-  });
-  container.appendChild(channel.wrapper);
+  const info = enviosState.canalCorreo || {};
+  const canales = Array.isArray(info.canales) ? info.canales : null;
+  if (info.override) {
+    container.appendChild(
+      enviosReadonlyField("Canal de correo DSS", info.override)
+    );
+  } else if (canales === null) {
+    if (info.resuelto) {
+      container.appendChild(
+        enviosReadonlyField("Canal de correo DSS", info.resuelto)
+      );
+    }
+  } else if (!canales.length) {
+    container.appendChild(
+      el(
+        "p",
+        "envios-hint",
+        info.error ||
+          "No hay canal de correo mail configurado en DSS; no se pueden enviar correos."
+      )
+    );
+  } else if (canales.length === 1) {
+    container.appendChild(
+      enviosReadonlyField("Canal de correo DSS", canales[0])
+    );
+  } else {
+    const selected = canales.includes(glob.canal_correo)
+      ? glob.canal_correo
+      : "";
+    const options = [{ value: "", label: "Selecciona un canal" }].concat(
+      canales.map((id) => ({ value: id, label: id }))
+    );
+    const channel = enviosSelect(
+      "Canal de correo DSS",
+      options,
+      selected
+    );
+    channel.select.disabled = !editor;
+    channel.select.addEventListener("change", () => {
+      glob.canal_correo = channel.select.value;
+      enviosMarkDirty();
+      enviosUpdateSendButton();
+    });
+    container.appendChild(channel.wrapper);
+    if (info.error) {
+      container.appendChild(el("p", "envios-hint", info.error));
+    }
+  }
 
   const link = enviosField("Enlace al visor", "url", glob.link_viewer);
   link.input.disabled = !editor;
@@ -7207,7 +7291,6 @@ function renderEnviosGroup(group, index, editor) {
   [
     ["to", "Para (to)"],
     ["cc", "Copia (cc)"],
-    ["bcc", "Copia oculta (bcc)"],
   ].forEach(([key, label]) => {
     const area = enviosTextarea(label, group[key]);
     area.area.disabled = !editor;
@@ -7355,7 +7438,6 @@ function addEnviosGroup() {
     nombre: "Nuevo grupo",
     to: [],
     cc: [],
-    bcc: [],
     adjuntos,
     link_viewer: true,
     asunto: "Reporte de Incidentes",
@@ -7379,6 +7461,7 @@ function enviosBusy(busy) {
   document.querySelectorAll(".envios-group button").forEach((button) => {
     button.disabled = busy;
   });
+  if (!busy) enviosUpdateSendButton();
 }
 
 async function saveEnvios(silent) {
@@ -7461,6 +7544,11 @@ async function doSendEnvios() {
 
 async function sendEnvios() {
   if (!isEditor() || !enviosState.correos) return;
+  const blocked = enviosSendBlockedReason();
+  if (blocked) {
+    showError(blocked);
+    return;
+  }
   if (enviosState.estado.desactualizado) {
     showError(
       "La presentación está desactualizada. Regenérala y autorízala antes de enviar."

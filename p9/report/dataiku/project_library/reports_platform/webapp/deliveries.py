@@ -63,6 +63,7 @@ MIME_TYPES = {
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DEFAULT_CHANNEL = "mail-reportes"
+MAIL_CHANNEL_ENV = "REPORTES_MAIL_CHANNEL_ID"
 DEFAULT_SUBJECT = "Reporte de Incidentes"
 
 
@@ -165,7 +166,7 @@ def _as_artifacts(value: Any) -> List[str]:
 def _default_global() -> Dict[str, Any]:
     return {
         "remitente": "",
-        "canal_correo": DEFAULT_CHANNEL,
+        "canal_correo": "",
         "link_viewer": "",
         "updated_by": None,
         "updated_at": None,
@@ -181,7 +182,6 @@ def _default_group(index: int, scenario: str, nombre: str, adjuntos: List[str]):
         "nombre": nombre,
         "to": [],
         "cc": [],
-        "bcc": [],
         "adjuntos": adjuntos,
         "link_viewer": True,
         "asunto": DEFAULT_SUBJECT,
@@ -210,9 +210,7 @@ def _normalize_global(raw: Any) -> Dict[str, Any]:
     source = raw if isinstance(raw, dict) else {}
     normalized = _default_global()
     normalized["remitente"] = _text(source.get("remitente"))
-    normalized["canal_correo"] = _text(
-        source.get("canal_correo"), DEFAULT_CHANNEL
-    )
+    normalized["canal_correo"] = _text(source.get("canal_correo"))
     normalized["link_viewer"] = _text(source.get("link_viewer"))
     normalized["updated_by"] = source.get("updated_by")
     normalized["updated_at"] = source.get("updated_at")
@@ -255,7 +253,6 @@ def _normalize_group(
         "nombre": _text(source.get("nombre"), group_id),
         "to": _as_emails(source.get("to")),
         "cc": _as_emails(source.get("cc")),
-        "bcc": _as_emails(source.get("bcc")),
         "adjuntos": adjuntos,
         "link_viewer": _as_bool(source.get("link_viewer"), True),
         "asunto": _text(source.get("asunto"), DEFAULT_SUBJECT),
@@ -319,7 +316,6 @@ def validate_correos(payload: Any, folder=None) -> Dict[str, Any]:
             )
         _validate_emails("{}:to".format(label), group.get("to") or [])
         _validate_emails("{}:cc".format(label), group.get("cc") or [])
-        _validate_emails("{}:bcc".format(label), group.get("bcc") or [])
     return data
 
 
@@ -369,7 +365,6 @@ def _destinations(group: Dict[str, Any]):
     return {
         "to": _as_emails(group.get("to")),
         "cc": _as_emails(group.get("cc")),
-        "bcc": _as_emails(group.get("bcc")),
     }
 
 
@@ -496,6 +491,78 @@ def _body(glob: Dict[str, Any], group: Dict[str, Any], attachments: List[str]) -
     return "<html><body>{}</body></html>".format("".join(parts))
 
 
+def _channel_id(item: Any) -> str:
+    if isinstance(item, dict):
+        return _text(item.get("id"))
+    return _text(getattr(item, "id", ""))
+
+
+def list_mail_channels(client=None) -> Optional[List[str]]:
+    try:
+        if client is None:
+            import dataiku  # type: ignore
+
+            client = dataiku.api_client()
+    except Exception:
+        return None
+    if not hasattr(client, "list_messaging_channels"):
+        return None
+    try:
+        try:
+            items = client.list_messaging_channels(
+                channel_family="mail", as_type="listitems"
+            )
+        except TypeError:
+            items = client.list_messaging_channels(channel_family="mail")
+    except Exception:
+        return None
+    ids: List[str] = []
+    for item in items or []:
+        channel_id = _channel_id(item)
+        if channel_id and channel_id not in ids:
+            ids.append(channel_id)
+    return sorted(ids)
+
+
+def mail_channel_status(seleccionado: str = "", client=None) -> Dict[str, Any]:
+    override = _text(os.environ.get(MAIL_CHANNEL_ENV))
+    canales = list_mail_channels(client)
+    resuelto = ""
+    error = ""
+    seleccion = _text(seleccionado)
+    if override:
+        resuelto = override
+    elif canales is None:
+        resuelto = seleccion or DEFAULT_CHANNEL
+    elif not canales:
+        error = "No hay canal de correo mail configurado en DSS."
+    elif len(canales) == 1:
+        resuelto = canales[0]
+    elif seleccion in canales:
+        resuelto = seleccion
+    else:
+        error = "Selecciona un canal de correo DSS (hay varios disponibles)."
+    return {
+        "canales": canales,
+        "override": override,
+        "resuelto": resuelto,
+        "error": error,
+    }
+
+
+def resolve_mail_channel_id(client, seleccionado: str = "") -> str:
+    status = mail_channel_status(seleccionado, client=client)
+    if status["error"]:
+        if status["canales"] == []:
+            raise MailDeliveryError(status["error"])
+        raise MailDeliveryError(
+            "{} Canales disponibles: {}.".format(
+                status["error"], ", ".join(status["canales"] or [])
+            )
+        )
+    return status["resuelto"] or DEFAULT_CHANNEL
+
+
 def _default_mailer(message: Dict[str, Any]) -> None:
     try:
         import dataiku  # type: ignore
@@ -511,7 +578,7 @@ def _default_mailer(message: Dict[str, Any]) -> None:
             project_key = client.get_default_project().project_key
         except Exception:
             project_key = os.environ.get("PROJECT_KEY") or ""
-    canal = message.get("canal_correo") or DEFAULT_CHANNEL
+    canal = resolve_mail_channel_id(client, message.get("canal_correo") or "")
     attachments = message.get("attachments") or None
 
     if hasattr(client, "get_messaging_channel"):
@@ -525,7 +592,6 @@ def _default_mailer(message: Dict[str, Any]) -> None:
             plain_text=False,
             sender=message.get("remitente") or None,
             cc=message.get("cc") or None,
-            bcc=message.get("bcc") or None,
         )
         return
 
@@ -680,12 +746,11 @@ def send(
             continue
 
         message = {
-            "canal_correo": glob.get("canal_correo") or DEFAULT_CHANNEL,
+            "canal_correo": _text(glob.get("canal_correo")),
             "project_key": _project_key(),
             "remitente": _text(glob.get("remitente")),
             "to": destinations["to"],
             "cc": destinations["cc"],
-            "bcc": destinations["bcc"],
             "asunto": group.get("asunto") or DEFAULT_SUBJECT,
             "body": _body(glob, group, [item[0] for item in attachments]),
             "attachments": attachments,
@@ -718,7 +783,6 @@ def send(
                 "status": "enviado",
                 "to": destinations["to"],
                 "cc": destinations["cc"],
-                "bcc": destinations["bcc"],
                 "adjuntos": [item[0] for item in attachments],
                 "omitidos": omitted,
                 "audiencia": group.get("audiencia"),

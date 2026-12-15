@@ -49,31 +49,6 @@ const DASHBOARD_THEME_DEFAULTS = {
   acento: "#F2133C",
 };
 
-const DASHBOARD_THEME_PRESETS = [
-  {
-    label: "Oscuro Banamex",
-    tema: Object.assign({}, DASHBOARD_THEME_DEFAULTS),
-  },
-  {
-    label: "Claro",
-    tema: {
-      fondo: "#F4F7F8",
-      superficie: "#FFFFFF",
-      texto: "#0E2A31",
-      acento: "#D90F36",
-    },
-  },
-  {
-    label: "Petróleo",
-    tema: {
-      fondo: "#00222C",
-      superficie: "#003745",
-      texto: "#FFFFFF",
-      acento: "#E8783F",
-    },
-  },
-];
-
 const enviosState = {
   correos: null,
   secciones: [],
@@ -3430,25 +3405,6 @@ function renderDashboardThemeSection(body) {
       "Colores del lienzo: fondo, tarjetas y texto. Se guardan con el dashboard para todos los usuarios."
     )
   );
-  const presets = el("div", "studio-theme-presets");
-  DASHBOARD_THEME_PRESETS.forEach((preset) => {
-    const active = Object.keys(DASHBOARD_THEME_DEFAULTS).every(
-      (key) => theme[key] === preset.tema[key]
-    );
-    const button = el(
-      "button",
-      `btn btn--ghost btn--sm${active ? " is-active" : ""}`,
-      preset.label
-    );
-    button.type = "button";
-    button.addEventListener("click", () => {
-      applyDashboardThemeChange((next) => {
-        Object.assign(next, preset.tema);
-      });
-    });
-    presets.appendChild(button);
-  });
-  body.appendChild(presets);
   const form = el("div", "studio-theme-form");
   [
     ["fondo", "Fondo"],

@@ -2536,13 +2536,6 @@ body.studio-open {
   line-height: 1.5;
 }
 
-.studio-theme-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s1);
-  margin-bottom: var(--s3);
-}
-
 .studio-theme-form {
   display: flex;
   flex-direction: column;
@@ -2555,11 +2548,6 @@ body.studio-open {
   padding: 2px;
 }
 
-.studio-theme-presets .btn.is-active {
-  border-color: var(--signal);
-  background: var(--signal-wash);
-  color: var(--ink);
-}
 
 .studio-inspector-actions {
   display: grid;

@@ -34,7 +34,8 @@ Rutas:
     GET  /api/export/<tipo>        -> generar PPT/Excel (editor)
     POST /api/send                 -> despachar version autorizada (editor)
     GET  /api/status/<rid>         -> estado de una seccion (editor)
-    POST /api/upload/<rid>         -> subir archivo (editor)
+    GET  /api/gate-sources         -> datasets aprobados de Data Gate (editor)
+    POST /api/gate-select/<rid>    -> seleccionar dataset de Data Gate (editor)
     POST /api/execute/<rid>        -> ejecutar proceso (editor)
     POST /api/execute-all          -> plan de ejecucion encadenada (editor)
     POST /api/reset/<rid>          -> reiniciar seccion (editor)
@@ -59,6 +60,7 @@ from reports_platform.webapp import (
     charts,
     dashboards,
     deliveries,
+    gate,
     panel,
     presentations,
 )
@@ -136,6 +138,8 @@ def _handle_error(exc: Exception):
         return _error(str(exc), 400)
     if isinstance(exc, MailDeliveryError):
         return _error(str(exc), 502)
+    if isinstance(exc, gate.GateUnavailableError):
+        return _error(str(exc), 503)
     if isinstance(exc, KeyError):
         return _error(str(exc), 404)
     if isinstance(exc, ValueError):
@@ -1393,15 +1397,25 @@ def register_api_routes(app) -> None:
             return _handle_error(exc)
         return jsonify({"ok": True, "seccion": section})
 
-    @app.post("/api/upload/<rid>")
+    @app.get("/api/gate-sources")
     @require_editor
-    def upload(rid):
-        file = request.files.get("file")
-        if file is None or not file.filename:
-            return _error("No se recibió ningún archivo.")
+    def gate_sources():
+        try:
+            payload = panel.list_gate_sources()
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, **payload})
+
+    @app.post("/api/gate-select/<rid>")
+    @require_editor
+    def gate_select(rid):
+        payload = request.get_json(silent=True) or {}
+        dataset_name = payload.get("dataset") or payload.get("dataset_gate")
         _, user = _current_role()
         try:
-            estado = panel.upload(rid, file.filename, file.read(), user=user)
+            estado = panel.select_gate_dataset(
+                rid, dataset_name, user=user
+            )
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "estado": estado})

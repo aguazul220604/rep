@@ -3,14 +3,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import os
-import posixpath
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .. import config, storage
-from ..recipes import ingestion
+from . import gate
 
 ESTADO_SIN_ARCHIVO = "sin_archivo"
 ESTADO_CARGADO = "cargado"
@@ -106,7 +103,23 @@ def _write_estado(panel, rid: str, estado: Dict[str, Any]) -> None:
 
 
 def _file_exists(section: Dict[str, Any], panel, folder=None) -> bool:
-    return storage.exists(panel, storage.section_paths(section["seccion_id"])["latest"])
+    paths = storage.section_paths(section["seccion_id"])
+    return storage.exists(panel, paths["gate_selection"]) or storage.exists(
+        panel, paths["latest"]
+    )
+
+
+def _read_selection(panel, rid: str) -> Dict[str, Any]:
+    data = storage.read_json(panel, storage.section_paths(rid)["gate_selection"])
+    if isinstance(data, dict) and data.get("dataset"):
+        return data
+    return {}
+
+
+def _selected_dataset(panel, rid: str) -> Optional[str]:
+    selection = _read_selection(panel, rid)
+    dataset = selection.get("dataset")
+    return str(dataset) if dataset else None
 
 
 def _infer_estado(section: Dict[str, Any], panel, folder=None) -> Dict[str, Any]:
@@ -154,6 +167,7 @@ def list_states(folder=None) -> List[Dict[str, Any]]:
             estado = _infer_estado(section, panel, folder)
         if estado.get("status") not in ESTADOS_VALIDOS:
             estado["status"] = ESTADO_SIN_ARCHIVO
+        dataset_gate = estado.get("dataset_gate") or _selected_dataset(panel, rid)
         result.append(
             {
                 "seccion_id": rid,
@@ -167,7 +181,10 @@ def list_states(folder=None) -> List[Dict[str, Any]]:
                 "resolution": estado.get("resolution"),
                 "activo": bool(section.get("activo", True)),
                 "estado": estado.get("status"),
-                "file_name": estado.get("file_name"),
+                "source": estado.get("source")
+                or ("datagate" if dataset_gate else None),
+                "dataset_gate": dataset_gate,
+                "file_name": estado.get("file_name") or dataset_gate,
                 "message": estado.get("message"),
                 "job_id": estado.get("job_id"),
                 "updated_at": estado.get("updated_at"),
@@ -177,10 +194,67 @@ def list_states(folder=None) -> List[Dict[str, Any]]:
     return result
 
 
-def upload(
+def list_gate_sources(folder=None) -> Dict[str, Any]:
+    panel = storage.get_folder(folder=folder)
+    datasets = gate.list_gate_datasets()
+    secciones: Dict[str, Any] = {}
+    for section in load_sections(folder=folder):
+        rid = section["seccion_id"]
+        matches = gate.section_candidates(rid, datasets=datasets)
+        secciones[rid] = {
+            "auto": matches[0] if matches else None,
+            "seleccionado": _selected_dataset(panel, rid),
+            "coincidencias": matches,
+        }
+    return {"datasets": datasets, "secciones": secciones}
+
+
+def _save_gate_selection(
     rid: str,
-    filename: str,
-    raw: bytes,
+    dataset: Dict[str, Any],
+    user: Optional[str],
+    folder=None,
+    auto: bool = False,
+) -> Dict[str, Any]:
+    panel = storage.get_folder(folder=folder)
+    paths = storage.section_paths(rid)
+    selected_at = storage.now()
+    selection = {
+        "source": "datagate",
+        "dataset": dataset["name"],
+        "connection": dataset.get("connection") or config.GATE_CONNECTION,
+        "selected_by": user,
+        "selected_at": selected_at,
+        "auto": bool(auto),
+    }
+    storage.write_json(panel, paths["gate_selection"], selection)
+    estado = {
+        "status": ESTADO_CARGADO,
+        "source": "datagate",
+        "dataset_gate": dataset["name"],
+        "file_name": dataset["name"],
+        "selected_by": user,
+        "selected_at": selected_at,
+        "job_id": None,
+        "message": None,
+    }
+    _write_estado(panel, rid, estado)
+    storage.append_audit(
+        panel,
+        paths["audit"],
+        "gate_select",
+        rid=rid,
+        user=user,
+        detail="dataset={}{}".format(
+            dataset["name"], " (auto)" if auto else ""
+        ),
+    )
+    return estado
+
+
+def select_gate_dataset(
+    rid: str,
+    dataset_name: str,
     folder=None,
     user: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -192,62 +266,34 @@ def upload(
         raise SectionBusyError(
             "La seccion {} esta procesando; espera a que termine.".format(rid)
         )
-    if len(raw) > config.MAX_UPLOAD_BYTES:
+    dataset = gate.validate_dataset(dataset_name)
+    return _save_gate_selection(rid, dataset, user, folder=folder, auto=False)
+
+
+def _resolve_gate_selection(
+    rid: str, user: Optional[str] = None, folder=None
+) -> Dict[str, Any]:
+    panel = storage.get_folder(folder=folder)
+    selection = _read_selection(panel, rid)
+    if selection:
+        try:
+            gate.validate_dataset(selection["dataset"])
+        except gate.GateUnavailableError:
+            raise
+        except ValueError as exc:
+            raise ValueError(
+                "El dataset seleccionado '{}' ya no esta disponible en Data Gate.".format(
+                    selection["dataset"]
+                )
+            ) from exc
+        return selection
+    candidate = gate.auto_candidate(rid)
+    if not candidate:
         raise ValueError(
-            "El archivo excede el limite de {} MB.".format(config.UPLOAD_MAX_MB)
+            "No hay datasets aprobados de Data Gate para {}.".format(rid)
         )
-    extension = os.path.splitext(str(filename or "").lower())[1]
-    if extension not in config.ACCEPTED_EXTENSIONS:
-        raise ValueError("Formato no soportado. Usa CSV, XLSX o XLS.")
-
-    detected = ingestion.detect_format(filename, raw)
-    content_hash = hashlib.sha256(raw).hexdigest()
-    safe_name = storage.safe_filename(filename)
-    paths = storage.section_paths(rid)
-    upload_path = "{}/{}/{}".format(
-        paths["uploads"], content_hash[:16], safe_name
-    )
-    previous = storage.read_json(panel, paths["latest"]) or {}
-
-    storage.write_bytes(panel, upload_path, raw)
-    previous_path = previous.get("path")
-    if previous_path and posixpath.dirname(previous_path) != posixpath.dirname(
-        upload_path
-    ):
-        storage.delete_path(panel, posixpath.dirname(previous_path))
-
-    latest = {
-        "path": upload_path,
-        "original_name": filename,
-        "uploaded_at": storage.now(),
-        "content_hash": content_hash,
-        "size_bytes": len(raw),
-        "detected_format": detected,
-    }
-    storage.write_json(panel, paths["latest"], latest)
-
-    estado = {
-        "status": ESTADO_CARGADO,
-        "file_name": filename,
-        "file_path": upload_path,
-        "content_hash": content_hash,
-        "size_bytes": len(raw),
-        "format": detected,
-        "job_id": None,
-        "message": None,
-    }
-    _write_estado(panel, rid, estado)
-    storage.append_audit(
-        panel,
-        paths["audit"],
-        "upload",
-        rid=rid,
-        user=user,
-        file=filename,
-        hash=content_hash,
-        detail="formato={}".format(detected),
-    )
-    return estado
+    _save_gate_selection(rid, candidate, user or "auto", folder=folder, auto=True)
+    return _read_selection(panel, rid)
 
 
 def _terminal_row_count(project, dataset_name: Optional[str]) -> Optional[int]:
@@ -336,22 +382,22 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
         raise SectionBusyError(
             "La seccion {} ya esta procesando.".format(rid)
         )
-    latest = storage.read_json(panel, storage.section_paths(rid)["latest"]) or {}
-    if not latest.get("path"):
-        raise ValueError("Primero carga un archivo para {}.".format(rid))
+    selection = _resolve_gate_selection(rid, user=user, folder=folder)
 
     resolution = resolve_section_terminal(rid, folder=folder)
     run = {
-        "file_path": latest.get("path"),
-        "content_hash": latest.get("content_hash"),
-        "original_name": latest.get("original_name"),
-        "uploaded_at": latest.get("uploaded_at"),
+        "source": "datagate",
+        "dataset": selection["dataset"],
+        "connection": selection.get("connection") or config.GATE_CONNECTION,
+        "selected_at": selection.get("selected_at"),
         "requested_at": storage.now(),
         "requested_by": user,
     }
     estado = {
         "status": ESTADO_PROCESANDO,
-        "file_name": latest.get("original_name"),
+        "source": "datagate",
+        "dataset_gate": selection["dataset"],
+        "file_name": selection["dataset"],
         "run": run,
         "job_id": None,
         "message": None,
@@ -372,9 +418,10 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
             "execute",
             rid=rid,
             user=user,
-            file=run.get("original_name"),
-            hash=run.get("content_hash"),
-            detail="terminal={}".format(estado.get("dataset_terminal")),
+            file=run.get("dataset"),
+            detail="terminal={} dataset={}".format(
+                estado.get("dataset_terminal"), run.get("dataset")
+            ),
         )
         return estado
     except Exception as exc:
@@ -529,8 +576,10 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
 
 def execution_plan(folder=None) -> List[str]:
     panel = storage.get_folder(folder=folder)
+    sections = load_sections(folder=folder)
     plan: List[str] = []
-    for section in load_sections(folder=folder):
+    pending_auto: List[str] = []
+    for section in sections:
         if not section.get("activo", True):
             continue
         rid = section["seccion_id"]
@@ -542,6 +591,16 @@ def execution_plan(folder=None) -> List[str]:
         )
         if status in (ESTADO_CARGADO, ESTADO_ERROR):
             plan.append(rid)
+        elif status == ESTADO_SIN_ARCHIVO:
+            pending_auto.append(rid)
+    if pending_auto:
+        try:
+            datasets = gate.list_gate_datasets()
+        except gate.GateUnavailableError:
+            datasets = []
+        for rid in pending_auto:
+            if gate.auto_candidate(rid, datasets=datasets):
+                plan.append(rid)
     return plan
 
 
@@ -634,13 +693,15 @@ def _reset(rid: str, delete_file: bool, folder=None) -> None:
     paths = storage.section_paths(rid)
     if delete_file:
         storage.delete_path(panel, paths["latest"])
+        storage.delete_path(panel, paths["gate_selection"])
         storage.delete_path(panel, paths["uploads"])
         estado: Dict[str, Any] = {"status": ESTADO_SIN_ARCHIVO}
     else:
         estado = {
             "status": (
                 ESTADO_CARGADO
-                if storage.exists(panel, paths["latest"])
+                if storage.exists(panel, paths["gate_selection"])
+                or storage.exists(panel, paths["latest"])
                 else ESTADO_SIN_ARCHIVO
             )
         }

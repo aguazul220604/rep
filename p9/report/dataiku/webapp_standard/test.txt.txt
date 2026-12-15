@@ -1,0 +1,13 @@
+Se realizará la instalación y configuración del proyecto "Incident Reporting Project" en el servidor Dataiku DSS UAT "sd-2edj-g004".
+El objetivo de este proyecto es proporcionar al equipo de Reportes de Incidentes una solución para procesar y visualizar la información relacionada con los incidentes registrados en ServiceNow. La solución procesará la información mediante recetas de Dataiku y generará un conjunto de datos consolidado, a partir del cual los usuarios podrán construir su dashboard en "Incident Reporting Dashboard".
+El dashboard permitirá crear gráficas, filtrar y analizar indicadores de incidentes, así como generar reportes en PowerPoint y Excel. Adicionalmente, se configurarán los permisos correspondientes para garantizar que únicamente los usuarios autorizados puedan acceder al proyecto y consultar la información.
+
+La implementación del proyecto "Incident Reporting Project" tiene como objetivo habilitar una solución centralizada para procesar y visualizar la información de los incidentes registrados en ServiceNow. Mediante Dataiku DSS se ejecutarán los procesos de transformación y consolidación de datos, y los usuarios autorizados podrán construir su dashboard, consultar indicadores y tendencias y generar reportes. De no implementarse en UAT, no habría impacto operativo para el negocio; únicamente no se podría validar la solución en este ambiente.
+
+Beneficios esperados:
+
+Centralizar la información utilizada para el análisis de incidentes.
+Facilitar el procesamiento y consolidación de datos.
+Permitir la construcción de dashboards para visualizar indicadores.
+Facilitar la generación de reportes en PowerPoint y Excel.
+Gestionar el acceso acorde al perfil del usuario final (Editor/Viewer).

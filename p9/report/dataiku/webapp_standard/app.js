@@ -3,9 +3,11 @@
 const state = {
   role: "viewer",
   secciones: [],
+  gate: { datasets: [], secciones: {}, error: null },
   busy: false,
   view: "carga",
   viewRid: null,
+  processWatchTimer: null,
 };
 
 const POLL_MS = 2000;
@@ -181,20 +183,6 @@ function updateProcessModal(text) {
   body.innerHTML = `<div class="process-line"><span class="spinner"></span><span>${text}</span></div>`;
 }
 
-function showUploadModal(section, file) {
-  const nombre = (section && (section.nombre || section.seccion_id)) || "";
-  showModal({
-    title: "Carga de archivo en curso",
-    html: true,
-    body:
-      `<div class="process-line"><span class="spinner"></span>` +
-      `<span>Se está cargando <strong>${escapeAttr(file.name)}</strong>` +
-      (nombre ? ` en <strong>${escapeAttr(nombre)}</strong>` : "") +
-      `…</span></div>`,
-    actions: [],
-  });
-}
-
 function showError(message) {
   showModal({
     title: "No se pudo completar la acción",
@@ -204,16 +192,113 @@ function showError(message) {
 }
 
 /* ----------------------------------------------------------------- Sección */
+async function loadGateSources() {
+  if (!isEditor()) {
+    state.gate = { datasets: [], secciones: {}, error: null };
+    return;
+  }
+  try {
+    const data = await api("/api/gate-sources");
+    state.gate = {
+      datasets: data.datasets || [],
+      secciones: data.secciones || {},
+      error: null,
+    };
+  } catch (error) {
+    state.gate = { datasets: [], secciones: {}, error: error.message };
+  }
+}
+
+function gateInfo(rid) {
+  const gate = state.gate || {};
+  return (gate.secciones && gate.secciones[rid]) || {};
+}
+
+function gateEffectiveDataset(rid) {
+  const section = sectionById(rid);
+  const info = gateInfo(rid);
+  const saved =
+    (section &&
+      (section.dataset_gate ||
+        (section.source === "datagate" && section.file_name))) ||
+    info.seleccionado;
+  if (saved) return saved;
+  return (info.auto && info.auto.name) || null;
+}
+
+function gateOptions(rid) {
+  const info = gateInfo(rid);
+  const section = sectionById(rid);
+  const names = [];
+  const add = (name) => {
+    if (name && !names.includes(name)) names.push(name);
+  };
+  add(info.seleccionado);
+  add(section && section.dataset_gate);
+  add(section && section.source === "datagate" && section.file_name);
+  add(info.auto && info.auto.name);
+  (info.coincidencias || []).forEach((item) => add(item.name));
+  ((state.gate && state.gate.datasets) || []).forEach((item) => add(item.name));
+  return names.map((name) => ({
+    name,
+    auto: Boolean(info.auto && info.auto.name === name),
+  }));
+}
+
 async function loadSections() {
   const data = await api("/api/sections");
   state.role = data.role || state.role;
   state.secciones = data.secciones || [];
+  await loadGateSources();
   renderNavReports();
   renderGrid();
   updateFooterButton();
   const enviosNav = document.querySelector('[data-nav="envios"]');
   if (enviosNav) enviosNav.hidden = !isEditor();
   if (state.view === "pre-dashboard") renderPreDashboard();
+  watchProcessingSections();
+}
+
+function watchProcessingSections() {
+  if (state.processWatchTimer) {
+    clearTimeout(state.processWatchTimer);
+    state.processWatchTimer = null;
+  }
+  if (!isEditor()) return;
+  const rids = state.secciones
+    .filter((section) => section.estado === "procesando")
+    .map((section) => section.seccion_id);
+  if (!rids.length) return;
+  state.processWatchTimer = setTimeout(() => {
+    state.processWatchTimer = null;
+    reconcileProcessingSections(rids);
+  }, POLL_MS);
+}
+
+async function reconcileProcessingSections(rids) {
+  if (state.busy) {
+    watchProcessingSections();
+    return;
+  }
+  let changed = false;
+  for (const rid of rids) {
+    const section = sectionById(rid);
+    if (!section || section.estado !== "procesando") continue;
+    try {
+      const estado = await api(`/api/status/${rid}`);
+      if (estado && estado.status && estado.status !== "procesando") {
+        applyEstado(rid, estado);
+        changed = true;
+      }
+    } catch (error) {
+      // Se reintenta en el siguiente ciclo.
+    }
+  }
+  if (changed) {
+    await loadSections();
+  } else {
+    watchProcessingSections();
+  }
 }
 
 function sectionById(rid) {
@@ -329,6 +414,8 @@ function applyEstado(rid, estado) {
   if (!section) return;
   if (estado.status) section.estado = estado.status;
   if ("file_name" in estado) section.file_name = estado.file_name;
+  if ("dataset_gate" in estado) section.dataset_gate = estado.dataset_gate;
+  if ("source" in estado) section.source = estado.source;
   if ("message" in estado) section.message = estado.message;
   if ("dataset_terminal" in estado) section.dataset_terminal = estado.dataset_terminal;
   if ("resolution" in estado) section.resolution = estado.resolution;
@@ -360,31 +447,29 @@ function renderNavReports() {
     });
 }
 
-function dropzoneLabel(section) {
-  switch (section.estado) {
-    case "listo":
-      return "Archivo procesado";
-    case "procesando":
-      return "Procesando…";
-    default:
-      return "Cargar archivo";
-  }
-}
-
 function statusText(section) {
+  const effective = gateEffectiveDataset(section.seccion_id);
   switch (section.estado) {
     case "sin_archivo":
-      return "Sin archivo cargado.";
+      return effective
+        ? `Dataset detectado: ${effective}`
+        : "Sin dataset aprobado seleccionado.";
     case "cargado":
-      return section.file_name || "Archivo listo para ejecutar";
+      return (
+        section.dataset_gate ||
+        section.file_name ||
+        "Dataset de Data Gate listo para ejecutar"
+      );
     case "procesando":
-      return section.file_name ? `Procesando ${section.file_name}` : "Procesando…";
+      return section.dataset_gate || section.file_name
+        ? `Procesando ${section.dataset_gate || section.file_name}`
+        : "Procesando…";
     case "listo":
-      return section.file_name || "Archivo procesado";
+      return section.dataset_gate || section.file_name || "Dataset procesado";
     case "error":
       return section.message || "Ocurrió un error en el procesamiento";
     default:
-      return "Sin archivo cargado.";
+      return "Sin dataset aprobado seleccionado.";
   }
 }
 
@@ -395,7 +480,11 @@ function actionFor(section) {
   }
   switch (section.estado) {
     case "sin_archivo":
-      return { label: "Ejecutar proceso", disabled: true, danger: false };
+      return {
+        label: "Ejecutar proceso",
+        disabled: !editor || !gateEffectiveDataset(section.seccion_id),
+        danger: false,
+      };
     case "cargado":
       return { label: "Ejecutar proceso", disabled: !editor, danger: false };
     case "procesando":
@@ -409,43 +498,90 @@ function actionFor(section) {
   }
 }
 
-function buildDropzone(section, { large = false } = {}) {
-  const dropzone = el("div", large ? "dropzone dropzone--lg" : "dropzone");
-  dropzone.appendChild(el("span", null, dropzoneLabel(section)));
-  const canUpload =
-    isEditor() &&
-    section.activo !== false &&
-    section.estado !== "procesando";
-  if (!canUpload) {
-    dropzone.classList.add("is-static");
-    return dropzone;
+function buildGatePicker(section, { large = false } = {}) {
+  const wrap = el(
+    "div",
+    `gate-picker${large ? " gate-picker--lg" : ""}`
+  );
+  const options = gateOptions(section.seccion_id);
+  const current = gateEffectiveDataset(section.seccion_id) || "";
+  wrap.appendChild(
+    el("span", "gate-picker-label", "Dataset aprobado en Data Gate")
+  );
+
+  if (!isEditor()) {
+    wrap.appendChild(
+      el(
+        "span",
+        "gate-picker-note",
+        current || "Sin dataset aprobado seleccionado."
+      )
+    );
+    return wrap;
   }
 
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = ".csv,.xlsx";
-  input.hidden = true;
-  input.addEventListener("change", () => {
-    if (input.files && input.files[0]) {
-      uploadFile(section.seccion_id, input.files[0]);
-    }
-    input.value = "";
-  });
-  dropzone.appendChild(input);
-  dropzone.addEventListener("click", () => input.click());
-  dropzone.addEventListener("dragover", (event) => {
-    event.preventDefault();
-    dropzone.classList.add("is-over");
-  });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-over"));
-  dropzone.addEventListener("drop", (event) => {
-    event.preventDefault();
-    dropzone.classList.remove("is-over");
-    if (event.dataTransfer.files && event.dataTransfer.files[0]) {
-      uploadFile(section.seccion_id, event.dataTransfer.files[0]);
-    }
-  });
-  return dropzone;
+  const select = document.createElement("select");
+  select.id = `gate-select-${section.seccion_id}`;
+  select.className = "gate-picker-select";
+  const editable =
+    section.activo !== false && section.estado !== "procesando";
+  select.disabled = !editable || options.length === 0;
+  if (options.length === 0) {
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent =
+      state.gate && state.gate.error
+        ? "Data Gate no disponible"
+        : "Sin datasets aprobados";
+    select.appendChild(empty);
+  } else {
+    options.forEach((option) => {
+      const node = document.createElement("option");
+      node.value = option.name;
+      node.textContent = option.auto
+        ? `${option.name} (detectado)`
+        : option.name;
+      if (option.name === current) node.selected = true;
+      select.appendChild(node);
+    });
+    if (!current && options[0]) select.value = options[0].name;
+  }
+  if (editable && options.length > 0) {
+    select.addEventListener("change", () => {
+      selectGateDataset(section.seccion_id, select.value);
+    });
+  }
+  wrap.appendChild(select);
+
+  let noteText = "Solo se muestran datasets dg_* aterrizados en Landing Zone (hdfs_work).";
+  if (state.gate && state.gate.error) {
+    noteText = state.gate.error;
+  } else if (options.length === 0) {
+    noteText = "Sube el archivo en Data Gate y espera su aprobación y landing.";
+  }
+  wrap.appendChild(el("span", "gate-picker-note", noteText));
+  return wrap;
+}
+
+async function selectGateDataset(rid, dataset) {
+  if (!dataset || state.busy) return;
+  state.busy = true;
+  renderGrid();
+  try {
+    await api(`/api/gate-select/${rid}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataset }),
+    });
+    await loadSections();
+  } catch (error) {
+    showError(error.message);
+    await loadSections();
+  } finally {
+    state.busy = false;
+    renderGrid();
+    if (state.view === "pre-dashboard") renderPreDashboard();
+  }
 }
 
 function buildSectionAction(section) {
@@ -480,7 +616,7 @@ function renderGrid() {
       card.appendChild(edit);
     }
 
-    card.appendChild(buildDropzone(section));
+    card.appendChild(buildGatePicker(section));
 
     const status = el("p", "card-status", statusText(section));
     if (section.estado === "error") status.classList.add("is-error");
@@ -532,7 +668,7 @@ function renderPreDashboard() {
     section.nombre || section.seccion_id;
   const body = document.getElementById("pre-dash-body");
   body.innerHTML = "";
-  body.appendChild(buildDropzone(section, { large: true }));
+  body.appendChild(buildGatePicker(section, { large: true }));
 
   const status = el("p", "pre-dash-status", statusText(section));
   if (section.estado === "error") status.classList.add("is-error");
@@ -555,28 +691,6 @@ function onCardAction(section) {
     return;
   }
   runExecute(section.seccion_id);
-}
-
-async function uploadFile(rid, file) {
-  const section = sectionById(rid);
-  if (!section) return;
-  state.busy = true;
-  renderGrid();
-  showUploadModal(section, file);
-  try {
-    const form = new FormData();
-    form.append("file", file);
-    await api(`/api/upload/${rid}`, { method: "POST", body: form });
-    closeModal();
-    await loadSections();
-  } catch (error) {
-    closeModal();
-    showError(error.message);
-  } finally {
-    state.busy = false;
-    renderGrid();
-    if (state.view === "pre-dashboard") renderPreDashboard();
-  }
 }
 
 function promptTerminalChoice(rid, candidates) {
@@ -693,33 +807,25 @@ function eligibleForExecution() {
   return state.secciones.filter(
     (section) =>
       section.activo !== false &&
-      (section.estado === "cargado" || section.estado === "error")
+      (section.estado === "cargado" ||
+        section.estado === "error" ||
+        (section.estado === "sin_archivo" &&
+          Boolean(gateEffectiveDataset(section.seccion_id))))
   );
 }
 
 function updateFooterButton() {
   const button = document.getElementById("btn-execute-all");
   const eligibles = eligibleForExecution();
-  const completadas = state.secciones.some(
-    (section) =>
-      section.activo !== false &&
-      (section.estado === "listo" || section.estado === "error")
-  );
 
   button.classList.remove("btn--danger");
-  if (eligibles.length > 0) {
-    button.textContent = "Ejecutar todos los procesos";
-    button.disabled = !isEditor() || state.busy;
-    button.dataset.mode = "execute";
-  } else if (completadas) {
-    button.textContent = "Reiniciar procesos";
-    button.classList.add("btn--danger");
-    button.disabled = !isEditor() || state.busy;
-    button.dataset.mode = "reset";
-  } else {
-    button.textContent = "Ejecutar todos los procesos";
-    button.disabled = true;
-    button.dataset.mode = "execute";
+  button.textContent = "Ejecutar todos los procesos";
+  button.disabled = !isEditor() || state.busy || eligibles.length === 0;
+
+  const resetButton = document.getElementById("btn-reset-all");
+  if (resetButton) {
+    resetButton.hidden = !isEditor();
+    resetButton.disabled = !isEditor() || state.busy || !state.secciones.length;
   }
 
   const dashboardButton = document.getElementById("btn-open-dashboard");
@@ -732,10 +838,6 @@ function updateFooterButton() {
 }
 
 async function onExecuteAll() {
-  const button = document.getElementById("btn-execute-all");
-  if (button.dataset.mode === "reset") {
-    return resetAll();
-  }
   if (state.busy) return;
 
   let plan = [];
@@ -750,7 +852,7 @@ async function onExecuteAll() {
   if (plan.length === 0) {
     showModal({
       title: "Nada por ejecutar",
-      body: "No hay secciones con archivo cargado y receta disponible.",
+      body: "No hay secciones con dataset aprobado de Data Gate y receta disponible.",
       actions: [{ label: "Cerrar", className: "btn--danger", onClick: closeModal }],
     });
     return;
@@ -775,13 +877,38 @@ async function onExecuteAll() {
   }
 }
 
-async function resetAll() {
-  if (state.busy) return;
+function onResetAll() {
+  if (state.busy || !isEditor()) return;
+  showModal({
+    title: "Reiniciar los procesos",
+    body:
+      "Se reiniciarán todas las secciones, incluidas las que están en " +
+      "\"Procesando\". Las selecciones de datasets se conservan. " +
+      "Los jobs activos en Dataiku no se cancelan.",
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Reiniciar",
+        className: "btn--danger",
+        onClick: () => {
+          closeModal();
+          forceResetAll();
+        },
+      },
+    ],
+  });
+}
+
+async function forceResetAll() {
+  if (state.busy || !isEditor()) return;
   state.busy = true;
   updateFooterButton();
   try {
-    await api("/api/reset-all", { method: "POST" });
-    await loadSections();
+    await api("/api/reset-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    });
   } catch (error) {
     showError(error.message);
   } finally {
@@ -7844,6 +7971,8 @@ function bindShell() {
   });
   syncSidebarToggle();
   document.getElementById("btn-execute-all").addEventListener("click", onExecuteAll);
+  const resetAllButton = document.getElementById("btn-reset-all");
+  if (resetAllButton) resetAllButton.addEventListener("click", onResetAll);
   const openDashboardButton = document.getElementById("btn-open-dashboard");
   if (openDashboardButton) {
     openDashboardButton.addEventListener("click", () => {

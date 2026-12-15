@@ -1478,8 +1478,8 @@
           <section class="view view--carga" id="view-carga" hidden>
             <p class="page-description">
               Sistema centralizado para la gestión operativa del control de
-              incidentes. Permite la carga de los reportes generados en
-              ServiceNow.
+              incidentes. Procesa los datasets aprobados y aterrizados por
+              Data Gate.
             </p>
 
             <div class="carga-actions">
@@ -1498,6 +1498,14 @@
                 disabled
               >
                 Ejecutar todos los procesos
+              </button>
+              <button
+                class="btn btn--ghost btn--pill"
+                id="btn-reset-all"
+                type="button"
+                hidden
+              >
+                Reiniciar los procesos
               </button>
             </div>
 

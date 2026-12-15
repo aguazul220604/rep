@@ -96,6 +96,7 @@ def section_paths(rid: str) -> Dict[str, str]:
     base = "/" + str(rid).strip("/")
     return {
         "latest": "{}/latest.json".format(base),
+        "gate_selection": "{}/gate_selection.json".format(base),
         "estado": "{}/estado.json".format(base),
         "audit": "{}/audit.jsonl".format(base),
         "uploads": "{}/uploads".format(base),

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import os
 import re
@@ -203,10 +202,14 @@ def _date_metadata(
     return metadata
 
 
-def normalize_bytes(
-    contents: bytes, filename: str
+def normalize_dataframe(
+    frame: pd.DataFrame,
+    filename: str = "dataset",
+    detected_format: str = "dataset",
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
-    frame, detected = read_frame(contents, filename)
+    if frame is None:
+        raise DataValidationError("No hay datos para analizar.")
+    frame = frame.copy()
     frame.columns = _clean_columns(list(frame.columns))
     frame = frame.dropna(how="all").reset_index(drop=True)
     if frame.empty:
@@ -222,10 +225,17 @@ def normalize_bytes(
         "original_rows": original_rows,
         "invalid_dates": 0,
         "columns": int(len(frame.columns)),
-        "detected_format": detected,
+        "detected_format": detected_format,
     }
     metadata.update(_date_metadata(frame))
     return frame, metadata
+
+
+def normalize_bytes(
+    contents: bytes, filename: str
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    frame, detected = read_frame(contents, filename)
+    return normalize_dataframe(frame, filename, detected)
 
 
 def write_base_dataset(section: Dict[str, Any], frame: pd.DataFrame) -> None:
@@ -245,37 +255,38 @@ def run_ingesta(rid: str, folder=None) -> Dict[str, Any]:
     paths = storage.section_paths(rid)
     estado = storage.read_json(folder, paths["estado"]) or {}
     run = dict(estado.get("run") or {})
-
-    if not run.get("file_path"):
-        latest = storage.read_json(folder, paths["latest"]) or {}
-        run = {
-            "file_path": latest.get("path"),
-            "content_hash": latest.get("content_hash"),
-            "original_name": latest.get("original_name"),
-            "uploaded_at": latest.get("uploaded_at"),
-        }
-    if not run.get("file_path"):
+    dataset_name = run.get("dataset")
+    if not dataset_name:
+        selection = storage.read_json(folder, paths["gate_selection"]) or {}
+        if isinstance(selection, dict):
+            dataset_name = selection.get("dataset")
+    if not dataset_name:
         raise DataValidationError(
-            "No hay archivo cargado para {}.".format(rid)
+            "No hay dataset aprobado de Data Gate para {}.".format(rid)
         )
+    dataset_name = str(dataset_name)
 
     metadata: Dict[str, Any] = {}
     try:
-        raw = storage.read_bytes(folder, run["file_path"])
-        expected = run.get("content_hash")
-        if expected and hashlib.sha256(raw).hexdigest() != expected:
+        try:
+            raw_frame = datasets.read_dataset(dataset_name)
+        except Exception as exc:
             raise DataValidationError(
-                "El archivo cambio desde que se solicito el proceso. "
-                "Vuelve a ejecutar."
-            )
-        frame, metadata = normalize_bytes(
-            raw, run.get("original_name") or run["file_path"]
+                "No se pudo leer el dataset '{}' de Data Gate: {}".format(
+                    dataset_name, exc
+                )
+            ) from exc
+        frame, metadata = normalize_dataframe(
+            raw_frame, filename=dataset_name, detected_format="dataset"
         )
+        metadata["dataset"] = dataset_name
         write_base_dataset(section, frame)
         estado.update(
             {
                 "status": "procesando",
-                "file_name": run.get("original_name"),
+                "source": "datagate",
+                "dataset_gate": dataset_name,
+                "file_name": dataset_name,
                 "job_id": estado.get("job_id"),
                 "message": "Ingesta completada; esperando el resto de la cadena.",
                 "updated_at": storage.now(),
@@ -283,7 +294,7 @@ def run_ingesta(rid: str, folder=None) -> Dict[str, Any]:
                     "rows": int(len(frame)),
                     "columns": int(len(frame.columns)),
                     "format": metadata.get("detected_format"),
-                    "content_hash": run.get("content_hash"),
+                    "dataset": dataset_name,
                     "finished_at": storage.now(),
                 },
             }
@@ -294,8 +305,7 @@ def run_ingesta(rid: str, folder=None) -> Dict[str, Any]:
             paths["audit"],
             "ingested",
             rid=rid,
-            file=run.get("original_name"),
-            hash=run.get("content_hash"),
+            file=dataset_name,
             rows=int(len(frame)),
         )
         return metadata
@@ -303,7 +313,9 @@ def run_ingesta(rid: str, folder=None) -> Dict[str, Any]:
         estado.update(
             {
                 "status": "error",
-                "file_name": run.get("original_name"),
+                "source": "datagate",
+                "dataset_gate": dataset_name,
+                "file_name": dataset_name,
                 "message": str(exc),
                 "finished_at": storage.now(),
                 "updated_at": storage.now(),
@@ -315,8 +327,7 @@ def run_ingesta(rid: str, folder=None) -> Dict[str, Any]:
             paths["audit"],
             "error",
             rid=rid,
-            file=run.get("original_name"),
-            hash=run.get("content_hash"),
+            file=dataset_name,
             detail=str(exc),
         )
         raise

@@ -1439,8 +1439,15 @@ def register_api_routes(app) -> None:
     @require_editor
     def reset_all():
         _, user = _current_role()
+        payload = request.get_json(silent=True) or {}
+        force = bool(payload.get("force"))
         try:
-            return jsonify({"ok": True, "secciones": panel.reset_all(user=user)})
+            return jsonify(
+                {
+                    "ok": True,
+                    "secciones": panel.reset_all(user=user, force=force),
+                }
+            )
         except Exception as exc:
             return _handle_error(exc)
 

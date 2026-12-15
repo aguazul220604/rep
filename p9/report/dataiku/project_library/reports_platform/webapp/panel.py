@@ -433,8 +433,24 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
         )
         return estado
 
+    lookup_grace = getattr(config, "JOB_LOOKUP_GRACE_SECONDS", 60)
     job_id = estado.get("job_id")
     if not job_id:
+        if age is not None and age > lookup_grace:
+            message = (
+                "No se pudo asociar un job de Dataiku a {}.".format(rid)
+            )
+            estado["status"] = ESTADO_ERROR
+            estado["message"] = message
+            estado["finished_at"] = storage.now()
+            _write_estado(panel, rid, estado)
+            storage.append_audit(
+                panel,
+                storage.section_paths(rid)["audit"],
+                "error",
+                rid=rid,
+                detail="missing_job_id",
+            )
         return estado
 
     try:
@@ -444,6 +460,21 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
         job = project.get_job(job_id)
         state = _job_state(job.get_status())
     except Exception:
+        if age is not None and age > lookup_grace:
+            message = (
+                "No se pudo consultar el job {} en Dataiku.".format(job_id)
+            )
+            estado["status"] = ESTADO_ERROR
+            estado["message"] = message
+            estado["finished_at"] = storage.now()
+            _write_estado(panel, rid, estado)
+            storage.append_audit(
+                panel,
+                storage.section_paths(rid)["audit"],
+                "error",
+                rid=rid,
+                detail="job_lookup_failed",
+            )
         return estado
 
     if state in ("FAILED", "ABORTED"):
@@ -550,9 +581,14 @@ def rename_section(
     return get_section(rid, folder=folder)
 
 
-def reset(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]:
+def reset(
+    rid: str,
+    folder=None,
+    user: Optional[str] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
     current = section_status(rid, folder=folder)
-    if current.get("status") == ESTADO_PROCESANDO:
+    if current.get("status") == ESTADO_PROCESANDO and not force:
         raise SectionBusyError(
             "La seccion {} esta procesando; no se puede reiniciar.".format(rid)
         )
@@ -560,26 +596,33 @@ def reset(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]:
     storage.append_audit(
         storage.get_folder(folder=folder),
         storage.section_paths(rid)["audit"],
-        "reset",
+        "force_reset" if force else "reset",
         rid=rid,
         user=user,
+        detail="previous={}".format(current.get("status")),
     )
     return section_status(rid, folder=folder)
 
 
-def reset_all(folder=None, user: Optional[str] = None) -> List[str]:
+def reset_all(
+    folder=None,
+    user: Optional[str] = None,
+    force: bool = False,
+) -> List[str]:
     rids: List[str] = []
     for section in load_sections(folder=folder):
         rid = section["seccion_id"]
-        if section_status(rid, folder=folder).get("status") == ESTADO_PROCESANDO:
+        current = section_status(rid, folder=folder)
+        if current.get("status") == ESTADO_PROCESANDO and not force:
             continue
         _reset(rid, delete_file=False, folder=folder)
         storage.append_audit(
             storage.get_folder(folder=folder),
             storage.section_paths(rid)["audit"],
-            "reset",
+            "force_reset" if force else "reset",
             rid=rid,
             user=user,
+            detail="previous={}".format(current.get("status")),
         )
         rids.append(rid)
     return rids

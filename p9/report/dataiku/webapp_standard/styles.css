@@ -2367,6 +2367,40 @@ body.studio-open {
   background: var(--paper-inset);
 }
 
+.studio-canvas-wrap[data-dash-theme] {
+  --paper: var(--dash-fondo, var(--c-azul-oscuro));
+  --paper-raised: var(--dash-superficie, #04191f);
+  --paper-inset: color-mix(in srgb, var(--paper-raised) 78%, var(--paper));
+  --ink: var(--dash-texto, var(--c-blanco));
+  --ink-mid: color-mix(in srgb, var(--ink) 76%, var(--paper));
+  --ink-soft: color-mix(in srgb, var(--ink) 64%, var(--paper));
+  --signal: var(--dash-acento, var(--c-rojo));
+  --signal-deep: color-mix(in srgb, var(--signal) 68%, var(--ink));
+  --signal-wash: color-mix(in srgb, var(--signal) 24%, var(--paper));
+  --rule: color-mix(in srgb, var(--ink) 26%, var(--paper));
+  --rule-strong: color-mix(in srgb, var(--ink) 55%, var(--paper));
+  --rule-light: color-mix(in srgb, var(--ink) 12%, var(--paper));
+  --rule-double: linear-gradient(
+    to bottom,
+    var(--rule-strong) 0 1px,
+    transparent 1px 4px,
+    var(--rule-strong) 4px 5px
+  );
+  --c-azul-grisaceo-oscuro: color-mix(in srgb, var(--ink) 42%, var(--paper));
+  background: var(--dash-fondo, var(--paper-inset));
+  color: var(--ink);
+}
+
+.studio-canvas-wrap[data-dash-theme] .data-table th {
+  background: color-mix(in srgb, var(--ink) 14%, var(--paper-raised));
+  color: var(--ink);
+  border-bottom-color: var(--rule-strong);
+}
+
+.studio-canvas-wrap[data-dash-theme] .data-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--ink) 6%, var(--paper-inset));
+}
+
 .studio-dashboard-chrome {
   margin-bottom: var(--s3);
 }
@@ -2502,13 +2536,46 @@ body.studio-open {
   line-height: 1.5;
 }
 
-.studio-inspector-actions {
+.studio-theme-presets {
   display: flex;
   flex-wrap: wrap;
+  gap: var(--s1);
+  margin-bottom: var(--s3);
+}
+
+.studio-theme-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-bottom: var(--s4);
+}
+
+.studio-theme-form input[type="color"] {
+  min-height: 34px;
+  padding: 2px;
+}
+
+.studio-theme-presets .btn.is-active {
+  border-color: var(--signal);
+  background: var(--signal-wash);
+  color: var(--ink);
+}
+
+.studio-inspector-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s1);
   margin-top: var(--s3);
   padding-top: var(--s3);
   border-top: 1px solid var(--rule);
+}
+
+.studio-inspector-actions .btn {
+  width: 100%;
+}
+
+.studio-inspector-actions .studio-inspector-action--wide {
+  grid-column: 1 / -1;
 }
 
 .studio-prompt {

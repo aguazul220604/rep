@@ -42,6 +42,38 @@ const dashState = {
   lastVersion: null,
 };
 
+const DASHBOARD_THEME_DEFAULTS = {
+  fondo: "#001114",
+  superficie: "#04191F",
+  texto: "#FFFFFF",
+  acento: "#F2133C",
+};
+
+const DASHBOARD_THEME_PRESETS = [
+  {
+    label: "Oscuro Banamex",
+    tema: Object.assign({}, DASHBOARD_THEME_DEFAULTS),
+  },
+  {
+    label: "Claro",
+    tema: {
+      fondo: "#F4F7F8",
+      superficie: "#FFFFFF",
+      texto: "#0E2A31",
+      acento: "#D90F36",
+    },
+  },
+  {
+    label: "Petróleo",
+    tema: {
+      fondo: "#00222C",
+      superficie: "#003745",
+      texto: "#FFFFFF",
+      acento: "#E8783F",
+    },
+  },
+];
+
 const enviosState = {
   correos: null,
   secciones: [],
@@ -915,9 +947,150 @@ function applyGridStyle(node, grid) {
   node.style.gridRow = `${grid.y + 1} / span ${grid.h}`;
 }
 
+function dashboardHexToRgb(value) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(value || "").trim());
+  if (!match) return null;
+  const num = parseInt(match[1], 16);
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function dashboardMixHex(primary, secondary, primaryWeight) {
+  const first =
+    dashboardHexToRgb(primary) || dashboardHexToRgb(DASHBOARD_THEME_DEFAULTS.texto);
+  const second =
+    dashboardHexToRgb(secondary) || dashboardHexToRgb(DASHBOARD_THEME_DEFAULTS.fondo);
+  const weight = Math.max(0, Math.min(1, Number(primaryWeight)));
+  const rgb = first.map((channel, index) =>
+    Math.round(channel * weight + second[index] * (1 - weight))
+  );
+  return (
+    "#" +
+    rgb.map((channel) => channel.toString(16).padStart(2, "0")).join("").toUpperCase()
+  );
+}
+
+function dashboardRgba(hex, alpha) {
+  const rgb = dashboardHexToRgb(hex);
+  if (!rgb) return `rgba(255, 255, 255, ${alpha})`;
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+function dashboardRelativeLuminance(hex) {
+  const rgb = dashboardHexToRgb(hex);
+  if (!rgb) return 0;
+  const channels = rgb.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.03928
+      ? value / 12.92
+      : Math.pow((value + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function dashboardTheme() {
+  const saved = (dashState.dashboard && dashState.dashboard.tema) || {};
+  const theme = {};
+  Object.keys(DASHBOARD_THEME_DEFAULTS).forEach((key) => {
+    theme[key] = dashboardHexToRgb(saved[key])
+      ? String(saved[key]).toUpperCase()
+      : DASHBOARD_THEME_DEFAULTS[key];
+  });
+  return theme;
+}
+
+function dashboardThemeIsCustom(theme) {
+  return Object.keys(DASHBOARD_THEME_DEFAULTS).some(
+    (key) => theme[key] !== DASHBOARD_THEME_DEFAULTS[key]
+  );
+}
+
+function applyDashboardTheme() {
+  const node = document.querySelector("#studio-overlay .studio-canvas-wrap");
+  if (!node) return;
+  const theme = dashboardTheme();
+  const keys = ["--dash-fondo", "--dash-superficie", "--dash-texto", "--dash-acento"];
+  if (!dashboardThemeIsCustom(theme)) {
+    node.removeAttribute("data-dash-theme");
+    keys.forEach((key) => node.style.removeProperty(key));
+    return;
+  }
+  node.setAttribute("data-dash-theme", "1");
+  node.style.setProperty("--dash-fondo", theme.fondo);
+  node.style.setProperty("--dash-superficie", theme.superficie);
+  node.style.setProperty("--dash-texto", theme.texto);
+  node.style.setProperty("--dash-acento", theme.acento);
+}
+
+function applyDashboardFigureTheme(figure) {
+  if (!figure) return figure;
+  const theme = dashboardTheme();
+  const light = dashboardRelativeLuminance(theme.superficie) > 0.4;
+  const muted = dashboardMixHex(theme.texto, theme.superficie, 0.68);
+  const grid = dashboardRgba(theme.texto, light ? 0.14 : 0.1);
+  const line = dashboardRgba(theme.texto, light ? 0.32 : 0.22);
+  const layout = JSON.parse(JSON.stringify(figure.layout || {}));
+  layout.paper_bgcolor = "rgba(0,0,0,0)";
+  layout.plot_bgcolor = "rgba(0,0,0,0)";
+  layout.font = Object.assign({}, layout.font || {}, { color: theme.texto });
+  if (layout.title) {
+    const title = Object.assign({}, layout.title);
+    title.font = Object.assign({}, title.font || {}, { color: theme.texto });
+    if (typeof title.text === "string") {
+      title.text = title.text
+        .replace(/#9BB8BD/gi, muted)
+        .replace(/#8FAEB4/gi, muted);
+    }
+    layout.title = title;
+  }
+  layout.legend = Object.assign({}, layout.legend || {}, {
+    font: Object.assign(
+      {},
+      (layout.legend && layout.legend.font) || {},
+      { color: muted }
+    ),
+    bgcolor: "rgba(0,0,0,0)",
+  });
+  layout.hoverlabel = Object.assign({}, layout.hoverlabel || {}, {
+    bgcolor: theme.superficie,
+    bordercolor: line,
+    font: Object.assign(
+      {},
+      (layout.hoverlabel && layout.hoverlabel.font) || {},
+      { color: theme.texto }
+    ),
+  });
+  Object.keys(layout).forEach((key) => {
+    if (!/^[xy]axis\d*$/.test(key) || !layout[key] || typeof layout[key] !== "object") {
+      return;
+    }
+    const axis = Object.assign({}, layout[key]);
+    axis.gridcolor = grid;
+    axis.linecolor = line;
+    axis.zerolinecolor = grid;
+    axis.tickfont = Object.assign({}, axis.tickfont || {}, { color: muted });
+    const title =
+      axis.title && typeof axis.title === "object"
+        ? axis.title
+        : { text: axis.title || "" };
+    axis.title = Object.assign({}, title, {
+      font: Object.assign({}, title.font || {}, { color: muted }),
+    });
+    layout[key] = axis;
+  });
+  if (Array.isArray(layout.annotations)) {
+    layout.annotations = layout.annotations.map((annotation) =>
+      Object.assign({}, annotation, {
+        font: Object.assign({}, annotation.font || {}, { color: muted }),
+      })
+    );
+  }
+  return Object.assign({}, figure, { layout });
+}
+
 async function openDashboard(datasetId) {
   dashState.rid = datasetId || null;
   dashState.dashboard = null;
+  applyDashboardTheme();
   dashState.datasets = [];
   dashState.columnsByDataset = {};
   dashState.studioDataset = null;
@@ -972,6 +1145,7 @@ async function openDashboard(datasetId) {
       storeDatasetColumns(dataset.seccion_id, dataset.columns || []);
     });
     dashState.dashboard = data.dashboard;
+    applyDashboardTheme();
     const preferred =
       (datasetId && datasetById(datasetId) ? datasetId : null) ||
       firstReadyDataset() ||
@@ -2062,8 +2236,9 @@ async function renderFigure(body, figure, widget) {
   body.innerHTML = "";
   const plot = el("div", "plot");
   body.appendChild(plot);
-  const layout = Object.assign({}, figure.layout || {}, { autosize: true });
-  window.Plotly.newPlot(plot, figure.data || [], layout, {
+  const themed = applyDashboardFigureTheme(figure);
+  const layout = Object.assign({}, themed.layout || {}, { autosize: true });
+  window.Plotly.newPlot(plot, themed.data || [], layout, {
     responsive: true,
     displayModeBar: false,
   });
@@ -2231,6 +2406,7 @@ async function saveDashboard(silent) {
     });
     dashState.dashboard = data.dashboard;
     dashState.dirty = false;
+    applyDashboardTheme();
     const studioSave = document.getElementById("studio-save");
     if (studioSave) studioSave.classList.remove("is-dirty");
     activePage();
@@ -2646,6 +2822,7 @@ function dashPushHistory() {
 function dashApplySnapshot(snapshot) {
   if (!snapshot) return;
   dashState.dashboard = JSON.parse(snapshot);
+  applyDashboardTheme();
   activePage();
   if (dashState.selectedWidgetId && !widgetById(dashState.selectedWidgetId)) {
     dashState.selectedWidgetId = null;
@@ -2687,6 +2864,7 @@ function updateUndoButtons() {
 function openStudio() {
   if (!dashState.dashboard) return;
   const editor = isEditor();
+  applyDashboardTheme();
   activePage();
   dashState.studioOpen = true;
   dashState.selectedWidgetId = null;
@@ -3218,9 +3396,100 @@ function removeDashboardFilter(index) {
   loadDashboardFilters().catch((error) => showError(error.message));
 }
 
+function applyDashboardThemeChange(mutator) {
+  if (!dashState.dashboard) return;
+  dashPushHistory();
+  const next = Object.assign(
+    {},
+    dashboardTheme(),
+    dashState.dashboard.tema || {}
+  );
+  mutator(next);
+  Object.keys(next).forEach((key) => {
+    next[key] = String(next[key]).toUpperCase();
+  });
+  dashState.dashboard.tema = next;
+  if (!dashboardThemeIsCustom(dashboardTheme())) {
+    delete dashState.dashboard.tema;
+  }
+  markDirty();
+  applyDashboardTheme();
+  renderStudioWidgets();
+  renderStudioInspector();
+}
+
+function renderDashboardThemeSection(body) {
+  const dashboard = dashState.dashboard;
+  if (!dashboard) return;
+  const theme = dashboardTheme();
+  body.appendChild(el("div", "panel-title", "Diseño del dashboard"));
+  body.appendChild(
+    el(
+      "p",
+      "studio-hint",
+      "Colores del lienzo: fondo, tarjetas y texto. Se guardan con el dashboard para todos los usuarios."
+    )
+  );
+  const presets = el("div", "studio-theme-presets");
+  DASHBOARD_THEME_PRESETS.forEach((preset) => {
+    const active = Object.keys(DASHBOARD_THEME_DEFAULTS).every(
+      (key) => theme[key] === preset.tema[key]
+    );
+    const button = el(
+      "button",
+      `btn btn--ghost btn--sm${active ? " is-active" : ""}`,
+      preset.label
+    );
+    button.type = "button";
+    button.addEventListener("click", () => {
+      applyDashboardThemeChange((next) => {
+        Object.assign(next, preset.tema);
+      });
+    });
+    presets.appendChild(button);
+  });
+  body.appendChild(presets);
+  const form = el("div", "studio-theme-form");
+  [
+    ["fondo", "Fondo"],
+    ["superficie", "Superficie"],
+    ["texto", "Texto"],
+    ["acento", "Acento"],
+  ].forEach(([key, label]) => {
+    form.appendChild(
+      studioRow(
+        label,
+        studioInput(theme[key], "color", (value) => {
+          if (!dashboardHexToRgb(value)) return;
+          applyDashboardThemeChange((next) => {
+            next[key] = value;
+          });
+        })
+      )
+    );
+  });
+  const reset = el("button", "btn btn--ghost btn--sm", "Restablecer");
+  reset.type = "button";
+  reset.addEventListener("click", () => {
+    if (!dashboard.tema) return;
+    dashPushHistory();
+    delete dashboard.tema;
+    markDirty();
+    applyDashboardTheme();
+    renderStudioWidgets();
+    renderStudioInspector();
+  });
+  form.appendChild(reset);
+  body.appendChild(form);
+}
+
 function renderStudioDashboardSettings(body) {
   const dashboard = dashState.dashboard;
   if (!dashboard) return;
+
+  if (isEditor()) {
+    renderDashboardThemeSection(body);
+  }
 
   body.appendChild(el("div", "panel-title", "Filtros del dashboard"));
   const filters = dashboard.filters || [];
@@ -4065,10 +4334,10 @@ function renderStudioInspector() {
   }
 
   const actions = el("div", "studio-inspector-actions");
-  const duplicate = el("button", "btn btn--ghost btn--sm", "Duplicar");
+  const duplicate = el("button", "btn btn--ghost btn--sm studio-inspector-action--wide", "Duplicar");
   duplicate.type = "button";
   duplicate.addEventListener("click", () => duplicateWidget(widget.id));
-  const remove = el("button", "btn btn--ghost btn--sm", "Eliminar");
+  const remove = el("button", "btn btn--ghost btn--sm studio-inspector-action--wide", "Eliminar");
   remove.type = "button";
   remove.addEventListener("click", () => deleteWidget(widget.id));
   const front = el("button", "btn btn--ghost btn--sm", "Al frente");
@@ -4090,9 +4359,9 @@ function renderStudioInspector() {
     })
   );
   actions.appendChild(duplicate);
-  actions.appendChild(remove);
   actions.appendChild(front);
   actions.appendChild(back);
+  actions.appendChild(remove);
   body.appendChild(actions);
 }
 
@@ -4740,10 +5009,11 @@ function renderInspectorDesign(body, widget) {
     )
   );
   const background = el("div", "studio-inline");
+  const dashboardSurface = dashboardTheme().superficie;
   const backgroundValue =
     style.background && style.background !== "transparent"
       ? style.background
-      : "#04191F";
+      : dashboardSurface;
   background.appendChild(
     studioInput(backgroundValue, "color", (value) =>
       editSelectedWidget((item) => {
@@ -4758,7 +5028,7 @@ function renderInspectorDesign(body, widget) {
     studioCheckbox(style.background === "transparent", "Transparente", (checked) =>
       editSelectedWidget((item) => {
         item.style = item.style || {};
-        item.style.background = checked ? "transparent" : "#04191F";
+        item.style.background = checked ? "transparent" : dashboardTheme().superficie;
       })
     )
   );

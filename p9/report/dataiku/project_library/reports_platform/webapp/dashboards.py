@@ -186,6 +186,25 @@ def _color(value: Any, field: str) -> Optional[str]:
     return text.upper()
 
 
+def _validate_theme(value: Any) -> Optional[Dict[str, str]]:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, dict):
+        raise DashboardValidationError("'tema' debe ser un objeto.")
+    result: Dict[str, str] = {}
+    for key in ("fondo", "superficie", "texto", "acento"):
+        if key not in value:
+            continue
+        color = _color(value.get(key), "tema." + key)
+        if color == "transparent":
+            raise DashboardValidationError(
+                "El color de tema.{} debe tener formato #RRGGBB.".format(key)
+            )
+        if color:
+            result[key] = color
+    return result or None
+
+
 def _validate_style(style: Any, widget_id: str) -> Dict[str, Any]:
     if style in (None, ""):
         return {}
@@ -947,6 +966,11 @@ def validate_project_dashboard(
         result["insights"] = insights
     else:
         result.pop("insights", None)
+    theme = _validate_theme(payload.get("tema"))
+    if theme:
+        result["tema"] = theme
+    else:
+        result.pop("tema", None)
     result.pop("global_filters", None)
     result.pop("persisted", None)
     result.pop("reporte_id", None)
@@ -1056,6 +1080,11 @@ def validate_dashboard(
         result["insights"] = insights
     else:
         result.pop("insights", None)
+    theme = _validate_theme(payload.get("tema"))
+    if theme:
+        result["tema"] = theme
+    else:
+        result.pop("tema", None)
     result.pop("global_filters", None)
     result.pop("persisted", None)
     return result

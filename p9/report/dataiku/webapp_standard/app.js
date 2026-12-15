@@ -7000,7 +7000,6 @@ function enviosSetStatus() {
   const node = document.getElementById("envios-status");
   if (!node) return;
   const estado = enviosState.estado || {};
-  const glob = (enviosState.correos && enviosState.correos.global) || {};
   const autorizados = enviosState.autorizados || {};
   const keys = Object.keys(autorizados);
   const parts = [];
@@ -7011,7 +7010,6 @@ function enviosSetStatus() {
     parts.push("Sin PPT autorizado");
   }
   if (estado.desactualizado) parts.push("Presentación desactualizada");
-  if (glob.modo_prueba) parts.push("Modo prueba");
   node.textContent = parts.join(" · ");
 }
 
@@ -7074,7 +7072,6 @@ function applyEnviosRole() {
   const editor = isEditor();
   [
     "btn-envios-save",
-    "btn-envios-test",
     "btn-envios-send",
     "btn-envios-add-group",
   ].forEach((id) => {
@@ -7089,22 +7086,6 @@ function renderEnviosGlobal() {
   container.innerHTML = "";
   const glob = (enviosState.correos && enviosState.correos.global) || {};
   const editor = isEditor();
-
-  const mode = enviosField("Modo prueba", "checkbox", glob.modo_prueba);
-  mode.input.disabled = !editor;
-  mode.input.addEventListener("change", () => {
-    glob.modo_prueba = mode.input.checked;
-    enviosMarkDirty();
-  });
-  container.appendChild(mode.wrapper);
-
-  const test = enviosField("Correo de prueba", "email", glob.correo_prueba);
-  test.input.disabled = !editor;
-  test.input.addEventListener("input", () => {
-    glob.correo_prueba = test.input.value.trim();
-    enviosMarkDirty();
-  });
-  container.appendChild(test.wrapper);
 
   const sender = enviosField("Remitente", "email", glob.remitente);
   sender.input.disabled = !editor;
@@ -7342,12 +7323,6 @@ function renderEnviosGroup(group, index, editor) {
 
   card.appendChild(grid);
 
-  if (editor) {
-    const test = el("button", "btn btn--ghost btn--sm", "Enviar prueba");
-    test.type = "button";
-    test.addEventListener("click", () => sendEnviosTest(group.id));
-    card.appendChild(test);
-  }
   return card;
 }
 
@@ -7395,7 +7370,6 @@ function enviosBusy(busy) {
   enviosState.sending = busy;
   [
     "btn-envios-save",
-    "btn-envios-test",
     "btn-envios-send",
     "btn-envios-add-group",
   ].forEach((id) => {
@@ -7430,32 +7404,6 @@ async function saveEnvios(silent) {
   } catch (error) {
     showError(error.message);
     return false;
-  } finally {
-    enviosBusy(false);
-  }
-}
-
-async function sendEnviosTest(grupoId) {
-  if (!isEditor() || !enviosState.correos || enviosState.sending) return;
-  enviosBusy(true);
-  try {
-    const body = { correos: enviosState.correos };
-    if (grupoId) body.grupo_id = grupoId;
-    const data = await api("/api/correos/test", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(body),
-    });
-    const attachments = (data.adjuntos || []).length
-      ? ` Adjuntos: ${data.adjuntos.join(", ")}.`
-      : " Sin adjuntos.";
-    showModal({
-      title: "Prueba enviada",
-      body: `Se envió la prueba a: ${(data.to || []).join(", ")}.${attachments}`,
-      actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
-    });
-  } catch (error) {
-    showError(error.message);
   } finally {
     enviosBusy(false);
   }
@@ -7526,12 +7474,9 @@ async function sendEnvios() {
     showError("Activa al menos un grupo antes de enviar.");
     return;
   }
-  const global = enviosState.correos.global || {};
   const items = groups
     .map((group) => {
-      const destino = global.modo_prueba
-        ? `prueba → ${global.correo_prueba || "sin correo"}`
-        : (group.to || []).join(", ") || "sin destinatarios";
+      const destino = (group.to || []).join(", ") || "sin destinatarios";
       return `<li><strong>${escapeAttr(
         group.nombre || group.id
       )}</strong> · ${escapeAttr(group.audiencia || "general")} · ${escapeAttr(
@@ -7542,9 +7487,7 @@ async function sendEnvios() {
   showModal({
     title: "Confirmar envío",
     html: true,
-    body: `<p>Se enviarán ${groups.length} grupo(s).</p><ul>${items}</ul><p>${
-      global.modo_prueba ? "Modo prueba activo." : "Envío real."
-    }</p>`,
+    body: `<p>Se enviarán ${groups.length} grupo(s).</p><ul>${items}</ul><p>Envío real.</p>`,
     actions: [
       { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
       {
@@ -7564,8 +7507,6 @@ function bindEnviosShell() {
   if (nav) nav.addEventListener("click", () => openEnvios());
   const save = document.getElementById("btn-envios-save");
   if (save) save.addEventListener("click", () => saveEnvios());
-  const test = document.getElementById("btn-envios-test");
-  if (test) test.addEventListener("click", () => sendEnviosTest());
   const send = document.getElementById("btn-envios-send");
   if (send) send.addEventListener("click", () => sendEnvios());
   const add = document.getElementById("btn-envios-add-group");

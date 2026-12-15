@@ -164,8 +164,6 @@ def _as_artifacts(value: Any) -> List[str]:
 
 def _default_global() -> Dict[str, Any]:
     return {
-        "modo_prueba": True,
-        "correo_prueba": "",
         "remitente": "",
         "canal_correo": DEFAULT_CHANNEL,
         "link_viewer": "",
@@ -211,10 +209,6 @@ def default_correos(folder=None) -> Dict[str, Any]:
 def _normalize_global(raw: Any) -> Dict[str, Any]:
     source = raw if isinstance(raw, dict) else {}
     normalized = _default_global()
-    normalized["modo_prueba"] = _as_bool(
-        source.get("modo_prueba"), normalized["modo_prueba"]
-    )
-    normalized["correo_prueba"] = _text(source.get("correo_prueba"))
     normalized["remitente"] = _text(source.get("remitente"))
     normalized["canal_correo"] = _text(
         source.get("canal_correo"), DEFAULT_CHANNEL
@@ -300,7 +294,6 @@ def _validate_emails(label: str, values: List[str]) -> None:
 def validate_correos(payload: Any, folder=None) -> Dict[str, Any]:
     data = normalize_correos(payload, folder=folder)
     glob = data["global"]
-    _validate_emails("global.correo_prueba", _as_emails(glob.get("correo_prueba")))
     _validate_emails("global.remitente", _as_emails(glob.get("remitente")))
     groups = data.get("grupos") or []
     for group in groups:
@@ -372,20 +365,11 @@ def _select_groups(
     return groups
 
 
-def _destinations(data: Dict[str, Any], group: Dict[str, Any]):
-    glob = data.get("global") or {}
-    if _as_bool(glob.get("modo_prueba")):
-        to = _as_emails(glob.get("correo_prueba"))
-        if not to:
-            raise DeliveryValidationError(
-                "El modo prueba está activo y no hay 'correo_prueba' configurado."
-            )
-        return {"to": to, "cc": [], "bcc": [], "modo_prueba": True}
+def _destinations(group: Dict[str, Any]):
     return {
         "to": _as_emails(group.get("to")),
         "cc": _as_emails(group.get("cc")),
         "bcc": _as_emails(group.get("bcc")),
-        "modo_prueba": False,
     }
 
 
@@ -585,12 +569,6 @@ def send(
         else load_correos(folder=folder)
     )
     glob = data.get("global") or {}
-    modo_prueba = _as_bool(glob.get("modo_prueba"))
-    if modo_prueba and not _as_emails(glob.get("correo_prueba")):
-        raise DeliveryValidationError(
-            "El modo prueba está activo y no hay 'correo_prueba' configurado."
-        )
-
     groups = _select_groups(data, scenario, grupo_id)
     folder_obj = storage.get_folder(folder=folder)
     if not groups:
@@ -612,7 +590,7 @@ def send(
     results: List[Dict[str, Any]] = []
     for group in groups:
         label = group.get("nombre") or group.get("id")
-        destinations = _destinations(data, group)
+        destinations = _destinations(group)
         if not destinations["to"]:
             results.append(
                 {"grupo": label, "status": "sin_destinatarios"}
@@ -711,7 +689,6 @@ def send(
             "asunto": group.get("asunto") or DEFAULT_SUBJECT,
             "body": _body(glob, group, [item[0] for item in attachments]),
             "attachments": attachments,
-            "modo_prueba": destinations["modo_prueba"],
         }
         try:
             (mailer or _default_mailer)(message)
@@ -745,7 +722,6 @@ def send(
                 "adjuntos": [item[0] for item in attachments],
                 "omitidos": omitted,
                 "audiencia": group.get("audiencia"),
-                "modo_prueba": destinations["modo_prueba"],
             }
         )
         storage.append_audit(
@@ -755,111 +731,6 @@ def send(
             user=user,
             grupo=label,
             detail=",".join(item[0] for item in attachments),
-            modo_prueba=destinations["modo_prueba"],
         )
 
     return {"ok": True, "results": results}
-
-
-def send_test(
-    payload: Optional[Dict[str, Any]] = None,
-    grupo_id: Optional[str] = None,
-    user: Optional[str] = None,
-    folder=None,
-    mailer: Optional[Callable[[Dict[str, Any]], None]] = None,
-) -> Dict[str, Any]:
-    data = (
-        normalize_correos(payload, folder=folder)
-        if payload is not None
-        else load_correos(folder=folder)
-    )
-    glob = data.get("global") or {}
-    to = _as_emails(glob.get("correo_prueba"))
-    if not to:
-        raise DeliveryValidationError(
-            "Configure 'correo_prueba' antes de enviar una prueba."
-        )
-    _validate_emails("global.correo_prueba", to)
-    group = None
-    attachments: Optional[List[List[Any]]] = None
-    group_label = None
-    if grupo_id:
-        group = next(
-            (
-                item
-                for item in data.get("grupos") or []
-                if item.get("id") == grupo_id
-            ),
-            None,
-        )
-        if not group:
-            raise DeliveryValidationError(
-                "Grupo no encontrado: {}".format(grupo_id)
-            )
-        group_label = group.get("nombre") or group.get("id")
-        prepared: List[List[Any]] = []
-        for tipo in group.get("adjuntos") or []:
-            try:
-                content, name = _artifact_bytes(
-                    tipo,
-                    group.get("seccion_id"),
-                    folder=folder,
-                    audiencia=group.get("audiencia"),
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise DeliveryValidationError(
-                    "No se pudo preparar '{}': {}".format(tipo, exc)
-                ) from exc
-            prepared.append([name, content, _mimetype(name)])
-        total = sum(len(item[1]) for item in prepared)
-        if total > MAX_ATTACHMENT_BYTES:
-            raise DeliveryValidationError(
-                "Los adjuntos de la prueba exceden el límite de {} MB.".format(
-                    MAX_ATTACHMENT_BYTES // (1024 * 1024)
-                )
-            )
-        attachments = prepared
-    if group is not None:
-        subject = "[Prueba] {}".format(
-            group.get("asunto") or DEFAULT_SUBJECT
-        )
-        body = _body(glob, group, [item[0] for item in attachments or []])
-    else:
-        subject = "Prueba de envío - {}".format(DEFAULT_SUBJECT)
-        body = (
-            "<html><body><p>Este es un correo de prueba del panel de reportes."
-            "</p><p>La configuración de envíos funciona correctamente.</p>"
-            "</body></html>"
-        )
-    message = {
-        "canal_correo": glob.get("canal_correo") or DEFAULT_CHANNEL,
-        "project_key": _project_key(),
-        "remitente": _text(glob.get("remitente")),
-        "to": to,
-        "cc": [],
-        "bcc": [],
-        "asunto": subject,
-        "body": body,
-        "attachments": attachments,
-        "modo_prueba": True,
-    }
-    try:
-        (mailer or _default_mailer)(message)
-    except Exception as exc:  # noqa: BLE001
-        raise MailDeliveryError(str(exc)) from exc
-    folder_obj = storage.get_folder(folder=folder)
-    storage.append_audit(
-        folder_obj,
-        AUDIT_PATH,
-        "send_test",
-        user=user,
-        to=to,
-        grupo=group_label,
-    )
-    return {
-        "ok": True,
-        "status": "enviado",
-        "to": to,
-        "grupo": group_label,
-        "adjuntos": [item[0] for item in attachments or []],
-    }

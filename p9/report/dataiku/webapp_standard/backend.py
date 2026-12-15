@@ -31,7 +31,6 @@ Rutas:
     POST /api/deck/authorize       -> autorizar version (editor)
     GET  /api/correos              -> config de envios (editor)
     POST /api/correos              -> guardar config de envios (editor)
-    POST /api/correos/test         -> enviar correo de prueba (editor)
     GET  /api/export/<tipo>        -> generar PPT/Excel (editor)
     POST /api/send                 -> despachar version autorizada (editor)
     GET  /api/status/<rid>         -> estado de una seccion (editor)
@@ -1270,29 +1269,6 @@ def register_api_routes(app) -> None:
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "correos": data})
-
-    @app.post("/api/correos/test")
-    @require_editor
-    def test_correos():
-        body = request.get_json(silent=True) or {}
-        _, user = _current_role()
-        correos = body.get("correos")
-        if not isinstance(correos, dict):
-            if isinstance(body.get("global"), dict):
-                correos = {
-                    "global": body.get("global"),
-                    "grupos": body.get("grupos") or [],
-                }
-            else:
-                correos = None
-        grupo_id = body.get("grupo_id")
-        try:
-            result = deliveries.send_test(
-                correos, grupo_id=grupo_id, user=user
-            )
-        except Exception as exc:
-            return _handle_error(exc)
-        return jsonify(result)
 
     @app.get("/api/export/<tipo>")
     @require_editor

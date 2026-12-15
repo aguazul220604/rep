@@ -7,23 +7,16 @@ MAX_ERROR_LENGTH = 150
 S3_FOLDER_NAME = "S3_Bundle_Backup_Path"
 BUNDLE_TS_FORMAT = "%Y-%m-%d_%H%M%S"
 
-NEW_FLOW_HOST_MAP = {
-    # PROD-1
-    'sd-7u15-eilw': ('PROD-1', 'DKUF'),
-    'sd-mn7t-ccgf': ('PROD-1', 'RISP'),
-    'sd-yslj-ri55': ('PROD-1', 'SEGP'),
-    # UAT
-    'sd-9r2x-8twu': ('UAT', 'BUAU'),
-    'sd-fkub-coxa': ('UAT', 'DKUU'),
-    'sd-2edj-g004': ('UAT', 'RISU'),
+TARGET_SERVERS = {
     'sd-4c64-tuzr': ('UAT', 'SEGU'),
-    'sd-zqo7-s06c': ('UAT', 'DKUD'),
+    'sd-2edj-g004': ('UAT', 'RISU'),
+    'sd-fkub-coxa': ('UAT', 'DKUU'),
 }
 
 
 def detect_server():
     hostname = socket.gethostname().lower()
-    for ident, (env, nickname) in NEW_FLOW_HOST_MAP.items():
+    for ident, (env, nickname) in TARGET_SERVERS.items():
         if ident.lower() in hostname:
             return env, nickname, hostname
     raise RuntimeError(f"Hostname not recognized: {hostname}")

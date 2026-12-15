@@ -7623,7 +7623,7 @@ function bindShell() {
   const studioClose = document.getElementById("studio-close");
   if (studioClose) studioClose.addEventListener("click", () => closeStudio());
   const studioSave = document.getElementById("studio-save");
-  if (studioSave) studioSave.addEventListener("click", () => saveDashboard(true));
+  if (studioSave) studioSave.addEventListener("click", () => saveDashboard(false));
   const studioUndo = document.getElementById("studio-undo");
   if (studioUndo) studioUndo.addEventListener("click", dashUndo);
   const studioRedo = document.getElementById("studio-redo");

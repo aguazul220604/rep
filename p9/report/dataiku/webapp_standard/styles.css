@@ -880,7 +880,7 @@ body:not(.is-editor) #view-slides {
 .explorer-layout {
   --explorer-height: clamp(440px, 62vh, 720px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 230px;
+  grid-template-columns: 230px minmax(0, 1fr);
   gap: var(--s4);
   align-items: stretch;
 }

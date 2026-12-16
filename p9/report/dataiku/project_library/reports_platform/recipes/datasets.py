@@ -57,7 +57,7 @@ def require_columns(
         )
 
 
-def _dataset(dataset_id: str):
+def _dataset(dataset_id: str, ignore_flow: bool = False):
     if not dataset_id:
         raise FlowDataError("El identificador del dataset es obligatorio.")
     try:
@@ -67,12 +67,12 @@ def _dataset(dataset_id: str):
             "Dataiku no esta disponible. Las funciones de lectura/escritura "
             "solo pueden usarse dentro de una receta de DSS."
         ) from exc
-    return dataiku.Dataset(dataset_id)
+    return dataiku.Dataset(dataset_id, ignore_flow=ignore_flow)
 
 
-def read_dataset(dataset_id: str) -> pd.DataFrame:
+def read_dataset(dataset_id: str, ignore_flow: bool = False) -> pd.DataFrame:
     """Lee un dataset de DSS como DataFrame."""
-    return _dataset(dataset_id).get_dataframe()
+    return _dataset(dataset_id, ignore_flow=ignore_flow).get_dataframe()
 
 
 def write_dataset(dataset_id: str, frame: pd.DataFrame) -> None:

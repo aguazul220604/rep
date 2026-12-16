@@ -269,7 +269,7 @@ def run_ingesta(rid: str, folder=None) -> Dict[str, Any]:
     metadata: Dict[str, Any] = {}
     try:
         try:
-            raw_frame = datasets.read_dataset(dataset_name)
+            raw_frame = datasets.read_dataset(dataset_name, ignore_flow=True)
         except Exception as exc:
             raise DataValidationError(
                 "No se pudo leer el dataset '{}' de Data Gate: {}".format(

@@ -185,6 +185,7 @@ def _default_group(index: int, scenario: str, nombre: str, adjuntos: List[str]):
         "adjuntos": adjuntos,
         "link_viewer": True,
         "asunto": DEFAULT_SUBJECT,
+        "cuerpo": "",
         "activo": False,
         "updated_by": None,
         "updated_at": None,
@@ -256,6 +257,7 @@ def _normalize_group(
         "adjuntos": adjuntos,
         "link_viewer": _as_bool(source.get("link_viewer"), True),
         "asunto": _text(source.get("asunto"), DEFAULT_SUBJECT),
+        "cuerpo": _text(source.get("cuerpo")),
         "activo": _as_bool(source.get("activo"), False),
         "updated_by": source.get("updated_by"),
         "updated_at": source.get("updated_at"),
@@ -474,13 +476,21 @@ def _body(glob: Dict[str, Any], group: Dict[str, Any], attachments: List[str]) -
     greeting = group.get("nombre") or DEFAULT_SUBJECT
     parts = [
         "<p>{}</p>".format(escape(str(greeting))),
-        "<p>Se adjunta la siguiente información:</p>",
-        "<ul>{}</ul>".format(
-            "".join(
-                "<li>{}</li>".format(escape(name)) for name in attachments
-            )
-        ),
     ]
+    cuerpo = _text(group.get("cuerpo"))
+    if cuerpo:
+        escaped = escape(cuerpo).replace("\r\n", "\n").replace("\n", "<br>")
+        parts.append("<p>{}</p>".format(escaped))
+    parts.extend(
+        [
+            "<p>Se adjunta la siguiente información:</p>",
+            "<ul>{}</ul>".format(
+                "".join(
+                    "<li>{}</li>".format(escape(name)) for name in attachments
+                )
+            ),
+        ]
+    )
     link = glob.get("link_viewer")
     if group.get("link_viewer") and link:
         parts.append(

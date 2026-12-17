@@ -7499,11 +7499,11 @@ function enviosField(label, type, value) {
   return { wrapper, input };
 }
 
-function enviosTextarea(label, value) {
+function enviosTextarea(label, value, rows) {
   const wrapper = el("label", "envios-field envios-field--wide");
   wrapper.appendChild(el("span", "envios-field-label", label));
   const area = document.createElement("textarea");
-  area.rows = 2;
+  area.rows = rows || 2;
   area.value = Array.isArray(value) ? value.join(", ") : value || "";
   wrapper.appendChild(area);
   return { wrapper, area };
@@ -7745,6 +7745,15 @@ function renderEnviosGroup(group, index, editor) {
   });
   grid.appendChild(subject.wrapper);
 
+  const body = enviosTextarea("Cuerpo del correo", group.cuerpo, 4);
+  body.area.disabled = !editor;
+  body.area.placeholder = "Texto opcional que se incluirá en el cuerpo del correo";
+  body.area.addEventListener("input", () => {
+    group.cuerpo = body.area.value;
+    enviosMarkDirty();
+  });
+  grid.appendChild(body.wrapper);
+
   [
     ["to", "Para (to)"],
     ["cc", "Copia (cc)"],
@@ -7898,6 +7907,7 @@ function addEnviosGroup() {
     adjuntos,
     link_viewer: true,
     asunto: "Reporte de Incidentes",
+    cuerpo: "",
     activo: false,
   });
   enviosMarkDirty();

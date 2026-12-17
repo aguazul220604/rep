@@ -2384,6 +2384,19 @@ body.studio-open {
   background: var(--c-azul-claro);
 }
 
+.studio-mode-static {
+  display: none;
+  align-items: center;
+  border: 1px solid var(--rule-strong);
+  background: var(--c-azul-claro);
+  color: var(--c-blanco);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: var(--s2) var(--s3);
+}
+
 .studio-title strong {
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -2759,6 +2772,14 @@ body.studio-open {
 
 .studio-overlay.is-readonly .studio-top-actions {
   display: none;
+}
+
+.studio-overlay.is-readonly .studio-mode {
+  display: none;
+}
+
+.studio-overlay.is-readonly .studio-mode-static {
+  display: inline-flex;
 }
 
 .widget-static-title {

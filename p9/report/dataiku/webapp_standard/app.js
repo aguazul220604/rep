@@ -3217,6 +3217,7 @@ function applyStudioMode() {
 }
 
 async function enterStudioSlidesMode() {
+  if (!isEditor()) return false;
   if (!window.SlidesStudio || typeof window.SlidesStudio.open !== "function") {
     showError("El editor de diapositivas no está disponible.");
     return false;

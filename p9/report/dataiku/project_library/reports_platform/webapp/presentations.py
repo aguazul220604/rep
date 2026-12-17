@@ -842,8 +842,12 @@ def _validate_slides_slide(
         )
         for position, item in enumerate(elementos)
     ]
+    raw_page = slide.get("page_id")
+    page_id = str(raw_page).strip()[:80] if raw_page not in (None, "") else None
     return {
         "id": slide_id,
+        "nombre": str(slide.get("nombre") or "").strip()[:80],
+        "page_id": page_id or None,
         "notas": str(slide.get("notas") or ""),
         "tags": tags,
         "fondo": _hex(slide.get("fondo"), "fondo") or "#FFFFFF",
@@ -1021,6 +1025,48 @@ def read_slides_version(name: str, folder=None) -> bytes:
     return storage.read_bytes(folder_obj, slides_version_path(safe))
 
 
+def _widget_audiencias(widget: Optional[Dict[str, Any]]) -> List[str]:
+    raw = widget.get("audiencias") if isinstance(widget, dict) else None
+    if not isinstance(raw, list):
+        return []
+    result: List[str] = []
+    for item in raw:
+        tag = str(item or "").strip()[:60]
+        if tag and tag not in result:
+            result.append(tag)
+    return result
+
+
+def _slide_widget_ids(slide: Dict[str, Any]) -> List[str]:
+    result: List[str] = []
+    for element in slide.get("elementos") or []:
+        if not isinstance(element, dict):
+            continue
+        if str(element.get("tipo") or "").strip().lower() != "widget":
+            continue
+        widget_id = str(element.get("widget_id") or "").strip()
+        if widget_id and widget_id not in result:
+            result.append(widget_id)
+    return result
+
+
+def slides_tags(deck: Dict[str, Any], folder=None) -> List[str]:
+    widgets = _slides_widget_map(folder=folder)
+    tags: List[str] = []
+    for slide in deck.get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        for tag in slide.get("tags") or []:
+            text = str(tag or "").strip()[:60]
+            if text and text not in tags:
+                tags.append(text)
+        for widget_id in _slide_widget_ids(slide):
+            for tag in _widget_audiencias(widgets.get(widget_id)):
+                if tag not in tags:
+                    tags.append(tag)
+    return tags
+
+
 def generate_slides(user: Optional[str] = None, folder=None) -> Dict[str, Any]:
     deck = load_slides_deck(folder=folder)
     slides = deck.get("slides") or []
@@ -1031,11 +1077,7 @@ def generate_slides(user: Optional[str] = None, folder=None) -> Dict[str, Any]:
     deck = validate_slides_deck(deck, folder=folder)
     general = build_slides_pptx(deck, tags=None, folder=folder)
     general_name = _save_slides_version(general, "general", folder=folder)
-    tags: List[str] = []
-    for slide in slides:
-        for tag in slide.get("tags") or []:
-            if tag and tag not in tags:
-                tags.append(tag)
+    tags = slides_tags(deck, folder=folder)
     versions = {"general": general_name}
     sizes = {"general": len(general)}
     for tag in tags:
@@ -1906,25 +1948,64 @@ def _render_slides_element(slide, element, folder, dark: bool) -> None:
         _placeholder(slide, element, "Elemento no soportado.")
 
 
+def _slides_elements_for_audience(
+    data: Dict[str, Any],
+    selected: set,
+    widgets: Dict[str, Dict[str, Any]],
+) -> Tuple[bool, List[Dict[str, Any]]]:
+    elements = [
+        item for item in (data.get("elementos") or []) if isinstance(item, dict)
+    ]
+    if selected is None:
+        return True, elements
+    current = {
+        str(tag or "").strip()
+        for tag in (data.get("tags") or [])
+        if str(tag or "").strip()
+    }
+    if current.intersection(selected):
+        return True, elements
+    matching_widgets = set()
+    for element in elements:
+        if str(element.get("tipo") or "").strip().lower() != "widget":
+            continue
+        widget_id = str(element.get("widget_id") or "").strip()
+        audiencias = set(_widget_audiencias(widgets.get(widget_id)))
+        if audiencias.intersection(selected):
+            matching_widgets.add(widget_id)
+    if not matching_widgets:
+        return False, []
+    visible: List[Dict[str, Any]] = []
+    for element in elements:
+        if str(element.get("tipo") or "").strip().lower() != "widget":
+            visible.append(element)
+            continue
+        widget_id = str(element.get("widget_id") or "").strip()
+        if widget_id in matching_widgets:
+            visible.append(element)
+    return True, visible
+
+
 def build_slides_pptx(
     deck: Dict[str, Any], tags=None, folder=None
 ) -> bytes:
     prs, blank = _new_presentation(deck)
     selected = set(tags) if tags else None
+    widgets = (
+        _slides_widget_map(folder=folder) if selected is not None else {}
+    )
     added = 0
     for data in deck.get("slides") or []:
         if not isinstance(data, dict):
             continue
-        if selected is not None:
-            current = set(data.get("tags") or [])
-            if not current.intersection(selected):
-                continue
+        include, elements = _slides_elements_for_audience(
+            data, selected, widgets
+        )
+        if not include:
+            continue
         slide = prs.slides.add_slide(blank)
         added += 1
         _set_background(slide, data.get("fondo") or "#FFFFFF")
-        elements = [
-            item for item in (data.get("elementos") or []) if isinstance(item, dict)
-        ]
         for element in sorted(elements, key=lambda item: item.get("z") or 0):
             _render_slides_element(slide, element, folder, False)
         if data.get("notas"):

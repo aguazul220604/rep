@@ -15,6 +15,7 @@ STATIC_WIDGET_TYPES = set(config.DASHBOARD_STATIC_WIDGET_TYPES)
 DATA_WIDGET_TYPES = {"chart", "kpi", "table", "insights"}
 MAX_WIDGET_HEIGHT = 40
 MAX_TEXT_LENGTH = 4000
+MAX_AUDIENCIA_LENGTH = 60
 ALIGNMENTS = {"left", "center", "right", "justify"}
 
 
@@ -282,6 +283,24 @@ def _validate_formato(formato: Any, widget_id: str) -> Dict[str, Any]:
     return result
 
 
+def _audiencias(value: Any, widget_id: str) -> List[str]:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list):
+        raise DashboardValidationError(
+            "Las audiencias del widget {} deben ser una lista.".format(widget_id)
+        )
+    result: List[str] = []
+    for raw in value:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        text = text[:MAX_AUDIENCIA_LENGTH]
+        if text not in result:
+            result.append(text)
+    return result
+
+
 def _validate_widget(
     widget: Any, index: int, seen: set, columns: Optional[List[str]] = None
 ) -> Dict[str, Any]:
@@ -318,6 +337,9 @@ def _validate_widget(
     formato = _validate_formato(widget.get("formato"), widget_id)
     if formato:
         normalized["formato"] = formato
+    audiencias = _audiencias(widget.get("audiencias"), widget_id)
+    if audiencias:
+        normalized["audiencias"] = audiencias
     if "z" in widget:
         normalized["z"] = _as_int(widget.get("z"), "z", 0, 999, 0)
     if "locked" in widget:

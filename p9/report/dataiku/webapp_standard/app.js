@@ -35,6 +35,7 @@ const dashState = {
   renderToken: 0,
   activePageId: null,
   studioOpen: false,
+  studioMode: "dashboard",
   selectedWidgetId: null,
   inspectorTab: "datos",
   history: [],
@@ -1061,21 +1062,15 @@ function escapeAttr(value) {
 function showView(name) {
   if (!isEditor() && name !== "dashboard") return;
   const dashboardView = document.getElementById("view-dashboard");
-  const deckView = document.getElementById("view-presentacion");
   const enviosView = document.getElementById("view-envios");
-  const slidesView = document.getElementById("view-slides");
   if (dashboardView) dashboardView.hidden = name !== "dashboard";
-  if (deckView) deckView.hidden = name !== "presentacion";
   if (enviosView) enviosView.hidden = name !== "envios";
-  if (slidesView) slidesView.hidden = name !== "slides";
   if (name !== "dashboard") stopDashboardRefresh();
   document.querySelectorAll(".sidebar-nav .nav-item").forEach((button) => {
     const nav = button.dataset.nav;
-    let active = false;
-    if (name === "dashboard") active = nav === "dashboard";
-    else if (name === "presentacion") active = nav === "diapositivas";
-    else if (name === "slides") active = nav === "slides";
-    else if (name === "envios") active = nav === "envios";
+    const active =
+      (name === "dashboard" && nav === "dashboard") ||
+      (name === "envios" && nav === "envios");
     button.classList.toggle("nav-item--active", active);
   });
   state.view = name;
@@ -1119,6 +1114,35 @@ function isDataWidget(widget) {
     widget &&
     ["chart", "kpi", "table", "insights"].indexOf(widget.tipo) >= 0
   );
+}
+
+function isPublishableWidget(widget) {
+  return (
+    widget && ["chart", "kpi", "table"].indexOf(widget.tipo) >= 0
+  );
+}
+
+function widgetAudiencias(widget) {
+  if (!widget || !Array.isArray(widget.audiencias)) return [];
+  return widget.audiencias.filter((tag) => String(tag || "").trim());
+}
+
+function audienceCatalog() {
+  const seen = {};
+  dashboardWidgets().forEach((widget) => {
+    widgetAudiencias(widget).forEach((tag) => {
+      seen[tag] = true;
+    });
+  });
+  if (
+    window.SlidesStudio &&
+    typeof window.SlidesStudio.audiencias === "function"
+  ) {
+    window.SlidesStudio.audiencias().forEach((tag) => {
+      if (tag) seen[tag] = true;
+    });
+  }
+  return Object.keys(seen).sort((a, b) => a.localeCompare(b));
 }
 
 function uniqueWidgetId() {
@@ -2597,7 +2621,9 @@ function nextGridPosition(widgets, width, height) {
 function markDirty() {
   dashState.dirty = true;
   const studioSave = document.getElementById("studio-save");
-  if (studioSave) studioSave.classList.add("is-dirty");
+  if (studioSave && dashState.studioMode === "dashboard") {
+    studioSave.classList.add("is-dirty");
+  }
 }
 
 async function saveDashboard(silent) {
@@ -2619,6 +2645,7 @@ async function saveDashboard(silent) {
     await loadDashboardFilters();
     renderCrossFilterChips();
     renderSchemaWarning();
+    updateStudioSaveState();
     if (dashState.studioOpen) {
       renderStudioPages();
       await renderStudioWidgets();
@@ -2973,7 +3000,7 @@ function duplicateWidget(id) {
   renderStudioInspector();
 }
 
-function deleteWidget(id) {
+function removeWidget(id) {
   const widgets = dashboardWidgets();
   const index = widgets.findIndex((widget) => widget.id === id);
   if (index < 0) return;
@@ -2986,6 +3013,33 @@ function deleteWidget(id) {
   markDirty();
   renderWidgets();
   renderStudioInspector();
+}
+
+function deleteWidget(id) {
+  const usage =
+    window.SlidesStudio &&
+    typeof window.SlidesStudio.widgetUsage === "function"
+      ? window.SlidesStudio.widgetUsage(id)
+      : 0;
+  if (usage > 0) {
+    showModal({
+      title: "Widget usado en diapositivas",
+      body: `Este widget se usa en ${usage} elemento(s) de diapositivas. Al eliminarlo, esas referencias se quitarán al guardar la presentación.`,
+      actions: [
+        { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+        {
+          label: "Eliminar",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            removeWidget(id);
+          },
+        },
+      ],
+    });
+    return;
+  }
+  removeWidget(id);
 }
 
 /* --------------------------------------------------------- Dashboard Studio */
@@ -3073,6 +3127,7 @@ function openStudio() {
   applyDashboardTheme();
   activePage();
   dashState.studioOpen = true;
+  dashState.studioMode = "dashboard";
   dashState.selectedWidgetId = null;
   dashState.inspectorTab = "datos";
   dashState.history = [];
@@ -3102,6 +3157,136 @@ function openStudio() {
   renderStudioWidgets();
   renderStudioInspector();
   updateUndoButtons();
+  applyStudioMode();
+}
+
+function studioSlidesDirty() {
+  return Boolean(
+    window.SlidesStudio &&
+      typeof window.SlidesStudio.isDirty === "function" &&
+      window.SlidesStudio.isDirty()
+  );
+}
+
+function studioHasUnsaved() {
+  return Boolean(dashState.dirty) || studioSlidesDirty();
+}
+
+function updateStudioSaveState() {
+  const save = document.getElementById("studio-save");
+  if (!save) return;
+  const dirty =
+    dashState.studioMode === "slides"
+      ? studioSlidesDirty()
+      : Boolean(dashState.dirty);
+  save.classList.toggle("is-dirty", dirty);
+}
+
+function applyStudioMode() {
+  const slidesMode = dashState.studioMode === "slides";
+  const body = document.getElementById("studio-body");
+  const slidesBody = document.getElementById("studio-slides-body");
+  const pages = document.getElementById("studio-pages");
+  if (body) body.hidden = slidesMode;
+  if (slidesBody) slidesBody.hidden = !slidesMode;
+  if (pages) pages.hidden = slidesMode;
+  ["studio-undo", "studio-redo", "studio-preview"].forEach((id) => {
+    const button = document.getElementById(id);
+    if (button) button.hidden = slidesMode;
+  });
+  document.querySelectorAll("[data-studio-mode]").forEach((button) => {
+    const active = button.dataset.studioMode === dashState.studioMode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  const overlay = document.getElementById("studio-overlay");
+  if (overlay) {
+    overlay.classList.toggle("studio-mode-slides", slidesMode);
+  }
+  updateStudioSaveState();
+  if (slidesMode) {
+    requestAnimationFrame(() => {
+      if (
+        window.SlidesStudio &&
+        typeof window.SlidesStudio.resize === "function"
+      ) {
+        window.SlidesStudio.resize();
+      }
+    });
+  }
+}
+
+async function enterStudioSlidesMode() {
+  if (!window.SlidesStudio || typeof window.SlidesStudio.open !== "function") {
+    showError("El editor de diapositivas no está disponible.");
+    return false;
+  }
+  dashState.studioMode = "slides";
+  applyStudioMode();
+  try {
+    const loaded =
+      typeof window.SlidesStudio.isLoaded === "function" &&
+      window.SlidesStudio.isLoaded();
+    if (loaded) {
+      window.SlidesStudio.refreshDashboard(dashState.dashboard);
+    } else {
+      await window.SlidesStudio.open();
+    }
+    applyStudioMode();
+    return true;
+  } catch (error) {
+    dashState.studioMode = "dashboard";
+    applyStudioMode();
+    renderStudioWidgets();
+    renderStudioInspector();
+    showError(error.message);
+    return false;
+  }
+}
+
+function switchStudioMode(mode) {
+  if (!dashState.studioOpen || !isEditor()) return;
+  if (mode === dashState.studioMode) return;
+  if (mode === "slides") {
+    if (dashState.dirty) {
+      showModal({
+        title: "Guarda el dashboard antes de continuar",
+        body: "Las diapositivas se validan contra el dashboard guardado. Guarda los cambios para continuar.",
+        actions: [
+          { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+          {
+            label: "Guardar y continuar",
+            className: "btn--danger",
+            onClick: () => {
+              closeModal();
+              saveDashboard(true).then((ok) => {
+                if (ok) enterStudioSlidesMode();
+              });
+            },
+          },
+        ],
+      });
+      return;
+    }
+    enterStudioSlidesMode();
+    return;
+  }
+  dashState.studioMode = "dashboard";
+  applyStudioMode();
+  renderStudioWidgets();
+  renderStudioInspector();
+}
+
+async function saveStudioAll() {
+  let ok = true;
+  if (dashState.dirty) {
+    ok = await saveDashboard(true);
+  }
+  if (!ok) return false;
+  if (studioSlidesDirty() && window.SlidesStudio) {
+    ok = await window.SlidesStudio.save(false);
+  }
+  return Boolean(ok);
 }
 
 function renderStudioDatasetPicker() {
@@ -3133,10 +3318,10 @@ function renderStudioDatasetPicker() {
 
 function closeStudio(force) {
   if (!isEditor()) return;
-  if (!force && dashState.dirty) {
+  if (!force && studioHasUnsaved()) {
     showModal({
       title: "Cambios sin guardar",
-      body: "Hay cambios en el dashboard que aún no se han guardado.",
+      body: "Hay cambios en el Studio que aún no se han guardado.",
       actions: [
         { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
         {
@@ -3152,7 +3337,7 @@ function closeStudio(force) {
           className: "btn--danger",
           onClick: () => {
             closeModal();
-            saveDashboard(true).then((ok) => {
+            saveStudioAll().then((ok) => {
               if (ok) finishStudioClose();
             });
           },
@@ -3166,13 +3351,21 @@ function closeStudio(force) {
 
 function finishStudioClose() {
   if (!isEditor()) return;
+  if (window.SlidesStudio && typeof window.SlidesStudio.close === "function") {
+    window.SlidesStudio.close();
+  }
   dashState.studioOpen = false;
+  dashState.studioMode = "dashboard";
   dashState.selectedWidgetId = null;
   const overlay = document.getElementById("studio-overlay");
   if (overlay) {
     overlay.hidden = true;
-    overlay.classList.remove("is-preview", "is-readonly");
+    overlay.classList.remove("is-preview", "is-readonly", "studio-mode-slides");
   }
+  const body = document.getElementById("studio-body");
+  const slidesBody = document.getElementById("studio-slides-body");
+  if (body) body.hidden = false;
+  if (slidesBody) slidesBody.hidden = true;
   const preview = document.getElementById("studio-preview");
   if (preview) preview.textContent = "Vista previa";
   document.body.classList.remove("studio-open");
@@ -4483,6 +4676,9 @@ function renderStudioInspectorTabs(container, widget) {
         ["formato", "Formato"],
       ]
     : [["diseno", "Diseño"]];
+  if (isPublishableWidget(widget)) {
+    tabs.push(["publicacion", "Publicación"]);
+  }
   if (!tabs.some(([id]) => id === dashState.inspectorTab)) {
     dashState.inspectorTab = tabs[0][0];
   }
@@ -4496,6 +4692,83 @@ function renderStudioInspectorTabs(container, widget) {
     });
     container.appendChild(button);
   });
+}
+
+function renderInspectorPublicacion(body, widget) {
+  const page = activePage();
+  const pageName = (page && (page.titulo || page.id)) || "—";
+  body.appendChild(
+    el(
+      "p",
+      "studio-hint",
+      `Este widget vive en la hoja "${pageName}". Las diapositivas se construyen por hoja; la audiencia define en qué PPT aparece.`
+    )
+  );
+  const selected = widgetAudiencias(widget);
+  const catalog = audienceCatalog();
+  const toggles = el("div", "studio-audiencias");
+  if (!catalog.length) {
+    toggles.appendChild(
+      el("p", "studio-hint", "Aún no existen audiencias. Crea la primera abajo.")
+    );
+  }
+  catalog.forEach((tag) => {
+    const active = selected.indexOf(tag) >= 0;
+    const chip = el(
+      "button",
+      "studio-audiencia" + (active ? " is-active" : ""),
+      tag
+    );
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", String(active));
+    chip.addEventListener("click", () => {
+      editSelectedWidget((item) => {
+        const current = Array.isArray(item.audiencias)
+          ? item.audiencias.slice()
+          : [];
+        const index = current.indexOf(tag);
+        if (index >= 0) current.splice(index, 1);
+        else current.push(tag);
+        if (current.length) item.audiencias = current;
+        else delete item.audiencias;
+      });
+    });
+    toggles.appendChild(chip);
+  });
+  body.appendChild(studioRow("Audiencias", toggles));
+  const input = studioInput("", "text", () => {});
+  input.placeholder = "Nueva audiencia (Enter)";
+  const addAudience = () => {
+    const clean = String(input.value || "").trim();
+    if (!clean) return;
+    editSelectedWidget((item) => {
+      const current = Array.isArray(item.audiencias)
+        ? item.audiencias.slice()
+        : [];
+      if (current.indexOf(clean) < 0) current.push(clean);
+      item.audiencias = current;
+    });
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addAudience();
+    }
+  });
+  body.appendChild(studioRow("Agregar audiencia", input));
+  const addButton = el(
+    "button",
+    "btn btn--ghost btn--sm",
+    "Añadir audiencia"
+  );
+  addButton.type = "button";
+  addButton.addEventListener("click", addAudience);
+  body.appendChild(addButton);
+  if (selected.length) {
+    body.appendChild(
+      el("p", "studio-hint", `Seleccionadas: ${selected.join(", ")}`)
+    );
+  }
 }
 
 function renderStudioInspector() {
@@ -4516,6 +4789,8 @@ function renderStudioInspector() {
     renderInspectorData(body, widget);
   } else if (dashState.inspectorTab === "diseno") {
     renderInspectorDesign(body, widget);
+  } else if (dashState.inspectorTab === "publicacion") {
+    renderInspectorPublicacion(body, widget);
   } else {
     renderInspectorFormat(body, widget);
   }
@@ -5466,1963 +5741,6 @@ function renderInspectorFormat(body, widget) {
   }
 }
 
-/* ------------------------------------------------------------ Presentación */
-const EMU_PER_STAGE_PX = 9525;
-const DECK_STAGE_W = 1280;
-const DECK_STAGE_H = 720;
-const DECK_MIN_W = 180000;
-const DECK_MIN_H = 120000;
-
-const deckState = {
-  deck: null,
-  estado: null,
-  screens: [],
-  tab: "general",
-  index: 0,
-  selectedId: null,
-  zoom: 1,
-  scale: 1,
-  dirty: false,
-  dashboards: {},
-  history: [],
-  future: [],
-  presenting: false,
-  savedIndex: null,
-  pendingImage: null,
-  paletteWidgets: [],
-  paletteToken: 0,
-  renderToken: 0,
-};
-
-async function openPresentation() {
-  if (!isEditor()) return;
-  showView("presentacion");
-  try {
-    const data = await api("/api/deck");
-    deckState.deck = data.deck;
-    deckState.estado = data.estado || {};
-    deckState.screens = deckScreens();
-    deckState.tab = "general";
-    deckState.index = 0;
-    deckState.selectedId = null;
-    deckState.zoom = 1;
-    deckState.dirty = false;
-    deckState.history = [];
-    deckState.future = [];
-    deckState.dashboards = {};
-    renderDeck();
-  } catch (error) {
-    showError(error.message);
-    showView("dashboard");
-  }
-}
-
-function deckScreens() {
-  const deck = deckState.deck;
-  if (!deck) return [];
-  const screens = [{ kind: "portada", label: "Portada" }];
-  (deck.secciones || []).forEach((section, si) => {
-    screens.push({
-      kind: "divider",
-      si,
-      label: section.nombre || section.seccion_id,
-    });
-    (section.slides || []).forEach((slide, li) => {
-      screens.push({
-        kind: "slide",
-        si,
-        li,
-        label: slide.titulo || `Diapositiva ${li + 1}`,
-      });
-    });
-  });
-  return screens;
-}
-
-function currentScreen() {
-  return deckState.screens[deckState.index] || null;
-}
-
-function deckSectionId(si) {
-  if (si === undefined || si === null || !deckState.deck) return null;
-  const section = (deckState.deck.secciones || [])[si];
-  return section ? section.seccion_id : null;
-}
-
-function deckScopeIndices() {
-  const screens = deckState.screens || [];
-  if (deckState.tab === "general") {
-    return screens.map((_, index) => index);
-  }
-  return screens
-    .map((screen, index) => ({ screen, index }))
-    .filter(({ screen }) => deckSectionId(screen.si) === deckState.tab)
-    .map(({ index }) => index);
-}
-
-function deckScope() {
-  return deckScopeIndices();
-}
-
-function deckContentEditable() {
-  return isEditor() && !deckState.presenting && deckState.tab !== "general";
-}
-
-function deckSetTab(tab) {
-  if (!deckState.deck) return;
-  deckState.tab = tab;
-  deckState.selectedId = null;
-  let scope = deckScope();
-  if (!scope.length) {
-    deckState.tab = "general";
-    scope = deckScope();
-  }
-  if (deckState.tab !== "general") {
-    const firstSlide = scope.find(
-      (index) => deckState.screens[index] && deckState.screens[index].kind === "slide"
-    );
-    deckState.index = firstSlide !== undefined ? firstSlide : scope[0] || 0;
-  } else {
-    deckState.index = scope[0] || 0;
-  }
-  renderDeck();
-}
-
-function deckOrderEditable() {
-  return isEditor() && !deckState.presenting;
-}
-
-function deckHasTransferType(event, type) {
-  const types = event.dataTransfer && event.dataTransfer.types;
-  if (!types) return false;
-  return Array.prototype.indexOf.call(types, type) !== -1;
-}
-
-function deckMoveSection(from, to) {
-  if (!deckOrderEditable()) return;
-  const sections = (deckState.deck && deckState.deck.secciones) || [];
-  if (
-    from === to ||
-    from < 0 ||
-    to < 0 ||
-    from >= sections.length ||
-    to >= sections.length
-  ) {
-    return;
-  }
-  const moved = sections[from];
-  deckPushHistory();
-  sections.splice(from, 1);
-  sections.splice(to, 0, moved);
-  deckState.screens = deckScreens();
-  const target = deckState.screens.findIndex(
-    (screen) =>
-      screen.kind === "divider" &&
-      deckSectionId(screen.si) === moved.seccion_id
-  );
-  deckState.index = target >= 0 ? target : 0;
-  deckState.selectedId = null;
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckMoveSlide(si, from, to) {
-  if (!deckOrderEditable()) return;
-  const section = ((deckState.deck && deckState.deck.secciones) || [])[si];
-  if (!section || !Array.isArray(section.slides)) return;
-  const slides = section.slides;
-  if (
-    from === to ||
-    from < 0 ||
-    to < 0 ||
-    from >= slides.length ||
-    to >= slides.length
-  ) {
-    return;
-  }
-  deckPushHistory();
-  const [moved] = slides.splice(from, 1);
-  slides.splice(to, 0, moved);
-  deckState.screens = deckScreens();
-  const target = deckState.screens.findIndex(
-    (screen) => screen.kind === "slide" && screen.si === si && screen.li === to
-  );
-  if (target >= 0) deckState.index = target;
-  deckState.selectedId = null;
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckDeleteSlide(si, li) {
-  if (!deckContentEditable()) return;
-  const section = ((deckState.deck && deckState.deck.secciones) || [])[si];
-  if (!section || !Array.isArray(section.slides)) return;
-  if (li < 0 || li >= section.slides.length) return;
-  deckPushHistory();
-  section.slides.splice(li, 1);
-  deckState.screens = deckScreens();
-  const target = deckState.screens.findIndex(
-    (screen) => screen.kind === "divider" && screen.si === si
-  );
-  deckState.index = target >= 0 ? target : 0;
-  deckState.selectedId = null;
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckConfirmDeleteCurrentSlide() {
-  const screen = currentScreen();
-  if (!screen || screen.kind !== "slide") return;
-  const section = ((deckState.deck && deckState.deck.secciones) || [])[screen.si];
-  const slide = section && section.slides ? section.slides[screen.li] : null;
-  if (!slide) return;
-  showModal({
-    title: "Eliminar diapositiva",
-    body: `¿Eliminar "${slide.titulo || "esta diapositiva"}"?`,
-    actions: [
-      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
-      {
-        label: "Eliminar",
-        className: "btn--danger",
-        onClick: () => {
-          closeModal();
-          deckDeleteSlide(screen.si, screen.li);
-        },
-      },
-    ],
-  });
-}
-
-function deckWidgetElement(widget) {
-  if (!widget || !widget.tipo) return null;
-  if (widget.tipo === "chart") return { tipo: "chart", widget_id: widget.id };
-  if (widget.tipo === "table") return { tipo: "tabla", widget_id: widget.id };
-  if (widget.tipo === "kpi") {
-    return { tipo: "kpi", spec: JSON.parse(JSON.stringify(widget.spec || {})) };
-  }
-  if (widget.tipo === "text") return { tipo: "texto", texto: widget.texto || "" };
-  return null;
-}
-
-function deckWidgetLabel(widget) {
-  const spec = widget.spec || {};
-  return spec.titulo || spec.label || widget.texto || widget.id;
-}
-
-function deckInsertWidget(rid, widgetId, point) {
-  if (!deckContentEditable()) return;
-  if (deckState.tab !== rid) return;
-  const surface = currentSurface();
-  if (!surface || surface.kind !== "slide" || surface.rid !== rid) {
-    showError("Seleccionar una diapositiva de este reporte para colocar la gráfica.");
-    return;
-  }
-  const widget = (deckState.paletteWidgets || []).find(
-    (item) => item.id === widgetId
-  );
-  if (!widget || !widget.element) return;
-  const tipo = widget.element.tipo;
-  const base = Object.assign(
-    {
-      id: `e${Math.random().toString(36).slice(2, 8)}`,
-      rot: 0,
-      z: surface.elements.length + 1,
-      estilo: {},
-    },
-    deckNextGeometry(tipo),
-    JSON.parse(JSON.stringify(widget.element))
-  );
-  if (point) {
-    base.x = Math.round(point.x * EMU_PER_STAGE_PX - base.w / 2);
-    base.y = Math.round(point.y * EMU_PER_STAGE_PX - base.h / 2);
-  }
-  clampDeckElement(base);
-  deckPushHistory();
-  surface.elements.push(base);
-  deckState.selectedId = base.id;
-  deckMarkDirty();
-  renderDeck();
-}
-
-async function renderDeckPalette() {
-  const container = document.getElementById("deck-palette");
-  const list = document.getElementById("deck-palette-list");
-  if (!container || !list) return;
-  const rid = deckState.tab;
-  const token = ++deckState.paletteToken;
-  const visible = isEditor() && rid !== "general";
-  container.hidden = !visible;
-  if (!visible) {
-    deckState.paletteWidgets = [];
-    return;
-  }
-  list.innerHTML = "";
-  list.appendChild(el("p", "dash-hint", "Cargando gráficos…"));
-  try {
-    const dashboard = await deckDashboard(rid);
-    if (token !== deckState.paletteToken) return;
-    const widgets = [];
-    (dashboard.pages || []).forEach((page) => {
-      (page.widgets || []).forEach((widget) => {
-        const element = deckWidgetElement(widget);
-        if (!element) return;
-        widgets.push({
-          id: widget.id,
-          tipo: widget.tipo,
-          label: deckWidgetLabel(widget),
-          element,
-        });
-      });
-    });
-    deckState.paletteWidgets = widgets;
-    list.innerHTML = "";
-    if (!widgets.length) {
-      list.appendChild(
-        el("p", "dash-hint", "El dashboard de este reporte no tiene widgets.")
-      );
-      return;
-    }
-    widgets.forEach((widget) => {
-      const item = el("button", "deck-palette-item");
-      item.type = "button";
-      item.draggable = true;
-      item.title = "Arrastrar a la diapositiva o hacer clic para insertar";
-      item.appendChild(el("span", "deck-palette-label", widget.label));
-      item.appendChild(el("span", "deck-palette-type", widget.tipo));
-      item.addEventListener("click", () => deckInsertWidget(rid, widget.id, null));
-      item.addEventListener("dragstart", (event) => {
-        event.dataTransfer.setData(
-          "application/x-deck-widget",
-          JSON.stringify({ rid, widgetId: widget.id })
-        );
-        event.dataTransfer.effectAllowed = "copy";
-      });
-      list.appendChild(item);
-    });
-  } catch (error) {
-    if (token !== deckState.paletteToken) return;
-    list.innerHTML = "";
-    list.appendChild(el("p", "dash-hint", error.message));
-  }
-}
-
-function deckBindSlideDrag(button, si, li) {
-  if (!deckOrderEditable()) return;
-  button.draggable = true;
-  button.addEventListener("dragstart", (event) => {
-    event.dataTransfer.setData(
-      "application/x-deck-slide",
-      JSON.stringify({ si, li })
-    );
-    event.dataTransfer.effectAllowed = "move";
-  });
-  button.addEventListener("dragover", (event) => {
-    if (!deckHasTransferType(event, "application/x-deck-slide")) {
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    button.classList.add("is-drop-target");
-  });
-  button.addEventListener("dragleave", () => {
-    button.classList.remove("is-drop-target");
-  });
-  button.addEventListener("drop", (event) => {
-    button.classList.remove("is-drop-target");
-    const raw = event.dataTransfer.getData("application/x-deck-slide");
-    if (!raw) return;
-    event.preventDefault();
-    let payload = null;
-    try {
-      payload = JSON.parse(raw);
-    } catch (err) {
-      payload = null;
-    }
-    if (!payload || payload.si !== si) {
-      showError("Solo es posible reordenar diapositivas dentro de su mismo reporte.");
-      return;
-    }
-    deckMoveSlide(si, payload.li, li);
-  });
-}
-
-function deckBindSectionDrag(button, si) {
-  if (!deckOrderEditable()) return;
-  button.draggable = true;
-  button.addEventListener("dragstart", (event) => {
-    event.dataTransfer.setData("application/x-deck-section", String(si));
-    event.dataTransfer.effectAllowed = "move";
-  });
-  button.addEventListener("dragover", (event) => {
-    if (!deckHasTransferType(event, "application/x-deck-section")) {
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    button.classList.add("is-drop-target");
-  });
-  button.addEventListener("dragleave", () => {
-    button.classList.remove("is-drop-target");
-  });
-  button.addEventListener("drop", (event) => {
-    button.classList.remove("is-drop-target");
-    const raw = event.dataTransfer.getData("application/x-deck-section");
-    if (raw === "") return;
-    event.preventDefault();
-    const from = Number(raw);
-    if (!Number.isFinite(from) || from === si) return;
-    deckMoveSection(from, si);
-  });
-}
-
-function currentSurface() {
-  const screen = currentScreen();
-  if (!screen || !deckState.deck) return null;
-  if (screen.kind === "portada") {
-    const data = deckState.deck.portada || {};
-    if (!Array.isArray(data.elementos)) data.elementos = [];
-    return { kind: "portada", data, elements: data.elementos, rid: null };
-  }
-  const section = (deckState.deck.secciones || [])[screen.si];
-  if (!section) return null;
-  if (screen.kind === "divider") {
-    const data = section.divider || {};
-    if (!Array.isArray(data.elementos)) data.elementos = [];
-    return {
-      kind: "divider",
-      data,
-      elements: data.elementos,
-      rid: section.seccion_id,
-      section,
-    };
-  }
-  const slide = (section.slides || [])[screen.li];
-  if (!slide) return null;
-  if (!Array.isArray(slide.elementos)) slide.elementos = [];
-  return {
-    kind: "slide",
-    data: slide,
-    elements: slide.elementos,
-    rid: section.seccion_id,
-    section,
-  };
-}
-
-function deckSlideEmu() {
-  const size = (deckState.deck && deckState.deck.size) || {};
-  return {
-    w: Number(size.w) || 12192000,
-    h: Number(size.h) || 6858000,
-  };
-}
-
-function deckSetStatus() {
-  const node = document.getElementById("deck-status");
-  if (!node) return;
-  const estado = deckState.estado || {};
-  const parts = [];
-  if (deckState.dirty) parts.push("Cambios sin guardar");
-  if (estado.desactualizado) parts.push("Desactualizado");
-  if (estado.estado === "autorizado" && estado.version_autorizada) {
-    parts.push(`Autorizada: ${estado.version_autorizada}`);
-  } else if (estado.version_actual) {
-    parts.push(`Versión: ${estado.version_actual}`);
-  }
-  node.textContent = parts.join(" · ");
-}
-
-function deckMarkDirty() {
-  deckState.dirty = true;
-  deckSetStatus();
-}
-
-function deckSnapshot() {
-  return JSON.stringify(deckState.deck);
-}
-
-function deckPushHistory() {
-  deckState.history.push(deckSnapshot());
-  if (deckState.history.length > 50) deckState.history.shift();
-  deckState.future = [];
-}
-
-function deckUndo() {
-  if (!deckState.history.length || !isEditor()) return;
-  deckState.future.push(deckSnapshot());
-  deckState.deck = JSON.parse(deckState.history.pop());
-  deckState.screens = deckScreens();
-  if (deckState.index >= deckState.screens.length) deckState.index = 0;
-  deckState.selectedId = null;
-  deckState.dashboards = {};
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckRedo() {
-  if (!deckState.future.length || !isEditor()) return;
-  deckState.history.push(deckSnapshot());
-  deckState.deck = JSON.parse(deckState.future.pop());
-  deckState.screens = deckScreens();
-  if (deckState.index >= deckState.screens.length) deckState.index = 0;
-  deckState.selectedId = null;
-  deckState.dashboards = {};
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckGo(delta) {
-  deckState.screens = deckScreens();
-  const scope = deckScope();
-  if (!scope.length) return;
-  const position = scope.indexOf(deckState.index);
-  if (position === -1) {
-    deckState.index = scope[0];
-  } else {
-    const next = position + delta;
-    if (next < 0 || next >= scope.length) return;
-    deckState.index = scope[next];
-  }
-  deckState.selectedId = null;
-  renderDeck();
-}
-
-function applyDeckRole() {
-  const editor = isEditor();
-  const general = deckState.tab === "general";
-  ["btn-deck-save", "btn-deck-generate", "btn-deck-authorize"].forEach((id) => {
-    const node = document.getElementById(id);
-    if (node) node.hidden = !editor;
-  });
-  const addSlide = document.getElementById("btn-deck-add-slide");
-  if (addSlide) addSlide.hidden = !editor || general;
-  const deleteSlide = document.getElementById("btn-deck-delete-slide");
-  if (deleteSlide) {
-    const screen = currentScreen();
-    deleteSlide.hidden =
-      !editor || general || !screen || screen.kind !== "slide";
-  }
-  const deleteElement = document.getElementById("btn-deck-delete-element");
-  if (deleteElement) deleteElement.hidden = !editor || general;
-  document.querySelectorAll("#deck-toolbar [data-add]").forEach((button) => {
-    button.hidden = !editor || general;
-  });
-  const download = document.getElementById("btn-deck-download");
-  if (download) {
-    download.hidden =
-      !editor || !(deckState.estado && deckState.estado.version_actual);
-  }
-  const exportSection = document.getElementById("btn-deck-export-section");
-  if (exportSection) exportSection.hidden = !editor || general;
-  const upload = document.getElementById("btn-deck-upload");
-  if (upload) upload.hidden = !editor;
-  const envios = document.getElementById("btn-deck-envios");
-  if (envios) {
-    envios.hidden =
-      !editor || !(deckState.estado && deckState.estado.version_actual);
-  }
-}
-
-function renderDeck() {
-  if (!deckState.deck) return;
-  deckState.screens = deckScreens();
-  let scope = deckScope();
-  if (!scope.length) {
-    deckState.tab = "general";
-    scope = deckScope();
-  }
-  if (scope.length && !scope.includes(deckState.index)) {
-    deckState.index = scope[0];
-  }
-  applyDeckRole();
-  renderDeckTabs();
-  renderDeckThemeControls();
-  renderDeckHint();
-  renderDeckThumbs();
-  renderDeckCarousel();
-  renderDeckPalette();
-  renderDeckStage();
-  renderDeckInspector();
-  deckSetStatus();
-  fitDeckStage();
-}
-
-function renderDeckTabs() {
-  const container = document.getElementById("deck-tabs");
-  if (!container) return;
-  container.innerHTML = "";
-  const addTab = (id, label) => {
-    const button = el("button", "deck-tab", label);
-    button.type = "button";
-    button.setAttribute("role", "tab");
-    const active = deckState.tab === id;
-    button.setAttribute("aria-selected", active ? "true" : "false");
-    if (active) button.classList.add("is-active");
-    button.addEventListener("click", () => deckSetTab(id));
-    container.appendChild(button);
-  };
-  addTab("general", "Visualización general");
-  (deckState.deck.secciones || []).forEach((section) => {
-    addTab(section.seccion_id, section.nombre || section.seccion_id);
-  });
-}
-
-function renderDeckHint() {
-  const hint = document.getElementById("deck-tab-hint");
-  if (!hint) return;
-  hint.textContent =
-    deckState.tab === "general"
-      ? "Vista consolidada: permite editar portada, divisores y tema. Los reportes o diapositivas se reordenan arrastrándolos."
-      : "Las diapositivas se reordenan arrastrándolas; la paleta permite insertar gráficas del dashboard.";
-}
-
-function renderDeckThemeControls() {
-  const container = document.getElementById("deck-theme-controls");
-  if (!container) return;
-  container.innerHTML = "";
-  const visible = isEditor() && deckState.tab === "general";
-  container.hidden = !visible;
-  if (!visible) return;
-  const theme = deckState.deck.theme || {};
-  const commit = (key, value) => {
-    deckPushHistory();
-    deckState.deck.theme = Object.assign({}, deckState.deck.theme || {}, {
-      [key]: value,
-    });
-    deckMarkDirty();
-    renderDeck();
-  };
-  const addColor = (key, label) => {
-    const wrap = el("label", "deck-theme-field");
-    wrap.appendChild(el("span", null, label));
-    const input = document.createElement("input");
-    input.type = "color";
-    input.value = theme[key] || "#ffffff";
-    input.addEventListener("change", () => commit(key, input.value));
-    wrap.appendChild(input);
-    container.appendChild(wrap);
-  };
-  addColor("fondo", "Fondo");
-  addColor("titulo", "Título");
-  addColor("acento", "Acento");
-
-  const fontWrap = el("label", "deck-theme-field");
-  fontWrap.appendChild(el("span", null, "Fuente"));
-  const font = document.createElement("input");
-  font.type = "text";
-  font.value = theme.fuente || "Segoe UI";
-  font.addEventListener("change", () => commit("fuente", font.value || "Segoe UI"));
-  fontWrap.appendChild(font);
-  container.appendChild(fontWrap);
-}
-
-function deckFocusSection(si) {
-  const index = deckState.screens.findIndex(
-    (screen) => screen.kind === "divider" && screen.si === si
-  );
-  if (index < 0) return;
-  deckState.index = index;
-  deckState.selectedId = null;
-  renderDeck();
-}
-
-function renderDeckGeneralList(list) {
-  const sections = (deckState.deck && deckState.deck.secciones) || [];
-  const portadaIndex = deckState.screens.findIndex(
-    (screen) => screen.kind === "portada"
-  );
-  if (portadaIndex >= 0) {
-    const button = el("button", "deck-thumb deck-thumb--portada");
-    button.type = "button";
-    button.appendChild(el("span", "deck-thumb-index", "P"));
-    button.appendChild(el("span", "deck-thumb-label", "Portada"));
-    if (portadaIndex === deckState.index) button.classList.add("is-active");
-    button.addEventListener("click", () => {
-      deckState.index = portadaIndex;
-      deckState.selectedId = null;
-      renderDeck();
-    });
-    list.appendChild(button);
-  }
-
-  sections.forEach((section, si) => {
-    const group = el("div", "deck-report-group");
-    const header = el("button", "deck-thumb deck-report-head");
-    header.type = "button";
-    header.appendChild(el("span", "deck-thumb-index", "§"));
-    header.appendChild(
-      el("span", "deck-thumb-label", section.nombre || section.seccion_id)
-    );
-    const dividerIndex = deckState.screens.findIndex(
-      (screen) => screen.kind === "divider" && screen.si === si
-    );
-    if (dividerIndex === deckState.index) header.classList.add("is-active");
-    header.addEventListener("click", () => deckFocusSection(si));
-    deckBindSectionDrag(header, si);
-    group.appendChild(header);
-
-    (section.slides || []).forEach((slide, li) => {
-      const globalIndex = deckState.screens.findIndex(
-        (screen) => screen.kind === "slide" && screen.si === si && screen.li === li
-      );
-      if (globalIndex < 0) return;
-      const button = el("button", "deck-thumb deck-thumb--nested");
-      button.type = "button";
-      button.appendChild(el("span", "deck-thumb-index", String(li + 1)));
-      button.appendChild(
-        el("span", "deck-thumb-label", slide.titulo || `Diapositiva ${li + 1}`)
-      );
-      if (globalIndex === deckState.index) button.classList.add("is-active");
-      button.addEventListener("click", () => {
-        deckState.index = globalIndex;
-        deckState.selectedId = null;
-        renderDeck();
-      });
-      deckBindSlideDrag(button, si, li);
-      group.appendChild(button);
-    });
-
-    list.appendChild(group);
-  });
-}
-
-function renderDeckThumbs() {
-  const list = document.getElementById("deck-thumb-list");
-  if (!list) return;
-  list.innerHTML = "";
-  if (deckState.tab === "general") {
-    renderDeckGeneralList(list);
-    return;
-  }
-  deckScope().forEach((index, position) => {
-    const screen = deckState.screens[index];
-    if (!screen) return;
-    const button = el("button", "deck-thumb");
-    button.type = "button";
-    button.appendChild(el("span", "deck-thumb-index", String(position + 1)));
-    button.appendChild(el("span", "deck-thumb-label", screen.label));
-    if (index === deckState.index) button.classList.add("is-active");
-    button.addEventListener("click", () => {
-      deckState.index = index;
-      deckState.selectedId = null;
-      renderDeck();
-    });
-    if (screen.kind === "slide") {
-      deckBindSlideDrag(button, screen.si, screen.li);
-    }
-    list.appendChild(button);
-  });
-}
-
-function renderDeckCarousel() {
-  const container = document.getElementById("deck-carousel");
-  if (!container) return;
-  container.innerHTML = "";
-  deckScope().forEach((index, position) => {
-    const screen = deckState.screens[index];
-    if (!screen) return;
-    const button = el("button", "deck-carousel-item", String(position + 1));
-    button.type = "button";
-    button.title = screen.label;
-    if (index === deckState.index) button.classList.add("is-active");
-    button.addEventListener("click", () => {
-      deckState.index = index;
-      deckState.selectedId = null;
-      renderDeck();
-    });
-    container.appendChild(button);
-  });
-}
-
-function deckAddChrome(stage, surface) {
-  const theme = deckState.deck.theme || {};
-  const dark = surface.kind !== "slide";
-  const color = dark ? "#FFFFFF" : "#002A34";
-  const muted = dark ? "#9BB8BD" : "#5F7A83";
-  const hasTitle = surface.elements.some((item) => item.tipo === "titulo");
-  const title =
-    surface.kind === "portada"
-      ? surface.data.titulo || "Reporte de Incidentes"
-      : surface.kind === "divider"
-      ? surface.data.titulo || (surface.section ? surface.section.nombre : "")
-      : surface.data.titulo || "";
-  if (title && !hasTitle) {
-    const node = el("div", "deck-chrome-title", title);
-    node.style.color = color;
-    node.style.fontFamily = theme.fuente || "Segoe UI";
-    stage.appendChild(node);
-  }
-  const subtitle = surface.kind === "slide" ? "" : surface.data.subtitulo || "";
-  if (subtitle) {
-    const node = el("div", "deck-chrome-subtitle", subtitle);
-    node.style.color = muted;
-    node.style.fontFamily = theme.fuente || "Segoe UI";
-    stage.appendChild(node);
-  }
-  if (surface.kind === "portada" && surface.data.periodo) {
-    const node = el("div", "deck-chrome-period", surface.data.periodo);
-    node.style.color = muted;
-    stage.appendChild(node);
-  }
-}
-
-function renderDeckStage() {
-  const stage = document.getElementById("deck-stage");
-  if (!stage) return;
-  stage.innerHTML = "";
-  const token = ++deckState.renderToken;
-  const surface = currentSurface();
-  if (!surface) return;
-  const theme = deckState.deck.theme || {};
-  stage.style.background =
-    surface.kind === "slide" ? theme.fondo || "#FFFFFF" : theme.titulo || "#002A34";
-  deckAddChrome(stage, surface);
-  surface.elements
-    .slice()
-    .sort((a, b) => (a.z || 0) - (b.z || 0))
-    .forEach((data) => {
-      stage.appendChild(deckElementNode(data, surface, token));
-    });
-}
-
-function deckApplyGeometry(node, data) {
-  node.style.left = `${data.x / EMU_PER_STAGE_PX}px`;
-  node.style.top = `${data.y / EMU_PER_STAGE_PX}px`;
-  node.style.width = `${data.w / EMU_PER_STAGE_PX}px`;
-  node.style.height = `${data.h / EMU_PER_STAGE_PX}px`;
-  node.style.transform = `rotate(${data.rot || 0}deg)`;
-}
-
-function deckElementNode(data, surface, token) {
-  const node = el("div", `deck-el deck-el--${data.tipo}`);
-  node.dataset.id = data.id;
-  deckApplyGeometry(node, data);
-  node.style.zIndex = String(data.z || 1);
-  if (data.id === deckState.selectedId) node.classList.add("is-selected");
-  const body = el("div", "deck-el-body");
-  node.appendChild(body);
-  deckRenderElementContent(data, body, surface, token);
-  if (deckContentEditable()) {
-    if (data.tipo === "chart" || data.tipo === "tabla") {
-      node.appendChild(el("span", "deck-el-shield"));
-    }
-    bindDeckElement(node, data);
-  }
-  return node;
-}
-
-async function deckRenderElementContent(data, body, surface, token) {
-  const estilo = data.estilo || {};
-  const dark = surface.kind !== "slide";
-  if (data.tipo === "texto" || data.tipo === "titulo") {
-    body.textContent = data.texto || "";
-    const size = Number(estilo.size || (data.tipo === "titulo" ? 32 : 18));
-    body.style.fontSize = `${(size * 4) / 3}px`;
-    body.style.color = estilo.color || (dark ? "#FFFFFF" : "#1B2B30");
-    body.style.fontWeight = estilo.bold || data.tipo === "titulo" ? "700" : "400";
-    body.style.textAlign = estilo.align || "left";
-    return;
-  }
-  if (data.tipo === "forma") {
-    const theme = deckState.deck.theme || {};
-    body.style.background = estilo.color || theme.acento || "#E1251B";
-    if (data.forma === "oval") body.style.borderRadius = "50%";
-    if (data.texto) {
-      body.textContent = data.texto;
-      body.style.color = "#FFFFFF";
-    }
-    return;
-  }
-  if (data.tipo === "imagen") {
-    const image = document.createElement("img");
-    image.className = "deck-image";
-    image.src = backendUrl(data.asset || "");
-    body.appendChild(image);
-    return;
-  }
-  if (data.tipo === "kpi") {
-    if (!surface.rid) {
-      body.appendChild(el("p", "deck-placeholder", "Requiere una sección."));
-      return;
-    }
-    try {
-      const payload = await api("/api/chart", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          rid: surface.rid,
-          spec: data.spec || { tipo: "kpi", agg: "count" },
-        }),
-      });
-      if (token !== deckState.renderToken) return;
-      renderKpi(body, payload);
-    } catch (error) {
-      if (token === deckState.renderToken) {
-        body.appendChild(el("p", "deck-placeholder", error.message));
-      }
-    }
-    return;
-  }
-  if (data.tipo === "chart" || data.tipo === "tabla") {
-    if (!surface.rid) {
-      body.appendChild(el("p", "deck-placeholder", "Requiere una sección."));
-      return;
-    }
-    const widget = await resolveDeckWidget(surface.rid, data.widget_id);
-    if (token !== deckState.renderToken) return;
-    if (!widget) {
-      body.appendChild(el("p", "deck-placeholder", "Referencia no disponible."));
-      return;
-    }
-    const spec = Object.assign({}, widget.spec || {});
-    if (data.tipo === "tabla") spec.tipo = "table";
-    try {
-      const payload = await api("/api/chart", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rid: surface.rid, spec }),
-      });
-      if (token !== deckState.renderToken) return;
-      if (payload.kind === "kpi") renderKpi(body, payload);
-      else if (payload.kind === "table") renderTableWidget(body, payload);
-      else await deckRenderFigure(body, payload.figure, dark);
-    } catch (error) {
-      if (token === deckState.renderToken) {
-        body.appendChild(el("p", "deck-placeholder", error.message));
-      }
-    }
-  }
-}
-
-async function deckRenderFigure(body, figure, dark) {
-  try {
-    await ensurePlotly();
-  } catch (error) {
-    body.appendChild(el("p", "deck-placeholder", error.message));
-    return;
-  }
-  if (!window.Plotly) {
-    body.appendChild(el("p", "deck-placeholder", "Plotly no disponible."));
-    return;
-  }
-  body.innerHTML = "";
-  const plot = el("div", "plot");
-  body.appendChild(plot);
-  const layout = Object.assign({}, figure.layout || {}, {
-    autosize: true,
-    paper_bgcolor: "rgba(0,0,0,0)",
-    plot_bgcolor: "rgba(0,0,0,0)",
-  });
-  const textColor = dark ? "#E8F1F2" : "#1B2B30";
-  const muted = dark ? "#9BB8BD" : "#5F7A83";
-  layout.font = Object.assign({}, layout.font || {}, { color: textColor });
-  ["xaxis", "yaxis"].forEach((key) => {
-    layout[key] = Object.assign({}, layout[key] || {}, {
-      tickfont: { color: muted },
-      title_font: { color: muted },
-      gridcolor: dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)",
-    });
-  });
-  window.Plotly.newPlot(plot, figure.data || [], layout, {
-    responsive: true,
-    displayModeBar: false,
-  });
-}
-
-async function deckDashboard(rid) {
-  if (deckState.dashboards[rid]) return deckState.dashboards[rid];
-  try {
-    const data = await api(`/api/dashboard/${rid}`);
-    deckState.dashboards[rid] = data.dashboard || { pages: [] };
-  } catch (error) {
-    deckState.dashboards[rid] = { pages: [] };
-  }
-  return deckState.dashboards[rid];
-}
-
-async function resolveDeckWidget(rid, widgetId) {
-  const dashboard = await deckDashboard(rid);
-  for (const page of dashboard.pages || []) {
-    for (const widget of page.widgets || []) {
-      if (widget.id === widgetId) return widget;
-    }
-  }
-  return null;
-}
-
-function collectDeckWidgets(dashboard, tipo) {
-  const wanted = tipo === "tabla" ? "table" : "chart";
-  const matched = [];
-  const all = [];
-  (dashboard.pages || []).forEach((page) => {
-    (page.widgets || []).forEach((widget) => {
-      all.push(widget);
-      if (widget.tipo === wanted) matched.push(widget);
-    });
-  });
-  return matched.length ? matched : all;
-}
-
-function selectDeckElement(id) {
-  deckState.selectedId = id;
-  document.querySelectorAll(".deck-el").forEach((node) => {
-    node.classList.toggle("is-selected", node.dataset.id === id);
-  });
-  renderDeckInspector();
-}
-
-function bindDeckElement(node, data) {
-  node.addEventListener("pointerdown", (event) => {
-    if (event.target.closest(".deck-resize") || event.target.closest(".deck-rotate")) {
-      return;
-    }
-    selectDeckElement(data.id);
-    startDeckTransform(event, node, data, "move");
-  });
-  ["e", "s", "se"].forEach((direction) => {
-    const handle = el("span", `deck-resize deck-resize--${direction}`);
-    handle.dataset.dir = direction;
-    handle.addEventListener("pointerdown", (event) => {
-      event.stopPropagation();
-      selectDeckElement(data.id);
-      startDeckTransform(event, node, data, direction);
-    });
-    node.appendChild(handle);
-  });
-  const rotate = el("span", "deck-rotate", "↻");
-  rotate.addEventListener("pointerdown", (event) => {
-    event.stopPropagation();
-    selectDeckElement(data.id);
-    startDeckTransform(event, node, data, "rotate");
-  });
-  node.appendChild(rotate);
-}
-
-function clampDeckElement(data) {
-  const size = deckSlideEmu();
-  data.w = Math.max(DECK_MIN_W, Math.min(Number(data.w) || DECK_MIN_W, size.w));
-  data.h = Math.max(DECK_MIN_H, Math.min(Number(data.h) || DECK_MIN_H, size.h));
-  data.x = Math.max(0, Math.min(Number(data.x) || 0, size.w - data.w));
-  data.y = Math.max(0, Math.min(Number(data.y) || 0, size.h - data.h));
-}
-
-function startDeckTransform(event, node, data, direction) {
-  if (!deckContentEditable()) return;
-  if (event.button !== undefined && event.button !== 0) return;
-  event.preventDefault();
-  const size = deckSlideEmu();
-  const scale = deckState.scale || 1;
-  const origin = { x: data.x, y: data.y, w: data.w, h: data.h };
-  const before = deckSnapshot();
-  const startX = event.clientX;
-  const startY = event.clientY;
-  let moved = false;
-
-  const onMove = (moveEvent) => {
-    moved = true;
-    if (direction === "rotate") {
-      const rect = node.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const angle =
-        (Math.atan2(moveEvent.clientY - cy, moveEvent.clientX - cx) * 180) /
-          Math.PI +
-        90;
-      data.rot = Math.round(angle);
-      node.style.transform = `rotate(${data.rot}deg)`;
-      return;
-    }
-    const dx = ((moveEvent.clientX - startX) / scale) * EMU_PER_STAGE_PX;
-    const dy = ((moveEvent.clientY - startY) / scale) * EMU_PER_STAGE_PX;
-    if (direction === "move") {
-      data.x = Math.max(0, Math.min(origin.x + dx, size.w - origin.w));
-      data.y = Math.max(0, Math.min(origin.y + dy, size.h - origin.h));
-    } else {
-      if (direction.includes("e")) {
-        data.w = Math.max(DECK_MIN_W, Math.min(origin.w + dx, size.w - data.x));
-      }
-      if (direction.includes("s")) {
-        data.h = Math.max(DECK_MIN_H, Math.min(origin.h + dy, size.h - data.y));
-      }
-    }
-    deckApplyGeometry(node, data);
-  };
-
-  const onUp = () => {
-    document.removeEventListener("pointermove", onMove);
-    document.removeEventListener("pointerup", onUp);
-    if (!moved) return;
-    deckState.history.push(before);
-    if (deckState.history.length > 50) deckState.history.shift();
-    deckState.future = [];
-    deckMarkDirty();
-    renderDeckStage();
-    renderDeckInspector();
-  };
-
-  document.addEventListener("pointermove", onMove);
-  document.addEventListener("pointerup", onUp);
-}
-
-function deckField(label, node) {
-  const row = el("label", "deck-field");
-  row.appendChild(el("span", "deck-field-label", label));
-  row.appendChild(node);
-  return row;
-}
-
-function deckNumberInput(valueEmu, onChange) {
-  const input = document.createElement("input");
-  input.type = "number";
-  input.min = "0";
-  input.value = String(Math.round(valueEmu / EMU_PER_STAGE_PX));
-  input.addEventListener("change", () => {
-    const px = Number(input.value);
-    if (Number.isFinite(px)) onChange(Math.round(px * EMU_PER_STAGE_PX));
-  });
-  return input;
-}
-
-function mutateDeckElement(mutator) {
-  const surface = currentSurface();
-  if (!surface) return;
-  const data = surface.elements.find((item) => item.id === deckState.selectedId);
-  if (!data) return;
-  deckPushHistory();
-  mutator(data);
-  clampDeckElement(data);
-  deckMarkDirty();
-  renderDeckStage();
-  renderDeckInspector();
-}
-
-function deckMetadataField(label, value, onChange) {
-  const row = el("label", "deck-field");
-  row.appendChild(el("span", "deck-field-label", label));
-  const input = document.createElement("input");
-  input.type = "text";
-  input.value = value || "";
-  input.addEventListener("change", () => onChange(input.value));
-  row.appendChild(input);
-  return row;
-}
-
-function deckEditScreenInReport() {
-  const screen = currentScreen();
-  const section =
-    screen && screen.si !== undefined
-      ? (deckState.deck.secciones || [])[screen.si]
-      : null;
-  if (!section) return;
-  deckState.tab = section.seccion_id;
-  deckState.selectedId = null;
-  renderDeck();
-}
-
-function renderDeckMetadata(body, surface) {
-  if (surface.kind === "slide") {
-    body.appendChild(
-      el(
-        "p",
-        "dash-hint",
-        "El contenido de esta diapositiva se edita en la pestaña de su reporte."
-      )
-    );
-    const screen = currentScreen();
-    const section =
-      screen && screen.si !== undefined
-        ? (deckState.deck.secciones || [])[screen.si]
-        : null;
-    if (section) {
-      const button = el(
-        "button",
-        "btn btn--ghost btn--sm",
-        "Editar contenido en el reporte"
-      );
-      button.type = "button";
-      button.addEventListener("click", deckEditScreenInReport);
-      body.appendChild(button);
-    }
-    return;
-  }
-
-  const data = surface.data || {};
-  const commit = (key, value) => {
-    deckPushHistory();
-    surface.data[key] = value;
-    deckMarkDirty();
-    renderDeck();
-  };
-
-  if (surface.kind === "portada") {
-    body.appendChild(el("div", "panel-title", "Portada"));
-    body.appendChild(deckMetadataField("Título", data.titulo, (value) => commit("titulo", value)));
-    body.appendChild(deckMetadataField("Subtítulo", data.subtitulo, (value) => commit("subtitulo", value)));
-    body.appendChild(deckMetadataField("Periodo", data.periodo, (value) => commit("periodo", value)));
-    return;
-  }
-
-  if (surface.kind === "divider") {
-    body.appendChild(el("div", "panel-title", "Divisor del reporte"));
-    body.appendChild(deckMetadataField("Título", data.titulo, (value) => commit("titulo", value)));
-    body.appendChild(deckMetadataField("Subtítulo", data.subtitulo, (value) => commit("subtitulo", value)));
-  }
-}
-
-function renderDeckInspector() {
-  const body = document.getElementById("deck-inspector-body");
-  if (!body) return;
-  body.innerHTML = "";
-  if (!deckState.deck) return;
-  if (!isEditor() || deckState.presenting) {
-    body.appendChild(el("p", "dash-hint", "Modo lectura."));
-    return;
-  }
-  const surface = currentSurface();
-  if (!surface) return;
-  if (deckState.tab === "general") {
-    renderDeckMetadata(body, surface);
-    return;
-  }
-  if (surface.kind === "divider") {
-    body.appendChild(
-      el(
-        "p",
-        "dash-hint",
-        "El título y subtítulo del divisor se editan en Visualización general."
-      )
-    );
-  }
-  const data = surface.elements.find((item) => item.id === deckState.selectedId);
-
-  if (!data) {
-    body.appendChild(el("p", "dash-hint", "Seleccionar un elemento para editarlo."));
-  } else {
-    body.appendChild(el("div", "deck-inspector-type", data.tipo));
-    const geometry = el("div", "deck-field-grid");
-    geometry.appendChild(
-      deckField("X", deckNumberInput(data.x, (value) =>
-        mutateDeckElement((item) => (item.x = value))
-      ))
-    );
-    geometry.appendChild(
-      deckField("Y", deckNumberInput(data.y, (value) =>
-        mutateDeckElement((item) => (item.y = value))
-      ))
-    );
-    geometry.appendChild(
-      deckField("Ancho", deckNumberInput(data.w, (value) =>
-        mutateDeckElement((item) => (item.w = value))
-      ))
-    );
-    geometry.appendChild(
-      deckField("Alto", deckNumberInput(data.h, (value) =>
-        mutateDeckElement((item) => (item.h = value))
-      ))
-    );
-    body.appendChild(geometry);
-
-    const rotation = document.createElement("input");
-    rotation.type = "number";
-    rotation.value = String(Math.round(data.rot || 0));
-    rotation.addEventListener("change", () => {
-      mutateDeckElement((item) => (item.rot = Number(rotation.value) || 0));
-    });
-    body.appendChild(deckField("Rotación (°)", rotation));
-
-    if (data.tipo === "texto" || data.tipo === "titulo" || data.tipo === "forma") {
-      const area = document.createElement("textarea");
-      area.value = data.texto || "";
-      area.addEventListener("change", () => {
-        mutateDeckElement((item) => (item.texto = area.value));
-      });
-      body.appendChild(deckField("Texto", area));
-    }
-
-    if (data.tipo === "texto" || data.tipo === "titulo") {
-      const estilo = data.estilo || {};
-      const size = document.createElement("input");
-      size.type = "number";
-      size.min = "6";
-      size.value = String(Number(estilo.size || (data.tipo === "titulo" ? 32 : 18)));
-      size.addEventListener("change", () => {
-        mutateDeckElement((item) => {
-          item.estilo = Object.assign({}, item.estilo || {}, {
-            size: Number(size.value) || 18,
-          });
-        });
-      });
-      body.appendChild(deckField("Tamaño (pt)", size));
-
-      const color = document.createElement("input");
-      color.type = "color";
-      color.value = estilo.color || (surface.kind === "slide" ? "#1b2b30" : "#ffffff");
-      color.addEventListener("change", () => {
-        mutateDeckElement((item) => {
-          item.estilo = Object.assign({}, item.estilo || {}, {
-            color: color.value,
-          });
-        });
-      });
-      body.appendChild(deckField("Color", color));
-
-      const align = document.createElement("select");
-      ["left", "center", "right"].forEach((value) => {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = value;
-        if ((estilo.align || "left") === value) option.selected = true;
-        align.appendChild(option);
-      });
-      align.addEventListener("change", () => {
-        mutateDeckElement((item) => {
-          item.estilo = Object.assign({}, item.estilo || {}, {
-            align: align.value,
-          });
-        });
-      });
-      body.appendChild(deckField("Alineación", align));
-    }
-
-    if (data.tipo === "kpi") {
-      const spec = data.spec || {};
-      const label = document.createElement("input");
-      label.type = "text";
-      label.value = spec.label || "";
-      label.addEventListener("change", () => {
-        mutateDeckElement((item) => {
-          item.spec = Object.assign({}, item.spec || {}, {
-            label: label.value,
-          });
-        });
-      });
-      body.appendChild(deckField("Etiqueta", label));
-    }
-
-    if (data.tipo === "chart" || data.tipo === "tabla") {
-      const select = document.createElement("select");
-      select.innerHTML = "<option>Cargando…</option>";
-      select.addEventListener("change", () => {
-        mutateDeckElement((item) => (item.widget_id = select.value));
-      });
-      body.appendChild(deckField("Widget", select));
-      if (surface.rid) {
-        deckDashboard(surface.rid).then((dashboard) => {
-          const widgets = collectDeckWidgets(dashboard, data.tipo);
-          select.innerHTML = "";
-          widgets.forEach((widget) => {
-            const option = document.createElement("option");
-            option.value = widget.id;
-            option.textContent = `${widget.id} · ${widget.tipo}`;
-            select.appendChild(option);
-          });
-          select.value = data.widget_id;
-        });
-      }
-    }
-
-    if (data.tipo === "imagen") {
-      const path = document.createElement("input");
-      path.type = "text";
-      path.value = data.asset || "";
-      path.disabled = true;
-      body.appendChild(deckField("Asset", path));
-      const change = el("button", "btn btn--ghost btn--sm", "Cambiar imagen");
-      change.type = "button";
-      change.addEventListener("click", () => {
-        deckState.pendingImage = { type: "replace", id: data.id };
-        document.getElementById("deck-image-input").click();
-      });
-      body.appendChild(change);
-    }
-
-    const remove = el("button", "btn btn--danger btn--sm", "Eliminar elemento");
-    remove.type = "button";
-    remove.addEventListener("click", deleteDeckElement);
-    body.appendChild(remove);
-  }
-
-  if (surface.kind === "slide") {
-    body.appendChild(el("div", "panel-title", "Diapositiva"));
-    const title = document.createElement("input");
-    title.type = "text";
-    title.value = surface.data.titulo || "";
-    title.addEventListener("change", () => {
-      deckPushHistory();
-      surface.data.titulo = title.value;
-      deckMarkDirty();
-      renderDeck();
-    });
-    body.appendChild(deckField("Título", title));
-
-    body.appendChild(el("div", "panel-title", "Notas del orador"));
-    const notes = document.createElement("textarea");
-    notes.value = surface.data.notas || "";
-    notes.addEventListener("change", () => {
-      deckPushHistory();
-      surface.data.notas = notes.value;
-      deckMarkDirty();
-    });
-    body.appendChild(notes);
-  }
-}
-
-function deleteDeckElement() {
-  if (!deckContentEditable()) return;
-  const surface = currentSurface();
-  if (!surface || !deckState.selectedId) return;
-  const index = surface.elements.findIndex(
-    (item) => item.id === deckState.selectedId
-  );
-  if (index < 0) return;
-  deckPushHistory();
-  surface.elements.splice(index, 1);
-  deckState.selectedId = null;
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckNextGeometry(tipo) {
-  const sizes = {
-    texto: { w: 600, h: 90 },
-    titulo: { w: 900, h: 110 },
-    kpi: { w: 300, h: 170 },
-    chart: { w: 620, h: 360 },
-    tabla: { w: 700, h: 360 },
-    imagen: { w: 480, h: 270 },
-    forma: { w: 220, h: 140 },
-  };
-  const size = sizes[tipo] || { w: 400, h: 200 };
-  const x = Math.round((DECK_STAGE_W - size.w) / 2);
-  const y = Math.round((DECK_STAGE_H - size.h) / 2);
-  return {
-    x: x * EMU_PER_STAGE_PX,
-    y: y * EMU_PER_STAGE_PX,
-    w: size.w * EMU_PER_STAGE_PX,
-    h: size.h * EMU_PER_STAGE_PX,
-  };
-}
-
-async function deckAddElement(tipo) {
-  if (!deckContentEditable()) return;
-  const surface = currentSurface();
-  if (!surface) return;
-  if (
-    (tipo === "chart" || tipo === "tabla" || tipo === "kpi") &&
-    !surface.rid
-  ) {
-    showError("Esta diapositiva no pertenece a una sección.");
-    return;
-  }
-  const base = Object.assign(
-    {
-      id: `e${Math.random().toString(36).slice(2, 8)}`,
-      tipo,
-      rot: 0,
-      z: surface.elements.length + 1,
-      estilo: {},
-    },
-    deckNextGeometry(tipo)
-  );
-  if (tipo === "texto") base.texto = "Texto";
-  else if (tipo === "titulo") base.texto = "Título";
-  else if (tipo === "kpi") base.spec = { tipo: "kpi", agg: "count", label: "KPI" };
-  else if (tipo === "forma") base.forma = "rect";
-  else if (tipo === "chart" || tipo === "tabla") {
-    const dashboard = await deckDashboard(surface.rid);
-    const widgets = collectDeckWidgets(dashboard, tipo);
-    if (!widgets.length) {
-      showError("No hay widgets disponibles en el dashboard de la sección.");
-      return;
-    }
-    base.widget_id = widgets[0].id;
-  }
-  deckPushHistory();
-  surface.elements.push(base);
-  deckState.selectedId = base.id;
-  deckMarkDirty();
-  renderDeck();
-}
-
-function deckAddSlide() {
-  if (!deckContentEditable()) return;
-  const screen = currentScreen();
-  const sections = deckState.deck.secciones || [];
-  const si = screen && screen.si !== undefined ? screen.si : 0;
-  const section = sections[si];
-  if (!section) return;
-  deckPushHistory();
-  if (!Array.isArray(section.slides)) section.slides = [];
-  const slide = {
-    id: `s${Math.random().toString(36).slice(2, 8)}`,
-    titulo: "Nueva diapositiva",
-    notas: "",
-    elementos: [],
-  };
-  section.slides.push(slide);
-  deckState.screens = deckScreens();
-  deckState.index = deckState.screens.findIndex(
-    (item) => item.kind === "slide" && item.si === si && item.li === section.slides.length - 1
-  );
-  deckState.selectedId = null;
-  deckMarkDirty();
-  renderDeck();
-}
-
-async function saveDeck(silent) {
-  if (!isEditor() || !deckState.deck) return false;
-  const payload = JSON.parse(JSON.stringify(deckState.deck));
-  delete payload.persisted;
-  try {
-    const data = await api("/api/deck", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    deckState.deck = data.deck;
-    deckState.dirty = false;
-    deckSetStatus();
-    if (!silent) {
-      renderDeck();
-      showModal({
-        title: "Cambios guardados",
-        body: "La presentación se guardó correctamente.",
-        actions: [
-          { label: "Cerrar", className: "btn--danger", onClick: closeModal },
-        ],
-      });
-    }
-    return true;
-  } catch (error) {
-    showError(error.message);
-    return false;
-  }
-}
-
-async function generateDeck() {
-  if (!isEditor()) return;
-  if (deckState.dirty && !(await saveDeck(true))) return;
-  showModal({
-    title: "Generando PowerPoint",
-    html: true,
-    body:
-      '<div class="process-line"><span class="spinner"></span><span>Generando el archivo .pptx…</span></div>',
-    actions: [],
-  });
-  try {
-    const data = await api("/api/deck/generate", { method: "POST" });
-    deckState.estado = data.estado;
-    applyDeckRole();
-    deckSetStatus();
-    showModal({
-      title: "PowerPoint generado",
-      body: `Versión generada: ${data.version}. Se debe autorizar la versión para poder enviarla.`,
-      actions: [
-        {
-          label: "Gestionar envío",
-          className: "btn--danger",
-          onClick: () => {
-            closeModal();
-            openEnvios();
-          },
-        },
-        {
-          label: "Descargar",
-          className: "btn--ghost",
-          onClick: () => {
-            closeModal();
-            downloadDeck();
-          },
-        },
-        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
-      ],
-    });
-  } catch (error) {
-    showError(error.message);
-  }
-}
-
-function downloadDeck() {
-  const estado = deckState.estado || {};
-  if (!estado.version_actual) {
-    showError("Primero se debe generar el archivo .pptx.");
-    return;
-  }
-  const link = document.createElement("a");
-  link.href = backendUrl(`/api/download/${encodeURIComponent(estado.version_actual)}`);
-  link.download = estado.version_actual;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-async function downloadDeckExport(tipo, rid) {
-  const params = new URLSearchParams();
-  if (rid) params.set("rid", rid);
-  const query = params.toString();
-  const url = backendUrl(`/api/export/${tipo}${query ? `?${query}` : ""}`);
-  try {
-    const response = await fetch(url, { credentials: "same-origin" });
-    if (!response.ok) {
-      let message = `Error HTTP ${response.status}`;
-      try {
-        const data = await response.json();
-        if (data && data.error) message = data.error;
-      } catch (err) {
-        message = `Error HTTP ${response.status}`;
-      }
-      throw new Error(message);
-    }
-    const blob = await response.blob();
-    const filename = rid ? `${rid}.pptx` : "reporte_incidentes.pptx";
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(objectUrl);
-  } catch (error) {
-    showError(error.message);
-  }
-}
-
-async function exportDeckSection() {
-  if (!isEditor()) return;
-  if (!deckState.tab || deckState.tab === "general") return;
-  if (deckState.dirty && !(await saveDeck(true))) return;
-  downloadDeckExport("ppt_seccion", deckState.tab);
-}
-
-function promptDeckVersionUpload() {
-  if (!isEditor()) return;
-  const estado = deckState.estado || {};
-  const warning = estado.version_actual
-    ? "Se reemplazará la versión vigente y se desautorizará si estaba autorizada. "
-    : "";
-  showModal({
-    title: "Subir versión editada",
-    body: `${warning}Seleccionar un archivo .pptx editado en PowerPoint.`,
-    actions: [
-      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
-      {
-        label: "Seleccionar archivo",
-        className: "btn--danger",
-        onClick: () => {
-          closeModal();
-          const input = document.getElementById("deck-version-input");
-          if (input) input.click();
-        },
-      },
-    ],
-  });
-}
-
-async function uploadDeckVersion(file) {
-  if (!isEditor() || !file) return;
-  showModal({
-    title: "Carga de versión en curso",
-    html: true,
-    body:
-      '<div class="process-line"><span class="spinner"></span><span>Se está cargando el archivo .pptx…</span></div>',
-    actions: [],
-  });
-  try {
-    const form = new FormData();
-    form.append("file", file);
-    const data = await api("/api/deck/versions", {
-      method: "POST",
-      body: form,
-    });
-    deckState.estado = data.estado || deckState.estado;
-    applyDeckRole();
-    deckSetStatus();
-    showModal({
-      title: "Versión cargada",
-      body: `Se reemplazó la versión vigente por ${data.version}. Se debe autorizar la versión para poder enviarla.`,
-      actions: [
-        {
-          label: "Autorizar",
-          className: "btn--danger",
-          onClick: () => {
-            closeModal();
-            authorizeDeck();
-          },
-        },
-        {
-          label: "Descargar",
-          className: "btn--ghost",
-          onClick: () => {
-            closeModal();
-            downloadDeck();
-          },
-        },
-        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
-      ],
-    });
-  } catch (error) {
-    showError(error.message);
-  }
-}
-
-function handleDeckVersionInput(event) {
-  const file = event.target.files && event.target.files[0];
-  event.target.value = "";
-  if (file) uploadDeckVersion(file);
-}
-
-async function authorizeDeck() {
-  if (!isEditor()) return;
-  const estado = deckState.estado || {};
-  if (!estado.version_actual) {
-    showError("Primero se debe generar el archivo .pptx.");
-    return;
-  }
-  try {
-    const data = await api("/api/deck/authorize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: estado.version_actual }),
-    });
-    deckState.estado = data.estado;
-    applyDeckRole();
-    deckSetStatus();
-    showModal({
-      title: "Versión autorizada",
-      body: `Se autorizó la versión ${data.estado.version_autorizada}.`,
-      actions: [
-        { label: "Cerrar", className: "btn--danger", onClick: closeModal },
-      ],
-    });
-  } catch (error) {
-    showError(error.message);
-  }
-}
-
-async function handleDeckImage(event) {
-  const file = event.target.files && event.target.files[0];
-  event.target.value = "";
-  if (!file) return;
-  const form = new FormData();
-  form.append("file", file);
-  try {
-    const data = await api("/api/deck/asset", { method: "POST", body: form });
-    const surface = currentSurface();
-    if (!surface) return;
-    const pending = deckState.pendingImage;
-    deckState.pendingImage = null;
-    if (pending && pending.type === "replace") {
-      const target = surface.elements.find((item) => item.id === pending.id);
-      if (target) {
-        deckPushHistory();
-        target.asset = data.asset;
-        deckMarkDirty();
-        renderDeck();
-        return;
-      }
-    }
-    deckPushHistory();
-    const base = Object.assign(
-      {
-        id: `e${Math.random().toString(36).slice(2, 8)}`,
-        tipo: "imagen",
-        rot: 0,
-        z: surface.elements.length + 1,
-        estilo: {},
-      },
-      deckNextGeometry("imagen")
-    );
-    base.asset = data.asset;
-    surface.elements.push(base);
-    deckState.selectedId = base.id;
-    deckMarkDirty();
-    renderDeck();
-  } catch (error) {
-    showError(error.message);
-  }
-}
-
-function fitDeckStage() {
-  const wrap = document.getElementById("deck-stage-wrap");
-  const stage = document.getElementById("deck-stage");
-  if (!wrap || !stage) return;
-  const availableWidth = Math.max(wrap.clientWidth - 32, 120);
-  const availableHeight = Math.max(wrap.clientHeight - 32, 80);
-  const base = Math.min(availableWidth / DECK_STAGE_W, availableHeight / DECK_STAGE_H);
-  const scale = (base > 0 ? base : 1) * deckState.zoom;
-  deckState.scale = scale;
-  stage.style.transform = `scale(${scale})`;
-  const label = document.getElementById("deck-zoom-label");
-  if (label) label.textContent = `${Math.round(deckState.zoom * 100)}%`;
-}
-
-function setDeckZoom(delta) {
-  deckState.zoom = Math.min(2.5, Math.max(0.3, deckState.zoom + delta));
-  fitDeckStage();
-}
-
-function enterDeckPresentation() {
-  if (deckState.presenting) return;
-  deckState.presenting = true;
-  deckState.savedIndex = deckState.index;
-  deckState.selectedId = null;
-  document.body.classList.add("deck-presenting");
-  const wrap = document.getElementById("deck-stage-wrap");
-  if (wrap && wrap.requestFullscreen) {
-    wrap.requestFullscreen().catch(() => {});
-  }
-  document.addEventListener("keydown", deckPresentationKeys);
-  renderDeck();
-}
-
-function exitDeckPresentation(fromEvent) {
-  if (!deckState.presenting) return;
-  deckState.presenting = false;
-  document.body.classList.remove("deck-presenting");
-  document.removeEventListener("keydown", deckPresentationKeys);
-  if (!fromEvent && document.fullscreenElement) {
-    document.exitFullscreen().catch(() => {});
-  }
-  if (deckState.savedIndex !== null) {
-    deckState.index = deckState.savedIndex;
-    deckState.savedIndex = null;
-  }
-  renderDeck();
-}
-
-function deckPresentationKeys(event) {
-  if (!deckState.presenting) return;
-  if (event.key === "ArrowRight" || event.key === " " || event.key === "PageDown") {
-    event.preventDefault();
-    deckGo(1);
-  } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
-    event.preventDefault();
-    deckGo(-1);
-  } else if (event.key === "Escape") {
-    exitDeckPresentation(false);
-  }
-}
-
-function bindDeckShell() {
-  const nav = document.querySelector('[data-nav="diapositivas"]');
-  if (nav) nav.addEventListener("click", () => openPresentation());
-
-  const save = document.getElementById("btn-deck-save");
-  if (save) save.addEventListener("click", () => saveDeck(false));
-  const generate = document.getElementById("btn-deck-generate");
-  if (generate) generate.addEventListener("click", generateDeck);
-  const download = document.getElementById("btn-deck-download");
-  if (download) download.addEventListener("click", downloadDeck);
-  const authorize = document.getElementById("btn-deck-authorize");
-  if (authorize) authorize.addEventListener("click", authorizeDeck);
-  const exportSection = document.getElementById("btn-deck-export-section");
-  if (exportSection) exportSection.addEventListener("click", exportDeckSection);
-  const upload = document.getElementById("btn-deck-upload");
-  if (upload) upload.addEventListener("click", promptDeckVersionUpload);
-  const envios = document.getElementById("btn-deck-envios");
-  if (envios) envios.addEventListener("click", openEnvios);
-  const versionInput = document.getElementById("deck-version-input");
-  if (versionInput) versionInput.addEventListener("change", handleDeckVersionInput);
-  const present = document.getElementById("btn-deck-present");
-  if (present) {
-    present.addEventListener("click", () => {
-      if (deckState.presenting) exitDeckPresentation(false);
-      else enterDeckPresentation();
-    });
-  }
-
-  const addSlide = document.getElementById("btn-deck-add-slide");
-  if (addSlide) addSlide.addEventListener("click", deckAddSlide);
-  const deleteSlide = document.getElementById("btn-deck-delete-slide");
-  if (deleteSlide) {
-    deleteSlide.addEventListener("click", deckConfirmDeleteCurrentSlide);
-  }
-  const deleteElement = document.getElementById("btn-deck-delete-element");
-  if (deleteElement) deleteElement.addEventListener("click", deleteDeckElement);
-
-  const stage = document.getElementById("deck-stage");
-  if (stage) {
-    stage.addEventListener("dragover", (event) => {
-      if (!isEditor() || deckState.tab === "general") return;
-      if (
-        !event.dataTransfer.types ||
-        !deckHasTransferType(event, "application/x-deck-widget")
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-      stage.classList.add("is-drop-target");
-    });
-    stage.addEventListener("dragleave", () => {
-      stage.classList.remove("is-drop-target");
-    });
-    stage.addEventListener("drop", (event) => {
-      stage.classList.remove("is-drop-target");
-      if (!isEditor() || deckState.tab === "general") return;
-      const raw = event.dataTransfer.getData("application/x-deck-widget");
-      if (!raw) return;
-      event.preventDefault();
-      let payload = null;
-      try {
-        payload = JSON.parse(raw);
-      } catch (err) {
-        payload = null;
-      }
-      if (!payload) return;
-      if (payload.rid !== deckState.tab) {
-        showError("La gráfica pertenece a otro reporte.");
-        return;
-      }
-      const rect = stage.getBoundingClientRect();
-      const scale = deckState.scale || 1;
-      deckInsertWidget(payload.rid, payload.widgetId, {
-        x: (event.clientX - rect.left) / scale,
-        y: (event.clientY - rect.top) / scale,
-      });
-    });
-  }
-
-  document.querySelectorAll("#deck-toolbar [data-add]").forEach((button) => {
-    button.addEventListener("click", () => deckAddElement(button.dataset.add));
-  });
-
-  const zoomIn = document.getElementById("deck-zoom-in");
-  if (zoomIn) zoomIn.addEventListener("click", () => setDeckZoom(0.1));
-  const zoomOut = document.getElementById("deck-zoom-out");
-  if (zoomOut) zoomOut.addEventListener("click", () => setDeckZoom(-0.1));
-
-  const imageInput = document.getElementById("deck-image-input");
-  if (imageInput) imageInput.addEventListener("change", handleDeckImage);
-
-  window.addEventListener("resize", () => {
-    const view = document.getElementById("view-presentacion");
-    if (view && !view.hidden) fitDeckStage();
-  });
-
-  document.addEventListener("fullscreenchange", () => {
-    if (deckState.presenting && !document.fullscreenElement) {
-      exitDeckPresentation(true);
-    }
-    fitDeckStage();
-  });
-
-  document.addEventListener("keydown", (event) => {
-    const view = document.getElementById("view-presentacion");
-    if (!view || view.hidden || deckState.presenting) return;
-    if (!(event.ctrlKey || event.metaKey)) return;
-    const key = event.key.toLowerCase();
-    if (key === "z") {
-      event.preventDefault();
-      if (event.shiftKey) deckRedo();
-      else deckUndo();
-    } else if (key === "y") {
-      event.preventDefault();
-      deckRedo();
-    }
-  });
-}
-
 /* ------------------------------------------------------------------- Envíos */
 async function openEnvios() {
   if (!isEditor()) {
@@ -8132,7 +6450,25 @@ function bindShell() {
   const studioClose = document.getElementById("studio-close");
   if (studioClose) studioClose.addEventListener("click", () => closeStudio());
   const studioSave = document.getElementById("studio-save");
-  if (studioSave) studioSave.addEventListener("click", () => saveDashboard(false));
+  if (studioSave) {
+    studioSave.addEventListener("click", () => {
+      if (dashState.studioMode === "slides") {
+        if (
+          window.SlidesStudio &&
+          typeof window.SlidesStudio.save === "function"
+        ) {
+          window.SlidesStudio.save(true);
+        }
+      } else {
+        saveDashboard(false);
+      }
+    });
+  }
+  document.querySelectorAll("[data-studio-mode]").forEach((button) => {
+    button.addEventListener("click", () =>
+      switchStudioMode(button.dataset.studioMode)
+    );
+  });
   const studioUndo = document.getElementById("studio-undo");
   if (studioUndo) studioUndo.addEventListener("click", dashUndo);
   const studioRedo = document.getElementById("studio-redo");
@@ -8143,13 +6479,23 @@ function bindShell() {
     if (!dashState.studioOpen || !isEditor()) return;
     const modal = document.getElementById("modal-overlay");
     if (modal && !modal.hidden) return;
+    const tag = event.target && event.target.tagName;
+    const editing =
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      Boolean(event.target && event.target.isContentEditable);
     if (event.key === "Escape") {
+      if (dashState.studioMode === "slides" && editing) return;
       closeStudio();
       return;
     }
-    const tag = event.target && event.target.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+    if (editing) return;
+    if (
+      dashState.studioMode === "dashboard" &&
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "z"
+    ) {
       event.preventDefault();
       if (event.shiftKey) dashRedo();
       else dashUndo();
@@ -8201,7 +6547,6 @@ async function initPanel() {
       await openDashboard();
       return;
     }
-    bindDeckShell();
     bindEnviosShell();
     await openDashboard();
   } catch (error) {
@@ -8239,6 +6584,8 @@ if (document.readyState === "loading") {
     scale: 1,
     snap: true,
     dirty: false,
+    loaded: false,
+    dragSlideId: null,
     renderToken: 0,
   };
 
@@ -8336,22 +6683,6 @@ if (document.readyState === "loading") {
     ]);
   }
 
-  function showViewSlides() {
-    if (typeof showView === "function") {
-      showView("slides");
-      return;
-    }
-    document.querySelectorAll(".view").forEach((view) => {
-      view.hidden = view.id !== "view-slides";
-    });
-    document.querySelectorAll(".sidebar-nav .nav-item").forEach((button) => {
-      button.classList.toggle(
-        "nav-item--active",
-        button.dataset.nav === "slides"
-      );
-    });
-  }
-
   /* --------------------------------------------------------------- estado */
   function slides() {
     return (state.deck && state.deck.slides) || [];
@@ -8402,10 +6733,63 @@ if (document.readyState === "loading") {
     );
   }
 
+  function widgetAudiencias(widget) {
+    if (!widget || !Array.isArray(widget.audiencias)) return [];
+    return widget.audiencias
+      .map((tag) => String(tag || "").trim())
+      .filter(Boolean);
+  }
+
+  function slideInheritedTags(slide) {
+    const tags = [];
+    ((slide && slide.elementos) || []).forEach((element) => {
+      if (!element || element.tipo !== "widget") return;
+      const widget = state.widgetMap[element.widget_id];
+      widgetAudiencias(widget).forEach((tag) => {
+        if (tags.indexOf(tag) < 0) tags.push(tag);
+      });
+    });
+    return tags;
+  }
+
+  function slideAudiencias(slide) {
+    const tags = [];
+    ((slide && slide.tags) || []).forEach((tag) => {
+      const clean = String(tag || "").trim();
+      if (clean && tags.indexOf(clean) < 0) tags.push(clean);
+    });
+    slideInheritedTags(slide).forEach((tag) => {
+      if (tags.indexOf(tag) < 0) tags.push(tag);
+    });
+    return tags;
+  }
+
+  function pageTitle(pageId) {
+    if (!pageId) return "";
+    const pages = (state.dashboard && state.dashboard.pages) || [];
+    const page = pages.find((item) => item.id === pageId);
+    return page ? page.titulo || page.id : `Hoja eliminada (${pageId})`;
+  }
+
+  function widgetPageTitle(widgetId) {
+    const pages = (state.dashboard && state.dashboard.pages) || [];
+    for (let i = 0; i < pages.length; i += 1) {
+      const page = pages[i];
+      if (
+        (page.widgets || []).some(
+          (widget) => widget && widget.id === widgetId
+        )
+      ) {
+        return page.titulo || page.id || "";
+      }
+    }
+    return "";
+  }
+
   function allTags() {
     const seen = {};
     slides().forEach((slide) => {
-      (slide.tags || []).forEach((tag) => {
+      slideAudiencias(slide).forEach((tag) => {
         seen[tag] = (seen[tag] || 0) + 1;
       });
     });
@@ -8413,7 +6797,11 @@ if (document.readyState === "loading") {
   }
 
   function slideTitle(slide, index) {
-    const text = (slide.elementos || []).find(
+    const name = String((slide && slide.nombre) || "").trim().replace(/\s+/g, " ");
+    if (name) {
+      return name.length > 42 ? name.slice(0, 42) + "…" : name;
+    }
+    const text = ((slide && slide.elementos) || []).find(
       (item) => item.tipo === "texto" && String(item.texto || "").trim()
     );
     if (text) {
@@ -8423,10 +6811,17 @@ if (document.readyState === "loading") {
     return `Diapositiva ${index + 1}`;
   }
 
+  function notifyStudioDirty() {
+    if (typeof window.updateStudioSaveState === "function") {
+      window.updateStudioSaveState();
+    }
+  }
+
   function markDirty() {
     state.dirty = true;
     renderStatus();
     renderActions();
+    notifyStudioDirty();
   }
 
   /* ----------------------------------------------------------------- render */
@@ -8459,17 +6854,82 @@ if (document.readyState === "loading") {
       const item = document.getElementById(id);
       if (item) item.hidden = hidden;
     };
-    set("sl-save", !editor);
     set("sl-generate", !editor || !slides().length);
     set("sl-authorize", !editor || !Object.keys(state.estado.versiones || {}).length);
     set("sl-download", !editor || !Object.keys(
       state.estado.versiones_autorizadas || state.estado.versiones || {}
     ).length);
     set("sl-add-slide", !editor);
+    set("sl-sync", !editor);
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.hidden = !editor;
     });
     set("sl-delete", !editor);
+  }
+
+  function moveSlide(from, to) {
+    const list = slides();
+    if (
+      from === to ||
+      from < 0 ||
+      to < 0 ||
+      from >= list.length ||
+      to >= list.length
+    ) {
+      return;
+    }
+    const moved = list.splice(from, 1)[0];
+    list.splice(to, 0, moved);
+    markDirty();
+    render();
+  }
+
+  function bindSlideReorder(item, slide, index) {
+    item.addEventListener("dragstart", (event) => {
+      if (state.role !== "editor") return;
+      state.dragSlideId = slide.id;
+      item.classList.add("is-dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", slide.id);
+      }
+    });
+    item.addEventListener("dragend", () => {
+      state.dragSlideId = null;
+      item.classList.remove("is-dragging");
+      document
+        .querySelectorAll("#sl-slides .sl-drop-target")
+        .forEach((target) => target.classList.remove("sl-drop-target"));
+    });
+    item.addEventListener("dragover", (event) => {
+      if (!state.dragSlideId || state.dragSlideId === slide.id) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      item.classList.add("sl-drop-target");
+    });
+    item.addEventListener("dragleave", () => {
+      item.classList.remove("sl-drop-target");
+    });
+    item.addEventListener("drop", (event) => {
+      event.preventDefault();
+      item.classList.remove("sl-drop-target");
+      const sourceId =
+        (event.dataTransfer && event.dataTransfer.getData("text/plain")) ||
+        state.dragSlideId;
+      if (!sourceId || sourceId === slide.id) return;
+      const list = slides();
+      const from = list.findIndex((entry) => entry.id === sourceId);
+      const to = list.findIndex((entry) => entry.id === slide.id);
+      if (from < 0 || to < 0) return;
+      state.dragSlideId = null;
+      moveSlide(from, to);
+    });
+    item.addEventListener("keydown", (event) => {
+      if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        moveSlide(index, event.key === "ArrowUp" ? index - 1 : index + 1);
+      }
+    });
   }
 
   function renderSlides() {
@@ -8482,20 +6942,44 @@ if (document.readyState === "loading") {
       );
       return;
     }
+    const editable = state.role === "editor";
     slides().forEach((slide, index) => {
-      const item = node("button", "sl-slide-item");
-      item.type = "button";
+      const item = node("div", "sl-slide-item");
+      item.dataset.slideId = slide.id;
+      item.draggable = editable;
+      item.setAttribute("role", "button");
+      item.tabIndex = 0;
       if (slide.id === state.slideId) item.classList.add("is-active");
+      if (editable) {
+        const handle = node("span", "sl-slide-handle", "⋮⋮");
+        handle.title = "Arrastrar para reordenar (Alt+↑/↓)";
+        item.appendChild(handle);
+      }
       item.appendChild(node("span", "sl-slide-title", slideTitle(slide, index)));
       const meta = [];
-      if ((slide.tags || []).length) meta.push(slide.tags.join(", "));
+      const inherited = slideInheritedTags(slide);
+      if (inherited.length) meta.push(`Heredadas: ${inherited.join(", ")}`);
+      const manual = (slide.tags || []).filter((tag) =>
+        String(tag || "").trim()
+      );
+      if (manual.length) meta.push(`Tags: ${manual.join(", ")}`);
+      const hoja = pageTitle(slide.page_id);
+      if (hoja) meta.push(`Hoja: ${hoja}`);
       meta.push(`${(slide.elementos || []).length} elementos`);
       item.appendChild(node("span", "sl-slide-meta", meta.join(" · ")));
-      item.addEventListener("click", () => {
+      const selectSlide = () => {
         state.slideId = slide.id;
         state.elementId = null;
         render();
+      };
+      item.addEventListener("click", selectSlide);
+      item.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectSlide();
+        }
       });
+      if (editable) bindSlideReorder(item, slide, index);
       host.appendChild(item);
     });
   }
@@ -8943,8 +7427,8 @@ if (document.readyState === "loading") {
       node(
         "p",
         "sl-empty",
-        (slide.tags || []).length
-          ? `Audiencias: ${slide.tags.join(", ")}`
+        slideAudiencias(slide).length
+          ? `Audiencias: ${slideAudiencias(slide).join(", ")}`
           : "Sin audiencias."
       )
     );
@@ -8994,6 +7478,47 @@ if (document.readyState === "loading") {
       return;
     }
     host.appendChild(node("div", "sl-panel-title", "Diapositiva"));
+    host.appendChild(
+      row(
+        "Nombre",
+        input(slide.nombre || "", "text", (value) => {
+          slide.nombre = String(value || "").trim().slice(0, 80);
+          markDirty();
+          renderSlides();
+        })
+      )
+    );
+    const pageOptions = [["", "Sin hoja"]].concat(
+      ((state.dashboard && state.dashboard.pages) || []).map((page) => [
+        page.id,
+        page.titulo || page.id,
+      ])
+    );
+    host.appendChild(
+      row(
+        "Hoja (sección)",
+        select(pageOptions, slide.page_id || "", (value) => {
+          slide.page_id = value || null;
+          markDirty();
+          renderSlides();
+          renderInspector();
+        })
+      )
+    );
+    const inherited = slideInheritedTags(slide);
+    if (inherited.length) {
+      host.appendChild(
+        node("div", "sl-panel-title", "Audiencias heredadas de widgets")
+      );
+      const inheritedHost = node("div", "sl-tags");
+      inherited.forEach((tag) => {
+        const chip = node("span", "sl-tag is-inherited", tag);
+        chip.title = "Heredada de los widgets de esta diapositiva";
+        inheritedHost.appendChild(chip);
+      });
+      host.appendChild(inheritedHost);
+    }
+    host.appendChild(node("div", "sl-panel-title", "Tags manuales"));
     const tagInput = input("", "text", (value) => {
       const clean = String(value || "").trim();
       if (!clean) return;
@@ -9079,6 +7604,8 @@ if (document.readyState === "loading") {
     duplicate.addEventListener("click", () => {
       const copy = JSON.parse(JSON.stringify(slide));
       copy.id = uid("s");
+      copy.page_id = null;
+      if (copy.nombre) copy.nombre = `${copy.nombre} (copia)`;
       (copy.elementos || []).forEach((item) => {
         item.id = uid("e");
       });
@@ -9312,6 +7839,8 @@ if (document.readyState === "loading") {
   function addSlide() {
     const slide = {
       id: uid("s"),
+      nombre: "",
+      page_id: null,
       notas: "",
       tags: [],
       fondo: "#FFFFFF",
@@ -9373,12 +7902,12 @@ if (document.readyState === "loading") {
   }
 
   function openWidgetPicker() {
-    const widgets = Object.keys(state.widgetMap).map(
-      (id) => state.widgetMap[id]
-    );
+    const widgets = Object.keys(state.widgetMap)
+      .map((id) => state.widgetMap[id])
+      .filter((widget) => widgetAudiencias(widget).length > 0);
     if (!widgets.length) {
       showError(
-        "El Dashboard aún no tiene widgets. Crea gráficas/KPIs/tablas primero."
+        "Ningún widget tiene audiencia. Defínela en el Studio (pestaña Publicación)."
       );
       return;
     }
@@ -9387,13 +7916,13 @@ if (document.readyState === "loading") {
       const button = node("button", "sl-picker-item");
       button.type = "button";
       button.appendChild(node("strong", null, widgetLabel(widget)));
-      button.appendChild(
-        node(
-          "span",
-          null,
-          `${widget.tipo} · ${datasetOf(widget) || "sin dataset"}`
-        )
-      );
+      const hoja = widgetPageTitle(widget.id);
+      const details = [
+        widget.tipo,
+        widgetAudiencias(widget).join(", "),
+        hoja ? `Hoja: ${hoja}` : "",
+      ].filter(Boolean);
+      button.appendChild(node("span", null, details.join(" · ")));
       button.addEventListener("click", () => {
         insertWidget(widget);
         closeModal();
@@ -9437,38 +7966,173 @@ if (document.readyState === "loading") {
   }
 
   /* ------------------------------------------------------------- publishing */
+  function pruneOrphanWidgetElements() {
+    let removed = 0;
+    slides().forEach((slide) => {
+      const before = (slide.elementos || []).length;
+      slide.elementos = (slide.elementos || []).filter((item) => {
+        if (!item || item.tipo !== "widget") return true;
+        return Boolean(state.widgetMap[item.widget_id]);
+      });
+      removed += before - slide.elementos.length;
+    });
+    return removed;
+  }
+
+  function slideElementFromGrid(widget, grid, maxBottom, z) {
+    const marginX = 48;
+    const marginY = 44;
+    const usableW = STAGE_W - marginX * 2;
+    const usableH = STAGE_H - marginY * 2;
+    const columnWidth = usableW / 12;
+    const rows = Math.max(1, maxBottom);
+    const rowHeight = Math.min(54, usableH / rows);
+    const gx = Number(grid && grid.x) || 0;
+    const gy = Number(grid && grid.y) || 0;
+    const gw = Math.max(1, Number(grid && grid.w) || 4);
+    const gh = Math.max(1, Number(grid && grid.h) || 3);
+    const gap = 10;
+    let x = marginX + gx * columnWidth + gap / 2;
+    let y = marginY + gy * rowHeight + gap / 2;
+    let w = Math.max(120, gw * columnWidth - gap);
+    let h = Math.max(90, gh * rowHeight - gap);
+    x = Math.max(0, Math.min(x, STAGE_W - 40));
+    y = Math.max(0, Math.min(y, STAGE_H - 40));
+    w = Math.max(60, Math.min(w, STAGE_W - x));
+    h = Math.max(50, Math.min(h, STAGE_H - y));
+    return {
+      id: uid("e"),
+      tipo: "widget",
+      widget_id: widget.id,
+      widget_tipo: widget.tipo,
+      dataset: widget.dataset || "",
+      x: Math.max(0, Math.floor(x * EMU)),
+      y: Math.max(0, Math.floor(y * EMU)),
+      w: Math.max(1, Math.floor(w * EMU)),
+      h: Math.max(1, Math.floor(h * EMU)),
+      rot: 0,
+      z,
+      estilo: {},
+    };
+  }
+
+  function syncFromSheets() {
+    if (state.role !== "editor" || !state.deck) return;
+    const pages = (state.dashboard && state.dashboard.pages) || [];
+    const publishableFor = (page) =>
+      (page.widgets || []).filter(
+        (widget) =>
+          widget &&
+          widget.id &&
+          ["chart", "kpi", "table"].indexOf(
+            String(widget.tipo || "").toLowerCase()
+          ) >= 0 &&
+          widgetAudiencias(widget).length > 0
+      );
+    let created = 0;
+    let updated = 0;
+    let added = 0;
+    let removed = pruneOrphanWidgetElements();
+    pages.forEach((page) => {
+      const widgets = publishableFor(page);
+      let slide = slides().find((entry) => entry.page_id === page.id);
+      const existing = Boolean(slide);
+      if (!slide && !widgets.length) return;
+      if (!slide) {
+        slide = {
+          id: uid("s"),
+          nombre: String(page.titulo || page.id || "Hoja").slice(0, 80),
+          page_id: page.id,
+          notas: "",
+          tags: [],
+          fondo: "#FFFFFF",
+          elementos: [],
+        };
+        slides().push(slide);
+        created += 1;
+      }
+      const allowed = {};
+      widgets.forEach((widget) => {
+        allowed[widget.id] = true;
+      });
+      const before = (slide.elementos || []).length;
+      slide.elementos = (slide.elementos || []).filter((item) => {
+        if (!item || item.tipo !== "widget") return true;
+        return Boolean(allowed[item.widget_id]);
+      });
+      removed += before - slide.elementos.length;
+      const present = {};
+      (slide.elementos || []).forEach((item) => {
+        if (item && item.tipo === "widget") present[item.widget_id] = true;
+      });
+      const maxBottom = widgets.reduce(
+        (max, widget) =>
+          Math.max(
+            max,
+            (Number(widget.grid && widget.grid.y) || 0) +
+              (Number(widget.grid && widget.grid.h) || 1)
+          ),
+        1
+      );
+      let z = (slide.elementos || []).reduce(
+        (max, item) => Math.max(max, Number(item.z) || 0),
+        0
+      );
+      let touched = before !== (slide.elementos || []).length;
+      widgets.forEach((widget) => {
+        if (present[widget.id]) return;
+        z += 1;
+        slide.elementos.push(
+          slideElementFromGrid(widget, widget.grid, maxBottom, z)
+        );
+        added += 1;
+        touched = true;
+      });
+      if (existing && touched) updated += 1;
+    });
+    const changed = created + updated + added + removed;
+    if (changed > 0) {
+      markDirty();
+      render();
+    }
+    const summary = changed
+      ? `<p>Diapositivas creadas: ${created} · actualizadas: ${updated} · widgets añadidos: ${added} · referencias quitadas: ${removed}.</p><p>Los cambios quedan pendientes de guardar.</p>`
+      : "<p>No hay cambios: todas las hojas con widgets publicados ya tienen sus diapositivas al día.</p>";
+    modal("Sincronizar desde hojas", summary, [
+      { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+    ]);
+  }
+
   async function open() {
     if (
       (typeof isEditor === "function" && !isEditor()) ||
       document.body.classList.contains("is-viewer")
     ) {
-      return;
+      throw new Error("Solo los editores pueden abrir diapositivas.");
     }
-    showViewSlides();
     const status = document.getElementById("sl-status");
     if (status) status.textContent = "Cargando…";
-    try {
-      const data = await api("/api/presentation");
-      state.role = data.role || "viewer";
-      state.deck = data.deck || { slides: [] };
-      (state.deck.slides || []).forEach((slide) => {
-        if (slide && Array.isArray(slide.elementos)) {
-          slide.elementos = slide.elementos.filter(
-            (item) => !item || String(item.tipo || "").toLowerCase() !== "logo"
-          );
-        }
-      });
-      state.estado = data.estado || {};
-      state.dashboard = data.dashboard || { pages: [] };
-      state.widgetMap = widgetMapFromDashboard(state.dashboard);
-      state.slideId = slides().length ? slides()[0].id : null;
-      state.elementId = null;
-      state.dirty = false;
-      state.zoom = 1;
-      render();
-    } catch (error) {
-      showError(error.message);
-    }
+    const data = await api("/api/presentation");
+    state.role = data.role || "viewer";
+    state.deck = data.deck || { slides: [] };
+    (state.deck.slides || []).forEach((slide) => {
+      if (slide && Array.isArray(slide.elementos)) {
+        slide.elementos = slide.elementos.filter(
+          (item) => !item || String(item.tipo || "").toLowerCase() !== "logo"
+        );
+      }
+    });
+    state.estado = data.estado || {};
+    state.dashboard = data.dashboard || { pages: [] };
+    state.widgetMap = widgetMapFromDashboard(state.dashboard);
+    const removed = pruneOrphanWidgetElements();
+    state.slideId = slides().length ? slides()[0].id : null;
+    state.elementId = null;
+    state.dirty = removed > 0;
+    state.zoom = 1;
+    state.loaded = true;
+    render();
+    notifyStudioDirty();
   }
 
   async function save(showFeedback) {
@@ -9483,6 +8147,7 @@ if (document.readyState === "loading") {
       });
       state.deck = data.deck;
       state.dirty = false;
+      notifyStudioDirty();
       render();
       if (showFeedback) {
         modal("Cambios guardados", "La presentación se guardó correctamente.", [
@@ -9602,15 +8267,13 @@ if (document.readyState === "loading") {
 
   /* ------------------------------------------------------------------- bind */
   function bind() {
-    const nav = document.querySelector('[data-nav="slides"]');
-    if (nav) nav.addEventListener("click", open);
     const addSlideButton = document.getElementById("sl-add-slide");
     if (addSlideButton) addSlideButton.addEventListener("click", addSlide);
+    const syncButton = document.getElementById("sl-sync");
+    if (syncButton) syncButton.addEventListener("click", syncFromSheets);
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.addEventListener("click", () => addElement(button.dataset.slAdd));
     });
-    const saveButton = document.getElementById("sl-save");
-    if (saveButton) saveButton.addEventListener("click", () => save(true));
     const generateButton = document.getElementById("sl-generate");
     if (generateButton) generateButton.addEventListener("click", generate);
     const authorizeButton = document.getElementById("sl-authorize");
@@ -9653,9 +8316,65 @@ if (document.readyState === "loading") {
       });
     }
     window.addEventListener("resize", () => {
-      if (state.deck) renderStage();
+      if (!state.deck || !state.loaded) return;
+      const wrap = document.getElementById("sl-stage-wrap");
+      if (wrap && wrap.clientWidth) renderStage();
     });
   }
+
+  window.SlidesStudio = {
+    open,
+    close() {
+      state.loaded = false;
+      state.deck = null;
+      state.estado = {};
+      state.dashboard = null;
+      state.widgetMap = {};
+      state.slideId = null;
+      state.elementId = null;
+      state.dirty = false;
+      state.dragSlideId = null;
+      notifyStudioDirty();
+    },
+    isLoaded() {
+      return Boolean(state.loaded);
+    },
+    isDirty() {
+      return Boolean(state.dirty);
+    },
+    save,
+    resize() {
+      if (state.deck && state.loaded) renderStage();
+    },
+    refreshDashboard(dashboard) {
+      state.dashboard = dashboard || { pages: [] };
+      state.widgetMap = widgetMapFromDashboard(state.dashboard);
+      if (state.loaded) {
+        const removed = pruneOrphanWidgetElements();
+        if (removed > 0) markDirty();
+        render();
+      }
+    },
+    syncFromSheets,
+    audiencias() {
+      return Object.keys(allTags());
+    },
+    widgetUsage(widgetId) {
+      let count = 0;
+      slides().forEach((slide) => {
+        (slide.elementos || []).forEach((element) => {
+          if (
+            element &&
+            element.tipo === "widget" &&
+            element.widget_id === widgetId
+          ) {
+            count += 1;
+          }
+        });
+      });
+      return count;
+    },
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bind);

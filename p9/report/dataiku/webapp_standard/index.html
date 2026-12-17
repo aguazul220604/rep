@@ -23,9 +23,6 @@
           >
             Dashboard
           </button>
-          <button class="nav-item" data-nav="slides" type="button">
-            Gestión de diapositivas
-          </button>
           <button class="nav-item" data-nav="envios" type="button">
             Envío de reportes
           </button>
@@ -1585,219 +1582,6 @@
             </div>
           </section>
 
-          <section class="view view--deck" id="view-presentacion" hidden>
-            <div class="deck-head">
-              <div class="deck-head-top">
-                <div class="deck-title-block">
-                  <h2 class="deck-page-title">Gestión de Diapositivas</h2>
-                </div>
-                <div class="deck-actions">
-                  <span class="deck-status" id="deck-status"></span>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-save"
-                    type="button"
-                    hidden
-                  >
-                    Guardar cambios
-                  </button>
-                  <button
-                    class="btn btn--danger btn--sm"
-                    id="btn-deck-generate"
-                    type="button"
-                    hidden
-                  >
-                    Generar .pptx
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-download"
-                    type="button"
-                    hidden
-                  >
-                    Descargar
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-export-section"
-                    type="button"
-                    hidden
-                  >
-                    Descargar sección
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-upload"
-                    type="button"
-                    hidden
-                  >
-                    Subir versión
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-authorize"
-                    type="button"
-                    hidden
-                  >
-                    Autorizar
-                  </button>
-                  <button
-                    class="btn btn--danger btn--sm"
-                    id="btn-deck-envios"
-                    type="button"
-                    hidden
-                  >
-                    Gestionar envío
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-present"
-                    type="button"
-                  >
-                    Presentar
-                  </button>
-                </div>
-              </div>
-              <div class="deck-tabs" id="deck-tabs" role="tablist"></div>
-              <div class="deck-design-bar">
-                <div class="deck-theme-controls" id="deck-theme-controls"></div>
-                <span class="deck-tab-hint" id="deck-tab-hint"></span>
-              </div>
-            </div>
-
-            <div class="deck-workbench">
-              <aside class="deck-left">
-                <div class="deck-left-head">
-                  <div class="panel-title" id="deck-left-title">Diapositivas</div>
-                  <button
-                    class="btn btn--ghost btn--sm deck-add-slide"
-                    id="btn-deck-add-slide"
-                    type="button"
-                    hidden
-                  >
-                    + Añadir diapositiva
-                  </button>
-                  <button
-                    class="btn btn--danger btn--sm deck-add-slide"
-                    id="btn-deck-delete-slide"
-                    type="button"
-                    hidden
-                  >
-                    Eliminar diapositiva
-                  </button>
-                </div>
-                <div class="deck-thumb-list" id="deck-thumb-list"></div>
-                <div class="deck-carousel" id="deck-carousel"></div>
-                <div class="deck-palette" id="deck-palette" hidden>
-                  <div class="panel-title">Gráficos del dashboard</div>
-                  <div class="deck-palette-list" id="deck-palette-list"></div>
-                </div>
-              </aside>
-
-              <div class="deck-center">
-                <div class="deck-toolbar" id="deck-toolbar">
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="texto"
-                    type="button"
-                    hidden
-                  >
-                    Texto
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="titulo"
-                    type="button"
-                    hidden
-                  >
-                    Título
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="kpi"
-                    type="button"
-                    hidden
-                  >
-                    KPI
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="chart"
-                    type="button"
-                    hidden
-                  >
-                    Gráfica
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="tabla"
-                    type="button"
-                    hidden
-                  >
-                    Tabla
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="imagen"
-                    type="button"
-                    hidden
-                  >
-                    Imagen
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    data-add="forma"
-                    type="button"
-                    hidden
-                  >
-                    Forma
-                  </button>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-deck-delete-element"
-                    type="button"
-                    hidden
-                  >
-                    Eliminar
-                  </button>
-                  <span class="deck-zoom">
-                    <button
-                      class="btn btn--ghost btn--sm"
-                      id="deck-zoom-out"
-                      type="button"
-                    >
-                      −
-                    </button>
-                    <span id="deck-zoom-label">100%</span>
-                    <button
-                      class="btn btn--ghost btn--sm"
-                      id="deck-zoom-in"
-                      type="button"
-                    >
-                      +
-                    </button>
-                  </span>
-                </div>
-                <div class="deck-stage-wrap" id="deck-stage-wrap">
-                  <div class="deck-stage" id="deck-stage"></div>
-                </div>
-              </div>
-
-              <aside class="deck-inspector" id="deck-inspector">
-                <div class="panel-title">Propiedades</div>
-                <div class="deck-inspector-body" id="deck-inspector-body"></div>
-              </aside>
-            </div>
-
-            <input type="file" id="deck-image-input" accept="image/*" hidden />
-            <input
-              type="file"
-              id="deck-version-input"
-              accept=".pptx"
-              hidden
-            />
-          </section>
-
           <section class="view view--envios" id="view-envios" hidden>
             <div class="dash-head">
               <div class="dash-title">
@@ -1848,71 +1632,6 @@
               </section>
             </div>
           </section>
-
-          <section class="view view--slides" id="view-slides" hidden>
-            <div class="sl-head">
-              <div class="sl-title-block">
-                <h2 class="sl-heading">Gestión de diapositivas</h2>
-                <span class="sl-status" id="sl-status"></span>
-              </div>
-              <div class="sl-actions">
-                <button class="btn btn--ghost btn--sm" id="sl-save" type="button">
-                  Guardar
-                </button>
-                <button class="btn btn--danger btn--sm" id="sl-generate" type="button">
-                  Generar .pptx
-                </button>
-                <button class="btn btn--ghost btn--sm" id="sl-authorize" type="button">
-                  Autorizar
-                </button>
-                <button class="btn btn--ghost btn--sm" id="sl-download" type="button">
-                  Descargar
-                </button>
-              </div>
-            </div>
-            <div class="sl-body">
-              <aside class="sl-left">
-                <div class="panel-title">Diapositivas</div>
-                <div class="sl-slides" id="sl-slides"></div>
-                <button class="btn btn--danger btn--sm" id="sl-add-slide" type="button">
-                  + Diapositiva
-                </button>
-                <div class="panel-title">Audiencias (tags)</div>
-                <div class="sl-tags" id="sl-tags"></div>
-              </aside>
-              <main class="sl-canvas-wrap">
-                <div class="sl-toolbar">
-                  <button class="btn btn--ghost btn--sm" data-sl-add="texto" type="button">
-                    Texto
-                  </button>
-                  <button class="btn btn--ghost btn--sm" data-sl-add="forma" type="button">
-                    Forma
-                  </button>
-                  <button class="btn btn--ghost btn--sm" data-sl-add="widget" type="button">
-                    Widget
-                  </button>
-                  <button class="btn btn--ghost btn--sm" id="sl-delete" type="button">
-                    Eliminar
-                  </button>
-                  <label class="sl-check">
-                    <input type="checkbox" id="sl-snap" checked />
-                    Snap
-                  </label>
-                  <span class="sl-zoom" id="sl-zoom-label"></span>
-                  <button class="btn btn--ghost btn--sm" id="sl-zoom-out" type="button">
-                    −
-                  </button>
-                  <button class="btn btn--ghost btn--sm" id="sl-zoom-in" type="button">
-                    +
-                  </button>
-                </div>
-                <div class="sl-stage-wrap" id="sl-stage-wrap">
-                  <div class="sl-stage" id="sl-stage"></div>
-                </div>
-              </main>
-              <aside class="sl-inspector" id="sl-inspector"></aside>
-            </div>
-          </section>
         </main>
       </div>
     </div>
@@ -1924,6 +1643,28 @@
             <span id="studio-report-name"></span>
             <span class="dash-sep">/</span>
             <strong>Studio</strong>
+          </div>
+          <div class="studio-mode" id="studio-mode" role="tablist" aria-label="Modo del Studio">
+            <button
+              class="studio-mode-btn is-active"
+              id="studio-mode-dashboard"
+              type="button"
+              data-studio-mode="dashboard"
+              role="tab"
+              aria-selected="true"
+            >
+              Dashboard
+            </button>
+            <button
+              class="studio-mode-btn"
+              id="studio-mode-slides"
+              type="button"
+              data-studio-mode="slides"
+              role="tab"
+              aria-selected="false"
+            >
+              Diapositivas
+            </button>
           </div>
           <div class="studio-pages" id="studio-pages"></div>
           <div class="studio-top-actions">
@@ -1944,7 +1685,7 @@
             </button>
           </div>
         </header>
-        <div class="studio-body">
+        <div class="studio-body" id="studio-body">
           <aside class="studio-left">
             <div class="panel-title">Dataset</div>
             <div class="studio-dataset-picker" id="studio-dataset"></div>
@@ -1974,6 +1715,78 @@
             </div>
             <div class="studio-inspector-body" id="studio-inspector-body"></div>
           </aside>
+        </div>
+
+        <div class="studio-slides-body" id="studio-slides-body" hidden>
+          <div class="sl-head">
+            <div class="sl-title-block">
+              <h2 class="sl-heading">Diapositivas</h2>
+              <span class="sl-status" id="sl-status"></span>
+            </div>
+            <div class="sl-actions">
+              <button class="btn btn--danger btn--sm" id="sl-generate" type="button">
+                Generar .pptx
+              </button>
+              <button class="btn btn--ghost btn--sm" id="sl-authorize" type="button">
+                Autorizar
+              </button>
+              <button class="btn btn--ghost btn--sm" id="sl-download" type="button">
+                Descargar
+              </button>
+            </div>
+          </div>
+          <div class="sl-body">
+            <aside class="sl-left">
+              <div class="panel-title">Diapositivas</div>
+              <div class="sl-slides" id="sl-slides"></div>
+              <div class="sl-left-actions">
+                <button class="btn btn--danger btn--sm" id="sl-add-slide" type="button">
+                  + Diapositiva
+                </button>
+                <button
+                  class="btn btn--ghost btn--sm"
+                  id="sl-sync"
+                  type="button"
+                  title="Crea o actualiza diapositivas a partir de las hojas del dashboard"
+                >
+                  Sincronizar desde hojas
+                </button>
+              </div>
+              <div class="panel-title">Audiencias (tags)</div>
+              <div class="sl-tags" id="sl-tags"></div>
+            </aside>
+            <main class="sl-canvas-wrap">
+              <div class="sl-toolbar">
+                <button class="btn btn--ghost btn--sm" data-sl-add="texto" type="button">
+                  Texto
+                </button>
+                <button class="btn btn--ghost btn--sm" data-sl-add="forma" type="button">
+                  Forma
+                </button>
+                <button class="btn btn--ghost btn--sm" data-sl-add="widget" type="button">
+                  Widget
+                </button>
+                <button class="btn btn--ghost btn--sm" id="sl-delete" type="button">
+                  Eliminar
+                </button>
+                <label class="sl-check">
+                  <input type="checkbox" id="sl-snap" checked />
+                  Snap
+                </label>
+                <span class="sl-zoom" id="sl-zoom-label"></span>
+                <button class="btn btn--ghost btn--sm" id="sl-zoom-out" type="button">
+                  −
+                </button>
+                <button class="btn btn--ghost btn--sm" id="sl-zoom-in" type="button">
+                  +
+                </button>
+              </div>
+              <div class="sl-stage-wrap" id="sl-stage-wrap">
+                <div class="sl-stage" id="sl-stage"></div>
+              </div>
+            </main>
+            <aside class="sl-inspector" id="sl-inspector"></aside>
+          </div>
         </div>
       </div>
     </div>

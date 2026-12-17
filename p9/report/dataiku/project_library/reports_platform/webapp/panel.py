@@ -14,6 +14,7 @@ ESTADO_CARGADO = "cargado"
 ESTADO_PROCESANDO = "procesando"
 ESTADO_LISTO = "listo"
 ESTADO_ERROR = "error"
+ESTADO_PENDIENTE_SELECCION = "pendiente_seleccion"
 
 ESTADOS_VALIDOS = {
     ESTADO_SIN_ARCHIVO,
@@ -21,6 +22,7 @@ ESTADOS_VALIDOS = {
     ESTADO_PROCESANDO,
     ESTADO_LISTO,
     ESTADO_ERROR,
+    ESTADO_PENDIENTE_SELECCION,
 }
 
 
@@ -189,6 +191,10 @@ def list_states(folder=None) -> List[Dict[str, Any]]:
                 "job_id": estado.get("job_id"),
                 "updated_at": estado.get("updated_at"),
                 "rows": _state_rows(estado),
+                "selection_mode": estado.get("selection_mode"),
+                "observed_candidate": estado.get("observed_candidate"),
+                "processed_candidate": estado.get("processed_candidate"),
+                "failed_candidate": estado.get("failed_candidate"),
             }
         )
     return result
@@ -215,10 +221,13 @@ def _save_gate_selection(
     user: Optional[str],
     folder=None,
     auto: bool = False,
+    observed_candidate: Optional[str] = None,
 ) -> Dict[str, Any]:
     panel = storage.get_folder(folder=folder)
     paths = storage.section_paths(rid)
     selected_at = storage.now()
+    mode = "auto" if auto else "manual"
+    observed = observed_candidate or dataset["name"]
     selection = {
         "source": "datagate",
         "dataset": dataset["name"],
@@ -226,6 +235,8 @@ def _save_gate_selection(
         "selected_by": user,
         "selected_at": selected_at,
         "auto": bool(auto),
+        "mode": mode,
+        "observed_candidate": observed,
     }
     storage.write_json(panel, paths["gate_selection"], selection)
     estado = {
@@ -237,6 +248,8 @@ def _save_gate_selection(
         "selected_at": selected_at,
         "job_id": None,
         "message": None,
+        "selection_mode": mode,
+        "observed_candidate": observed,
     }
     _write_estado(panel, rid, estado)
     storage.append_audit(
@@ -267,7 +280,31 @@ def select_gate_dataset(
             "La seccion {} esta procesando; espera a que termine.".format(rid)
         )
     dataset = gate.validate_dataset(dataset_name)
-    return _save_gate_selection(rid, dataset, user, folder=folder, auto=False)
+    observed = dataset["name"]
+    try:
+        candidates = gate.section_candidates(rid)
+        if candidates:
+            observed = candidates[0]["name"]
+    except Exception:
+        pass
+    return _save_gate_selection(
+        rid,
+        dataset,
+        user,
+        folder=folder,
+        auto=False,
+        observed_candidate=observed,
+    )
+
+
+def confirm_selection(
+    rid: str,
+    dataset_name: str,
+    folder=None,
+    user: Optional[str] = None,
+) -> Dict[str, Any]:
+    select_gate_dataset(rid, dataset_name, folder=folder, user=user)
+    return execute(rid, folder=folder, user=user)
 
 
 def _resolve_gate_selection(
@@ -383,6 +420,7 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
             "La seccion {} ya esta procesando.".format(rid)
         )
     selection = _resolve_gate_selection(rid, user=user, folder=folder)
+    selection_mode = "auto" if selection.get("auto") else "manual"
 
     resolution = resolve_section_terminal(rid, folder=folder)
     run = {
@@ -392,6 +430,7 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
         "selected_at": selection.get("selected_at"),
         "requested_at": storage.now(),
         "requested_by": user,
+        "selection_mode": selection_mode,
     }
     estado = {
         "status": ESTADO_PROCESANDO,
@@ -406,6 +445,10 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
         "dataset_terminal": resolution.get("dataset_terminal"),
         "dataset_candidates": resolution.get("dataset_candidates"),
         "resolution": resolution.get("resolution"),
+        "selection_mode": selection_mode,
+        "observed_candidate": selection.get("observed_candidate"),
+        "processed_candidate": selection["dataset"],
+        "failed_candidate": None,
     }
     _write_estado(panel, rid, estado)
     try:
@@ -428,6 +471,7 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
         estado["status"] = ESTADO_ERROR
         estado["message"] = "No se pudo iniciar el proceso: {}".format(exc)
         estado["finished_at"] = storage.now()
+        estado["failed_candidate"] = selection["dataset"]
         _write_estado(panel, rid, estado)
         storage.append_audit(
             panel,
@@ -447,6 +491,21 @@ def _age_seconds(value: Any) -> Optional[float]:
         return None
     reference = datetime.now(started.tzinfo) if started.tzinfo else datetime.now()
     return (reference - started).total_seconds()
+
+
+def _mark_error_candidate(estado: Dict[str, Any]) -> None:
+    name = estado.get("dataset_gate") or (
+        (estado.get("run") or {}).get("dataset")
+        if isinstance(estado.get("run"), dict)
+        else None
+    )
+    if not name:
+        return
+    estado["failed_candidate"] = name
+    if not estado.get("observed_candidate"):
+        estado["observed_candidate"] = name
+    if not estado.get("processed_candidate"):
+        estado["processed_candidate"] = name
 
 
 def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
@@ -470,6 +529,7 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
         estado["status"] = ESTADO_ERROR
         estado["message"] = "Tiempo de espera agotado para {}.".format(rid)
         estado["finished_at"] = storage.now()
+        _mark_error_candidate(estado)
         _write_estado(panel, rid, estado)
         storage.append_audit(
             panel,
@@ -490,6 +550,7 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
             estado["status"] = ESTADO_ERROR
             estado["message"] = message
             estado["finished_at"] = storage.now()
+            _mark_error_candidate(estado)
             _write_estado(panel, rid, estado)
             storage.append_audit(
                 panel,
@@ -514,6 +575,7 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
             estado["status"] = ESTADO_ERROR
             estado["message"] = message
             estado["finished_at"] = storage.now()
+            _mark_error_candidate(estado)
             _write_estado(panel, rid, estado)
             storage.append_audit(
                 panel,
@@ -530,6 +592,7 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
             "El procesamiento fallo. Revisa el job {} en Dataiku.".format(job_id)
         )
         estado["finished_at"] = storage.now()
+        _mark_error_candidate(estado)
         _write_estado(panel, rid, estado)
         storage.append_audit(
             panel,
@@ -560,6 +623,10 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
             )
         estado["columns"] = ingesta.get("columns")
         estado["finished_at"] = storage.now()
+        estado["processed_candidate"] = (
+            estado.get("dataset_gate") or (estado.get("run") or {}).get("dataset")
+        )
+        estado["failed_candidate"] = None
         _write_estado(panel, rid, estado)
         storage.append_audit(
             panel,
@@ -569,6 +636,10 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
             detail=estado.get("dataset_terminal"),
             rows=estado.get("rows"),
         )
+        try:
+            cleanup_gate_datasets(rid, folder=folder)
+        except Exception:
+            pass
         return estado
 
     return estado
@@ -689,7 +760,6 @@ def reset_all(
 
 def _reset(rid: str, delete_file: bool, folder=None) -> None:
     panel = storage.get_folder(folder=folder)
-    section = get_section(rid, folder=folder)
     paths = storage.section_paths(rid)
     if delete_file:
         storage.delete_path(panel, paths["latest"])
@@ -697,15 +767,245 @@ def _reset(rid: str, delete_file: bool, folder=None) -> None:
         storage.delete_path(panel, paths["uploads"])
         estado: Dict[str, Any] = {"status": ESTADO_SIN_ARCHIVO}
     else:
-        estado = {
-            "status": (
-                ESTADO_CARGADO
-                if storage.exists(panel, paths["gate_selection"])
-                or storage.exists(panel, paths["latest"])
-                else ESTADO_SIN_ARCHIVO
+        storage.delete_path(panel, paths["latest"])
+        storage.delete_path(panel, paths["gate_selection"])
+        storage.delete_path(panel, paths["uploads"])
+        estado = {"status": ESTADO_PENDIENTE_SELECCION}
+    _write_estado(panel, rid, estado)
+
+
+def _latest_gate_candidate(
+    rid: str, datasets: Optional[List[Dict[str, Any]]] = None
+) -> Optional[Dict[str, Any]]:
+    matches = gate.section_candidates(rid, datasets=datasets)
+    return matches[0] if matches else None
+
+
+def _delete_dss_dataset(name: str) -> None:
+    import dataiku  # type: ignore
+
+    project = dataiku.api_client().get_default_project()
+    dataset = None
+    if hasattr(project, "get_dataset"):
+        try:
+            dataset = project.get_dataset(name)
+        except Exception:
+            dataset = None
+    if dataset is not None and hasattr(dataset, "delete"):
+        dataset.delete()
+        return
+    if hasattr(project, "delete_dataset"):
+        project.delete_dataset(name)
+        return
+    raise RuntimeError(
+        "La API de Dataiku no permite eliminar el dataset '{}'.".format(name)
+    )
+
+
+def cleanup_gate_datasets(
+    rid: str, folder=None, keep_versions: Optional[int] = None
+) -> List[str]:
+    panel = storage.get_folder(folder=folder)
+    estado = _read_estado(panel, rid)
+    active = (
+        estado.get("dataset_gate")
+        or _selected_dataset(panel, rid)
+        or (estado.get("run") or {}).get("dataset")
+    )
+    if not active:
+        return []
+    try:
+        keep = int(
+            keep_versions
+            if keep_versions is not None
+            else getattr(config, "GATE_KEEP_VERSIONS", 1)
+        )
+    except (TypeError, ValueError):
+        keep = 1
+    keep = max(1, keep)
+    try:
+        datasets = gate.list_gate_datasets()
+    except gate.GateUnavailableError:
+        return []
+    candidates = gate.section_candidates(rid, datasets=datasets)
+    names = [item["name"] for item in candidates]
+    if active not in names:
+        return []
+    active_index = names.index(active)
+    older = names[active_index + 1 :]
+    protected = set(older[: keep - 1])
+    deleted: List[str] = []
+    for name in older:
+        if name in protected:
+            continue
+        try:
+            _delete_dss_dataset(name)
+            deleted.append(name)
+            storage.append_audit(
+                panel,
+                storage.section_paths(rid)["audit"],
+                "cleanup_dataset",
+                rid=rid,
+                detail=name,
             )
+        except Exception as exc:
+            storage.append_audit(
+                panel,
+                storage.section_paths(rid)["audit"],
+                "cleanup_error",
+                rid=rid,
+                detail="{}: {}".format(name, exc),
+            )
+    return deleted
+
+
+def _record_auto_failure(
+    panel,
+    rid: str,
+    candidate_name: str,
+    exc: Exception,
+    user: Optional[str],
+) -> Dict[str, Any]:
+    estado = _read_estado(panel, rid)
+    if estado.get("status") == ESTADO_ERROR:
+        estado["failed_candidate"] = candidate_name
+        estado["observed_candidate"] = candidate_name
+        estado["processed_candidate"] = candidate_name
+        estado["selection_mode"] = "auto"
+        if not estado.get("message"):
+            estado["message"] = str(exc)
+    else:
+        now = storage.now()
+        estado = {
+            "status": ESTADO_ERROR,
+            "source": "datagate",
+            "dataset_gate": candidate_name,
+            "file_name": candidate_name,
+            "run": {
+                "source": "datagate",
+                "dataset": candidate_name,
+                "connection": config.GATE_CONNECTION,
+                "requested_at": now,
+                "requested_by": user,
+                "selection_mode": "auto",
+            },
+            "job_id": None,
+            "message": str(exc),
+            "started_at": now,
+            "finished_at": now,
+            "selection_mode": "auto",
+            "observed_candidate": candidate_name,
+            "processed_candidate": candidate_name,
+            "failed_candidate": candidate_name,
         }
     _write_estado(panel, rid, estado)
+    storage.append_audit(
+        panel,
+        storage.section_paths(rid)["audit"],
+        "error",
+        rid=rid,
+        user=user,
+        detail=str(exc),
+    )
+    return estado
+
+
+def auto_process_pending(
+    folder=None, user: str = "scenario_auto"
+) -> List[Dict[str, Any]]:
+    panel = storage.get_folder(folder=folder)
+    datasets = gate.list_gate_datasets()
+    actions: List[Dict[str, Any]] = []
+    for section in load_sections(folder=folder):
+        if not section.get("activo", True):
+            continue
+        rid = section["seccion_id"]
+        estado = _read_estado(panel, rid)
+        status = estado.get("status")
+        if status not in ESTADOS_VALIDOS:
+            status = ESTADO_SIN_ARCHIVO
+        if status == ESTADO_PENDIENTE_SELECCION:
+            continue
+        if status == ESTADO_PROCESANDO:
+            try:
+                estado = refresh_status(rid, folder=folder)
+                status = estado.get("status")
+            except Exception:
+                continue
+            if status in (ESTADO_PROCESANDO, ESTADO_PENDIENTE_SELECCION):
+                continue
+            if status == ESTADO_ERROR:
+                _mark_error_candidate(estado)
+                _write_estado(panel, rid, estado)
+            elif status == ESTADO_LISTO:
+                deleted = cleanup_gate_datasets(rid, folder=folder)
+                if deleted:
+                    actions.append(
+                        {
+                            "seccion_id": rid,
+                            "action": "cleanup",
+                            "deleted": deleted,
+                        }
+                    )
+                continue
+        if status == ESTADO_ERROR:
+            if not estado.get("failed_candidate"):
+                _mark_error_candidate(estado)
+                _write_estado(panel, rid, estado)
+        candidate = _latest_gate_candidate(rid, datasets=datasets)
+        if not candidate:
+            continue
+        cand_name = candidate["name"]
+        if status == ESTADO_ERROR and (
+            estado.get("failed_candidate") == cand_name
+            or estado.get("observed_candidate") == cand_name
+        ):
+            continue
+        if status == ESTADO_LISTO:
+            active = (
+                estado.get("dataset_gate")
+                or _selected_dataset(panel, rid)
+                or (estado.get("run") or {}).get("dataset")
+            )
+            if active == cand_name or estado.get("observed_candidate") == cand_name:
+                deleted = cleanup_gate_datasets(rid, folder=folder)
+                if deleted:
+                    actions.append(
+                        {
+                            "seccion_id": rid,
+                            "action": "cleanup",
+                            "deleted": deleted,
+                        }
+                    )
+                continue
+        try:
+            _save_gate_selection(
+                rid,
+                candidate,
+                user,
+                folder=folder,
+                auto=True,
+                observed_candidate=cand_name,
+            )
+            execute(rid, folder=folder, user=user)
+            actions.append(
+                {
+                    "seccion_id": rid,
+                    "action": "executed",
+                    "dataset": cand_name,
+                }
+            )
+        except Exception as exc:
+            _record_auto_failure(panel, rid, cand_name, exc, user)
+            actions.append(
+                {
+                    "seccion_id": rid,
+                    "action": "error",
+                    "dataset": cand_name,
+                    "error": str(exc),
+                }
+            )
+    return actions
 
 
 class TerminalAmbiguousError(ValueError):

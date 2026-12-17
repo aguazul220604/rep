@@ -1411,11 +1411,13 @@ def register_api_routes(app) -> None:
     def gate_select(rid):
         payload = request.get_json(silent=True) or {}
         dataset_name = payload.get("dataset") or payload.get("dataset_gate")
+        confirm = bool(payload.get("confirm") or payload.get("execute"))
         _, user = _current_role()
         try:
-            estado = panel.select_gate_dataset(
-                rid, dataset_name, user=user
-            )
+            if confirm:
+                estado = panel.confirm_selection(rid, dataset_name, user=user)
+            else:
+                estado = panel.select_gate_dataset(rid, dataset_name, user=user)
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "estado": estado})

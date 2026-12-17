@@ -185,8 +185,7 @@ body:not(.is-editor) .dash-head-actions {
   display: none;
 }
 
-body:not(.is-editor) #view-carga,
-body:not(.is-editor) #view-pre-dashboard,
+body:not(.is-editor) #report-manager,
 body:not(.is-editor) #view-presentacion,
 body:not(.is-editor) #view-envios,
 body:not(.is-editor) #view-slides {
@@ -492,6 +491,67 @@ body:not(.is-editor) #view-slides {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--s4);
+}
+
+.report-manager {
+  margin-bottom: var(--s6);
+  padding: var(--s4);
+  border: 1px solid var(--rule-strong);
+  background: var(--paper-raised);
+}
+
+.report-manager[hidden] {
+  display: none;
+}
+
+.report-manager-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s4);
+  margin-bottom: var(--s4);
+}
+
+.report-manager-head .page-description {
+  margin: 0;
+}
+
+.report-manager-title {
+  margin: 0 0 var(--s2);
+  font-family: var(--font-display);
+  font-stretch: 112%;
+  font-weight: 780;
+  font-size: var(--t-heading);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.report-manager .carga-actions {
+  margin-bottom: 0;
+  flex-wrap: wrap;
+}
+
+.report-manager .report-card {
+  padding: var(--s4);
+  gap: var(--s3);
+}
+
+.report-manager .gate-picker {
+  min-height: 0;
+  padding: var(--s3);
+}
+
+.report-manager .card-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: var(--s2);
+}
+
+@media (max-width: 900px) {
+  .report-manager-head {
+    flex-direction: column;
+  }
 }
 
 /* ------------------------------------------------------------------- Cards */

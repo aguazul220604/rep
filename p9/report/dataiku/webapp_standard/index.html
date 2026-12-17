@@ -18,12 +18,9 @@
         <nav class="sidebar-nav" id="sidebar-nav">
           <button
             class="nav-item nav-item--active"
-            data-nav="carga"
+            data-nav="dashboard"
             type="button"
           >
-            Gestión de reportes
-          </button>
-          <button class="nav-item" data-nav="dashboard" type="button">
             Dashboard
           </button>
           <button class="nav-item" data-nav="slides" type="button">
@@ -1475,53 +1472,39 @@
         </header>
 
         <main class="page">
-          <section class="view view--carga" id="view-carga" hidden>
-            <p class="page-description">
-              Sistema centralizado para la gestión operativa del control de
-              incidentes. Procesa los datasets aprobados y aterrizados por
-              Data Gate.
-            </p>
-
-            <div class="carga-actions">
-              <button
-                class="btn btn--danger btn--pill"
-                id="btn-open-dashboard"
-                type="button"
-                disabled
-              >
-                Gestionar Dashboard
-              </button>
-              <button
-                class="btn btn--pill"
-                id="btn-execute-all"
-                type="button"
-                disabled
-              >
-                Ejecutar todos los procesos
-              </button>
-              <button
-                class="btn btn--ghost btn--pill"
-                id="btn-reset-all"
-                type="button"
-                hidden
-              >
-                Reiniciar los procesos
-              </button>
-            </div>
-
-            <div class="report-grid" id="report-grid"></div>
-          </section>
-
-          <section
-            class="view view--pre-dashboard"
-            id="view-pre-dashboard"
-            hidden
-          >
-            <h2 class="pre-dash-title" id="pre-dash-title"></h2>
-            <div class="pre-dash-body" id="pre-dash-body"></div>
-          </section>
-
           <section class="view view--dashboard" id="view-dashboard" hidden>
+            <section class="report-manager" id="report-manager" hidden>
+              <div class="report-manager-head">
+                <div>
+                  <h2 class="report-manager-title">Gestión de reportes</h2>
+                  <p class="page-description">
+                    Los datasets aprobados por Data Gate se procesan
+                    automáticamente. Revisa el estado, reinicia un reporte o
+                    elige otro dataset cuando lo necesites.
+                  </p>
+                </div>
+                <div class="carga-actions">
+                  <button
+                    class="btn btn--pill"
+                    id="btn-execute-all"
+                    type="button"
+                    disabled
+                  >
+                    Ejecutar todos los procesos
+                  </button>
+                  <button
+                    class="btn btn--ghost btn--pill"
+                    id="btn-reset-all"
+                    type="button"
+                    hidden
+                  >
+                    Reiniciar los procesos
+                  </button>
+                </div>
+              </div>
+              <div class="report-grid" id="report-grid"></div>
+            </section>
+
             <div class="dash-head">
               <div class="dash-title">
                 <span id="dash-report-id"></span>

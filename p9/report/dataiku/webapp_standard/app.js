@@ -5,7 +5,7 @@ const state = {
   secciones: [],
   gate: { datasets: [], secciones: {}, error: null },
   busy: false,
-  view: "carga",
+  view: "dashboard",
   viewRid: null,
   processWatchTimer: null,
 };
@@ -250,12 +250,13 @@ async function loadSections() {
   state.role = data.role || state.role;
   state.secciones = data.secciones || [];
   await loadGateSources();
+  const manager = document.getElementById("report-manager");
+  if (manager) manager.hidden = !isEditor();
   renderNavReports();
   renderGrid();
   updateFooterButton();
   const enviosNav = document.querySelector('[data-nav="envios"]');
   if (enviosNav) enviosNav.hidden = !isEditor();
-  if (state.view === "pre-dashboard") renderPreDashboard();
   watchProcessingSections();
 }
 
@@ -296,6 +297,7 @@ async function reconcileProcessingSections(rids) {
   }
   if (changed) {
     await loadSections();
+    maybeRefreshDashboard();
   } else {
     watchProcessingSections();
   }
@@ -437,11 +439,9 @@ function renderNavReports() {
       button.dataset.nav = section.seccion_id;
       button.title = section.nombre || section.seccion_id;
       button.addEventListener("click", () => {
-        if (section.estado === "listo") {
-          openDashboard(section.seccion_id);
-          return;
-        }
-        openPreDashboard(section.seccion_id);
+        openDashboard(section.seccion_id).catch((error) =>
+          showError(error.message)
+        );
       });
       container.appendChild(button);
     });
@@ -468,6 +468,10 @@ function statusText(section) {
       return section.dataset_gate || section.file_name || "Dataset procesado";
     case "error":
       return section.message || "Ocurrió un error en el procesamiento";
+    case "pendiente_seleccion":
+      return effective
+        ? `Selección pendiente. Dataset detectado: ${effective}`
+        : "Selecciona el dataset aprobado para procesar.";
     default:
       return "Sin dataset aprobado seleccionado.";
   }
@@ -493,6 +497,12 @@ function actionFor(section) {
       return null;
     case "error":
       return { label: "Reintentar", disabled: !editor, danger: false };
+    case "pendiente_seleccion":
+      return {
+        label: "Confirmar y procesar",
+        disabled: !editor || gateOptions(section.seccion_id).length === 0,
+        danger: false,
+      };
     default:
       return { label: "Ejecutar proceso", disabled: true, danger: false };
   }
@@ -548,7 +558,7 @@ function buildGatePicker(section, { large = false } = {}) {
   }
   if (editable && options.length > 0) {
     select.addEventListener("change", () => {
-      selectGateDataset(section.seccion_id, select.value);
+      onGateSelectChange(section.seccion_id, select);
     });
   }
   wrap.appendChild(select);
@@ -563,25 +573,140 @@ function buildGatePicker(section, { large = false } = {}) {
   return wrap;
 }
 
-async function selectGateDataset(rid, dataset) {
-  if (!dataset || state.busy) return;
+function promptDatasetChange(rid, dataset) {
+  return new Promise((resolve) => {
+    const current = gateEffectiveDataset(rid) || "el dataset actual";
+    showModal({
+      title: "Cambiar dataset del reporte",
+      html: true,
+      body: `<p>Se procesará el dataset <strong>${escapeAttr(
+        dataset
+      )}</strong> para <strong>${escapeAttr(
+        sectionLabel(rid)
+      )}</strong>.</p><p>Esto reemplazará los datos activos (actual: ${escapeAttr(
+        current
+      )}).</p>`,
+      actions: [
+        {
+          label: "Cancelar",
+          className: "btn--ghost",
+          onClick: () => {
+            closeModal();
+            resolve(false);
+          },
+        },
+        {
+          label: "Confirmar y procesar",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            resolve(true);
+          },
+        },
+      ],
+    });
+  });
+}
+
+async function onGateSelectChange(rid, select) {
+  const section = sectionById(rid);
+  if (!section || state.busy || !select) return;
+  const dataset = select.value;
+  if (!dataset) return;
+  if (section.estado === "pendiente_seleccion") return;
+  const info = gateInfo(rid);
+  const current =
+    section.dataset_gate ||
+    (info && info.seleccionado) ||
+    (info && info.auto && info.auto.name) ||
+    "";
+  if (dataset === current) return;
+  const confirmed = await promptDatasetChange(rid, dataset);
+  if (!confirmed) {
+    renderGrid();
+    return;
+  }
+  await confirmDatasetProcess(rid, dataset);
+}
+
+function confirmPendingSelection(section) {
+  const rid = section.seccion_id;
+  const select = document.getElementById(`gate-select-${rid}`);
+  const dataset = (select && select.value) || gateEffectiveDataset(rid);
+  if (!dataset) {
+    showError(
+      "No hay un dataset aprobado de Data Gate disponible para este reporte."
+    );
+    return;
+  }
+  promptDatasetChange(rid, dataset).then((confirmed) => {
+    if (confirmed) confirmDatasetProcess(rid, dataset);
+    else renderGrid();
+  });
+}
+
+async function confirmDatasetProcess(rid, dataset) {
+  if (state.busy) return;
   state.busy = true;
   renderGrid();
+  updateFooterButton();
+  showProcessModal(rid);
   try {
     await api(`/api/gate-select/${rid}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dataset }),
+      body: JSON.stringify({ dataset, confirm: true }),
     });
+    const final = await pollUntilDone(rid);
+    closeModal();
     await loadSections();
+    if (final && final.status === "error") {
+      showError(final.message || `El proceso de ${rid} falló.`);
+    }
+    maybeRefreshDashboard();
   } catch (error) {
+    closeModal();
     showError(error.message);
     await loadSections();
   } finally {
     state.busy = false;
     renderGrid();
-    if (state.view === "pre-dashboard") renderPreDashboard();
+    updateFooterButton();
   }
+}
+
+function resetSection(section) {
+  if (state.busy || !isEditor()) return;
+  const rid = section.seccion_id;
+  showModal({
+    title: "Reiniciar reporte",
+    html: true,
+    body: `<p>Se limpiará el estado y la selección de <strong>${escapeAttr(
+      section.nombre || rid
+    )}</strong>.</p><p>El procesamiento automático quedará en pausa hasta que confirmes un dataset.</p>`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Reiniciar",
+        className: "btn--danger",
+        onClick: async () => {
+          closeModal();
+          if (state.busy) return;
+          state.busy = true;
+          renderGrid();
+          updateFooterButton();
+          try {
+            await api(`/api/reset/${rid}`, { method: "POST" });
+          } catch (error) {
+            showError(error.message);
+          } finally {
+            state.busy = false;
+            await loadSections();
+          }
+        },
+      },
+    ],
+  });
 }
 
 function buildSectionAction(section) {
@@ -600,6 +725,7 @@ function buildSectionAction(section) {
 
 function renderGrid() {
   const grid = document.getElementById("report-grid");
+  if (!grid) return;
   grid.innerHTML = "";
 
   state.secciones.forEach((section) => {
@@ -629,63 +755,27 @@ function renderGrid() {
     }
 
     if (isEditor()) {
+      const actions = el("div", "card-actions");
       const actionButton = buildSectionAction(section);
-      if (actionButton) {
-        const actions = el("div", "card-actions");
-        actions.appendChild(actionButton);
-        card.appendChild(actions);
-      }
+      if (actionButton) actions.appendChild(actionButton);
+      const resetButton = el("button", "btn btn--ghost btn--sm", "Reiniciar");
+      resetButton.type = "button";
+      resetButton.disabled = state.busy || section.estado === "procesando";
+      resetButton.addEventListener("click", () => resetSection(section));
+      actions.appendChild(resetButton);
+      if (actions.children.length) card.appendChild(actions);
     }
 
     grid.appendChild(card);
   });
 }
 
-function openPreDashboard(rid) {
-  const section = sectionById(rid);
-  if (!section) return;
-  if (section.estado === "listo") {
-    openDashboard(rid);
-    return;
-  }
-  state.viewRid = rid;
-  showView("pre-dashboard");
-  renderPreDashboard();
-}
-
-function renderPreDashboard() {
-  const section = state.viewRid ? sectionById(state.viewRid) : null;
-  if (!section) {
-    showView("carga");
-    return;
-  }
-  if (section.estado === "listo") {
-    openDashboard(section.seccion_id);
-    return;
-  }
-
-  document.getElementById("pre-dash-title").textContent =
-    section.nombre || section.seccion_id;
-  const body = document.getElementById("pre-dash-body");
-  body.innerHTML = "";
-  body.appendChild(buildGatePicker(section, { large: true }));
-
-  const status = el("p", "pre-dash-status", statusText(section));
-  if (section.estado === "error") status.classList.add("is-error");
-  body.appendChild(status);
-
-  if (isEditor()) {
-    const actionButton = buildSectionAction(section);
-    if (actionButton) {
-      const actions = el("div", "pre-dash-actions");
-      actions.appendChild(actionButton);
-      body.appendChild(actions);
-    }
-  }
-}
-
 /* --------------------------------------------------------------- Operaciones */
 function onCardAction(section) {
+  if (section.estado === "pendiente_seleccion") {
+    confirmPendingSelection(section);
+    return;
+  }
   if (section.estado === "listo") {
     openDashboard(section.seccion_id);
     return;
@@ -773,7 +863,7 @@ async function runExecute(rid) {
     state.busy = false;
     renderGrid();
     updateFooterButton();
-    if (state.view === "pre-dashboard") renderPreDashboard();
+    maybeRefreshDashboard();
   }
 }
 
@@ -882,8 +972,9 @@ function onResetAll() {
   showModal({
     title: "Reiniciar los procesos",
     body:
-      "Se reiniciarán todas las secciones, incluidas las que están en " +
-      "\"Procesando\". Las selecciones de datasets se conservan. " +
+      "Se limpiarán el estado y la selección de todas las secciones. " +
+      "Cada reporte quedará pendiente de selección y el procesamiento " +
+      "automático se pausará hasta que confirmes un dataset. " +
       "Los jobs activos en Dataiku no se cancelan.",
     actions: [
       { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
@@ -969,15 +1060,11 @@ function escapeAttr(value) {
 
 function showView(name) {
   if (!isEditor() && name !== "dashboard") return;
-  const carga = document.getElementById("view-carga");
-  const preDashView = document.getElementById("view-pre-dashboard");
   const dashboardView = document.getElementById("view-dashboard");
   const deckView = document.getElementById("view-presentacion");
   const enviosView = document.getElementById("view-envios");
   const slidesView = document.getElementById("view-slides");
-  carga.hidden = name !== "carga";
-  if (preDashView) preDashView.hidden = name !== "pre-dashboard";
-  dashboardView.hidden = name !== "dashboard";
+  if (dashboardView) dashboardView.hidden = name !== "dashboard";
   if (deckView) deckView.hidden = name !== "presentacion";
   if (enviosView) enviosView.hidden = name !== "envios";
   if (slidesView) slidesView.hidden = name !== "slides";
@@ -985,9 +1072,7 @@ function showView(name) {
   document.querySelectorAll(".sidebar-nav .nav-item").forEach((button) => {
     const nav = button.dataset.nav;
     let active = false;
-    if (name === "carga") active = nav === "carga";
-    else if (name === "pre-dashboard") active = nav === state.viewRid;
-    else if (name === "dashboard") active = nav === "dashboard";
+    if (name === "dashboard") active = nav === "dashboard";
     else if (name === "presentacion") active = nav === "diapositivas";
     else if (name === "slides") active = nav === "slides";
     else if (name === "envios") active = nav === "envios";
@@ -1237,6 +1322,13 @@ async function openDashboard(datasetId) {
   const tablePageSize = document.getElementById("table-page-size");
   if (tablePageSize) tablePageSize.value = "25";
   showView("dashboard");
+  if (editor && !state.secciones.length) {
+    try {
+      await loadSections();
+    } catch (error) {
+      showError(error.message);
+    }
+  }
   try {
     const [catalog, data] = await Promise.all([
       api("/api/datasets"),
@@ -1275,7 +1367,6 @@ async function openDashboard(datasetId) {
     startDashboardRefresh();
   } catch (error) {
     showError(error.message);
-    if (isEditor()) showView("carga");
   }
 }
 
@@ -1323,6 +1414,13 @@ async function checkDashboardVersion() {
     }
     if (signature !== dashState.lastVersion) {
       dashState.lastVersion = signature;
+      if (isEditor()) {
+        try {
+          await loadSections();
+        } catch (error) {
+          // Se reintenta en el siguiente ciclo.
+        }
+      }
       await reloadDatasetsCatalog();
       await loadDashboardFilters();
       if (dashState.rid) {
@@ -1346,6 +1444,12 @@ async function checkDashboardVersion() {
     }
   } catch (error) {
     setDashRefreshStatus("Sin conexión");
+  }
+}
+
+function maybeRefreshDashboard() {
+  if (state.view === "dashboard" && dashState.dashboard) {
+    checkDashboardVersion().catch(() => {});
   }
 }
 
@@ -5409,7 +5513,7 @@ async function openPresentation() {
     renderDeck();
   } catch (error) {
     showError(error.message);
-    showView("carga");
+    showView("dashboard");
   }
 }
 
@@ -7349,7 +7453,7 @@ async function openEnvios() {
     renderEnvios();
   } catch (error) {
     showError(error.message);
-    showView("carga");
+    showView("dashboard");
   }
 }
 
@@ -7987,10 +8091,6 @@ function bindShell() {
     }
   });
 
-  const cargaNav = document.querySelector('[data-nav="carga"]');
-  if (cargaNav) {
-    cargaNav.addEventListener("click", () => showView("carga"));
-  }
   const dashboardNav = document.querySelector('[data-nav="dashboard"]');
   if (dashboardNav) {
     dashboardNav.addEventListener("click", () => {
@@ -7999,9 +8099,24 @@ function bindShell() {
       );
     });
   }
-  document.getElementById("btn-gestion-reportes").addEventListener("click", () => {
-    showView("carga");
-  });
+  const gestionButton = document.getElementById("btn-gestion-reportes");
+  if (gestionButton) {
+    gestionButton.addEventListener("click", () => {
+      const scrollManager = () => {
+        const manager = document.getElementById("report-manager");
+        if (manager) {
+          manager.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+      if (state.view !== "dashboard" || !dashState.dashboard) {
+        openDashboard(dashState.rid || null)
+          .then(scrollManager)
+          .catch((error) => showError(error.message));
+      } else {
+        scrollManager();
+      }
+    });
+  }
   const editDashboard = document.getElementById("btn-edit-dashboard");
   if (editDashboard) editDashboard.addEventListener("click", openStudio);
   const studioClose = document.getElementById("studio-close");
@@ -8078,8 +8193,7 @@ async function initPanel() {
     }
     bindDeckShell();
     bindEnviosShell();
-    showView("carga");
-    await loadSections();
+    await openDashboard();
   } catch (error) {
     showError(error.message);
   }

@@ -81,6 +81,9 @@ ACCEPTED_EXTENSIONS = (".csv", ".xlsx", ".xls")
 GATE_DATASET_PREFIX = "dg_"
 GATE_CONNECTION = "hdfs_work"
 GATE_ZONE = "Landing Zone"
+GATE_KEEP_VERSIONS = 1
+AUTO_PROCESS_POLL_SECONDS = 5
+AUTO_PROCESS_WINDOW_SECONDS = 50
 
 TERMINAL_TAG = "webapp_terminal"
 TERMINAL_SUFFIXES = ("_final", "_pub")

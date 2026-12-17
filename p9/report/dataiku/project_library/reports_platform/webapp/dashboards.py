@@ -37,7 +37,7 @@ def default_dashboard(rid: str, folder=None) -> Dict[str, Any]:
         "pages": [
             {
                 "id": "p1",
-                "titulo": "Resumen",
+                "titulo": "Página 1",
                 "widgets": [],
             }
         ],
@@ -58,10 +58,11 @@ def default_project_dashboard() -> Dict[str, Any]:
         "pages": [
             {
                 "id": "p1",
-                "titulo": "Resumen",
+                "titulo": "Página 1",
                 "widgets": [],
             }
         ],
+        "audiencias": [],
         "filters": [],
         "derived_fields": [],
     }
@@ -283,12 +284,12 @@ def _validate_formato(formato: Any, widget_id: str) -> Dict[str, Any]:
     return result
 
 
-def _audiencias(value: Any, widget_id: str) -> List[str]:
+def _audiencias(value: Any, owner: str) -> List[str]:
     if value in (None, ""):
         return []
     if not isinstance(value, list):
         raise DashboardValidationError(
-            "Las audiencias del widget {} deben ser una lista.".format(widget_id)
+            "Las audiencias de {} deben ser una lista.".format(owner)
         )
     result: List[str] = []
     for raw in value:
@@ -939,6 +940,10 @@ def validate_project_dashboard(
             "El dashboard requiere al menos una pagina."
         )
 
+    has_catalog = "audiencias" in payload
+    catalog = (
+        _audiencias(payload.get("audiencias"), "dashboard") if has_catalog else []
+    )
     seen_pages: set = set()
     seen_widgets: set = set()
     normalized_pages: List[Dict[str, Any]] = []
@@ -964,10 +969,22 @@ def validate_project_dashboard(
             _validate_project_widget(widget, position, seen_widgets, datasets)
             for position, widget in enumerate(widgets)
         ]
+        for widget in normalized_widgets:
+            tags = widget.get("audiencias") or []
+            if has_catalog:
+                filtered = [tag for tag in tags if tag in catalog]
+                if filtered:
+                    widget["audiencias"] = filtered
+                else:
+                    widget.pop("audiencias", None)
+            else:
+                for tag in tags:
+                    if tag not in catalog:
+                        catalog.append(tag)
         normalized_pages.append(
             {
                 "id": page_id,
-                "titulo": str(page.get("titulo") or "Resumen"),
+                "titulo": str(page.get("titulo") or "Página {}".format(index + 1)),
                 "widgets": normalized_widgets,
             }
         )
@@ -977,6 +994,7 @@ def validate_project_dashboard(
     result["dashboard_id"] = str(
         payload.get("dashboard_id") or "main"
     ).strip() or "main"
+    result["audiencias"] = catalog
     result["filters"] = _validate_project_filters(
         payload.get("filters"), datasets
     )
@@ -1076,7 +1094,7 @@ def validate_dashboard(
         normalized_pages.append(
             {
                 "id": page_id,
-                "titulo": str(page.get("titulo") or "Resumen"),
+                "titulo": str(page.get("titulo") or "Página {}".format(index + 1)),
                 "widgets": normalized_widgets,
             }
         )
@@ -1112,10 +1130,26 @@ def validate_dashboard(
     return result
 
 
+def _migrate_page_titles(data: Dict[str, Any]) -> Dict[str, Any]:
+    pages = data.get("pages")
+    if not isinstance(pages, list):
+        return data
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        if str(page.get("id") or "") != "p1":
+            continue
+        title = str(page.get("titulo") or "").strip()
+        if not title or title == "Resumen":
+            page["titulo"] = "Página 1"
+    return data
+
+
 def load_dashboard(rid: str, folder=None) -> Dict[str, Any]:
     folder_obj = storage.get_folder(folder=folder)
     data = storage.read_json(folder_obj, dashboard_path(rid))
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
+        data = _migrate_page_titles(data)
         data["persisted"] = True
         return data
     seed = default_dashboard(rid, folder=folder)
@@ -1158,10 +1192,51 @@ def save_dashboard(
     return normalized
 
 
+def _migrate_project_dashboard(data: Dict[str, Any]) -> Dict[str, Any]:
+    data = _migrate_page_titles(data)
+    catalog: List[str] = []
+
+    def add_tag(value: Any) -> None:
+        text = str(value or "").strip()[:MAX_AUDIENCIA_LENGTH]
+        if text and text not in catalog:
+            catalog.append(text)
+
+    raw_catalog = data.get("audiencias")
+    if isinstance(raw_catalog, list):
+        for tag in raw_catalog:
+            add_tag(tag)
+    for page in data.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict):
+                continue
+            raw = widget.get("audiencias")
+            if isinstance(raw, list):
+                for tag in raw:
+                    add_tag(tag)
+    try:
+        from . import presentations
+
+        deck = presentations.load_slides_deck()
+        for slide in deck.get("slides") or []:
+            if not isinstance(slide, dict):
+                continue
+            raw = slide.get("tags")
+            if isinstance(raw, list):
+                for tag in raw:
+                    add_tag(tag)
+    except Exception:
+        pass
+    data["audiencias"] = catalog
+    return data
+
+
 def load_project_dashboard(folder=None) -> Dict[str, Any]:
     folder_obj = storage.get_folder(folder=folder)
     data = storage.read_json(folder_obj, project_dashboard_path())
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
+        data = _migrate_project_dashboard(data)
         data["persisted"] = True
         return data
     seed = default_project_dashboard()

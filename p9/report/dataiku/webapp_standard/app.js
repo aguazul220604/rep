@@ -1082,7 +1082,7 @@ function activePage() {
   }
   const pages = dashState.dashboard.pages;
   if (!pages.length) {
-    pages.push({ id: "p1", titulo: "Resumen", widgets: [] });
+    pages.push({ id: "p1", titulo: "Página 1", widgets: [] });
   }
   let page = pages.find((item) => item.id === dashState.activePageId);
   if (!page) {
@@ -1127,22 +1127,19 @@ function widgetAudiencias(widget) {
   return widget.audiencias.filter((tag) => String(tag || "").trim());
 }
 
-function audienceCatalog() {
-  const seen = {};
-  dashboardWidgets().forEach((widget) => {
-    widgetAudiencias(widget).forEach((tag) => {
-      seen[tag] = true;
-    });
+function dashboardAudiencias() {
+  const raw = dashState.dashboard && dashState.dashboard.audiencias;
+  if (!Array.isArray(raw)) return [];
+  const result = [];
+  raw.forEach((tag) => {
+    const clean = String(tag || "").trim();
+    if (clean && result.indexOf(clean) < 0) result.push(clean);
   });
-  if (
-    window.SlidesStudio &&
-    typeof window.SlidesStudio.audiencias === "function"
-  ) {
-    window.SlidesStudio.audiencias().forEach((tag) => {
-      if (tag) seen[tag] = true;
-    });
-  }
-  return Object.keys(seen).sort((a, b) => a.localeCompare(b));
+  return result;
+}
+
+function audienceCatalog() {
+  return dashboardAudiencias();
 }
 
 function uniqueWidgetId() {
@@ -2638,6 +2635,15 @@ async function saveDashboard(silent) {
     });
     dashState.dashboard = data.dashboard;
     dashState.dirty = false;
+    if (
+      window.SlidesStudio &&
+      typeof window.SlidesStudio.refreshDashboard === "function"
+    ) {
+      window.SlidesStudio.refreshDashboard(dashState.dashboard);
+      if (typeof window.SlidesStudio.syncAudiencias === "function") {
+        window.SlidesStudio.syncAudiencias();
+      }
+    }
     applyDashboardTheme();
     const studioSave = document.getElementById("studio-save");
     if (studioSave) studioSave.classList.remove("is-dirty");
@@ -3412,10 +3418,11 @@ function renderStudioPages() {
   select.id = "studio-page-select";
   select.className = "studio-page-select";
   select.setAttribute("aria-label", "Página del dashboard");
-  pages.forEach((page) => {
+  pages.forEach((page, index) => {
     const option = document.createElement("option");
     option.value = page.id;
-    option.textContent = (page.titulo || "").trim() || page.id || "Página";
+    option.textContent =
+      (page.titulo || "").trim() || page.id || `Página ${index + 1}`;
     if (page.id === dashState.activePageId) option.selected = true;
     select.appendChild(option);
   });
@@ -3442,12 +3449,23 @@ function renderStudioPages() {
   container.appendChild(remove);
 }
 
+function nextPageTitle(pages) {
+  let max = 0;
+  pages.forEach((page) => {
+    const match = /^Página\s+(\d+)$/i.exec(
+      String((page && page.titulo) || "").trim()
+    );
+    if (match) max = Math.max(max, Number(match[1]));
+  });
+  return `Página ${Math.max(max, pages.length) + 1}`;
+}
+
 function addStudioPage() {
   if (!dashState.dashboard) return;
   dashPushHistory();
   const pages = dashState.dashboard.pages;
   const id = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-  pages.push({ id, titulo: `Página ${pages.length + 1}`, widgets: [] });
+  pages.push({ id, titulo: nextPageTitle(pages), widgets: [] });
   dashState.activePageId = id;
   dashState.selectedWidgetId = null;
   markDirty();
@@ -3864,12 +3882,144 @@ function renderDashboardThemeSection(body) {
   body.appendChild(form);
 }
 
+function addDashboardAudience(tag) {
+  if (!dashState.dashboard) return "";
+  const clean = String(tag || "").trim().slice(0, 60);
+  if (!clean) return "";
+  if (!Array.isArray(dashState.dashboard.audiencias)) {
+    dashState.dashboard.audiencias = [];
+  }
+  if (dashState.dashboard.audiencias.indexOf(clean) < 0) {
+    dashState.dashboard.audiencias.push(clean);
+  }
+  return clean;
+}
+
+function dashboardAudienceUsage(tag) {
+  let count = 0;
+  const pages = (dashState.dashboard && dashState.dashboard.pages) || [];
+  pages.forEach((page) => {
+    (page.widgets || []).forEach((widget) => {
+      if (widgetAudiencias(widget).indexOf(tag) >= 0) count += 1;
+    });
+  });
+  return count;
+}
+
+function removeDashboardAudience(tag) {
+  if (!dashState.dashboard) return;
+  const clean = String(tag || "").trim();
+  if (!clean) return;
+  const pages = dashState.dashboard.pages || [];
+  dashState.dashboard.audiencias = dashboardAudiencias().filter(
+    (item) => item !== clean
+  );
+  pages.forEach((page) => {
+    (page.widgets || []).forEach((widget) => {
+      if (!Array.isArray(widget.audiencias)) return;
+      const next = widget.audiencias.filter(
+        (item) => String(item || "").trim() !== clean
+      );
+      if (next.length) widget.audiencias = next;
+      else delete widget.audiencias;
+    });
+  });
+}
+
+function deleteDashboardAudience(tag) {
+  if (!dashState.dashboard) return;
+  const clean = String(tag || "").trim();
+  if (!clean) return;
+  const usage = dashboardAudienceUsage(clean);
+  const detail = usage
+    ? `Se quitará de ${usage} widget${usage === 1 ? "" : "s"} y de los tags de diapositivas.`
+    : "Se quitará del catálogo global y de los tags de diapositivas.";
+  showModal({
+    title: "Eliminar audiencia global",
+    body: `¿Eliminar la audiencia "${clean}"? ${detail}`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Eliminar",
+        className: "btn--danger",
+        onClick: () => {
+          closeModal();
+          dashPushHistory();
+          removeDashboardAudience(clean);
+          markDirty();
+          renderStudioWidgets();
+          renderStudioInspector();
+        },
+      },
+    ],
+  });
+}
+
+function renderDashboardAudienceSection(body) {
+  if (!dashState.dashboard) return;
+  body.appendChild(el("div", "panel-title", "Audiencias globales"));
+  body.appendChild(
+    el(
+      "p",
+      "studio-hint",
+      "Se guardan con el dashboard y están disponibles en todas las hojas y diapositivas."
+    )
+  );
+  const catalog = dashboardAudiencias();
+  const host = el("div", "sl-tags");
+  if (!catalog.length) {
+    host.appendChild(
+      el("p", "studio-hint", "Aún no hay audiencias globales.")
+    );
+  }
+  catalog.forEach((tag) => {
+    const chip = el("span", "sl-tag is-active", tag);
+    const remove = el("button", null, "×");
+    remove.type = "button";
+    remove.title = "Eliminar audiencia global";
+    remove.addEventListener("click", () => deleteDashboardAudience(tag));
+    chip.appendChild(remove);
+    host.appendChild(chip);
+  });
+  body.appendChild(host);
+  const input = studioInput("", "text", () => {});
+  input.placeholder = "Nueva audiencia global (Enter)";
+  const addAudience = () => {
+    const clean = String(input.value || "").trim().slice(0, 60);
+    if (!clean) return;
+    if (dashboardAudiencias().indexOf(clean) >= 0) {
+      showError("La audiencia ya existe.");
+      return;
+    }
+    dashPushHistory();
+    addDashboardAudience(clean);
+    markDirty();
+    renderStudioInspector();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addAudience();
+    }
+  });
+  body.appendChild(studioRow("Agregar audiencia global", input));
+  const addButton = el(
+    "button",
+    "btn btn--ghost btn--sm",
+    "Añadir audiencia global"
+  );
+  addButton.type = "button";
+  addButton.addEventListener("click", addAudience);
+  body.appendChild(addButton);
+}
+
 function renderStudioDashboardSettings(body) {
   const dashboard = dashState.dashboard;
   if (!dashboard) return;
 
   if (isEditor()) {
     renderDashboardThemeSection(body);
+    renderDashboardAudienceSection(body);
   }
 
   body.appendChild(el("div", "panel-title", "Filtros del dashboard"));
@@ -4710,7 +4860,11 @@ function renderInspectorPublicacion(body, widget) {
   const toggles = el("div", "studio-audiencias");
   if (!catalog.length) {
     toggles.appendChild(
-      el("p", "studio-hint", "Aún no existen audiencias. Crea la primera abajo.")
+      el(
+        "p",
+        "studio-hint",
+        "Aún no existen audiencias globales. Crea la primera abajo."
+      )
     );
   }
   catalog.forEach((tag) => {
@@ -4738,17 +4892,22 @@ function renderInspectorPublicacion(body, widget) {
   });
   body.appendChild(studioRow("Audiencias", toggles));
   const input = studioInput("", "text", () => {});
-  input.placeholder = "Nueva audiencia (Enter)";
+  input.placeholder = "Nueva audiencia global (Enter)";
   const addAudience = () => {
-    const clean = String(input.value || "").trim();
+    const clean = String(input.value || "").trim().slice(0, 60);
     if (!clean) return;
-    editSelectedWidget((item) => {
-      const current = Array.isArray(item.audiencias)
-        ? item.audiencias.slice()
-        : [];
-      if (current.indexOf(clean) < 0) current.push(clean);
-      item.audiencias = current;
-    });
+    const item = widgetById(dashState.selectedWidgetId);
+    if (!item) return;
+    dashPushHistory();
+    addDashboardAudience(clean);
+    const current = Array.isArray(item.audiencias)
+      ? item.audiencias.slice()
+      : [];
+    if (current.indexOf(clean) < 0) current.push(clean);
+    item.audiencias = current;
+    markDirty();
+    renderStudioWidgets();
+    renderStudioInspector();
   };
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -4756,11 +4915,11 @@ function renderInspectorPublicacion(body, widget) {
       addAudience();
     }
   });
-  body.appendChild(studioRow("Agregar audiencia", input));
+  body.appendChild(studioRow("Agregar audiencia global", input));
   const addButton = el(
     "button",
     "btn btn--ghost btn--sm",
-    "Añadir audiencia"
+    "Crear audiencia global"
   );
   addButton.type = "button";
   addButton.addEventListener("click", addAudience);
@@ -6741,6 +6900,17 @@ if (document.readyState === "loading") {
       .filter(Boolean);
   }
 
+  function globalAudiencias() {
+    const raw = state.dashboard && state.dashboard.audiencias;
+    if (!Array.isArray(raw)) return [];
+    const result = [];
+    raw.forEach((tag) => {
+      const clean = String(tag || "").trim();
+      if (clean && result.indexOf(clean) < 0) result.push(clean);
+    });
+    return result;
+  }
+
   function slideInheritedTags(slide) {
     const tags = [];
     ((slide && slide.elementos) || []).forEach((element) => {
@@ -6989,29 +7159,38 @@ if (document.readyState === "loading") {
     const host = document.getElementById("sl-tags");
     if (!host) return;
     host.innerHTML = "";
-    const tags = allTags();
-    const names = Object.keys(tags);
-    if (!names.length) {
+    const catalog = globalAudiencias();
+    if (!catalog.length) {
       host.appendChild(
-        node("p", "sl-empty", "Sin audiencias. Agrega tags en la diapositiva.")
+        node(
+          "p",
+          "sl-empty",
+          "Sin audiencias globales. Créalas en el Studio del Dashboard."
+        )
       );
       return;
     }
-    names.forEach((tag) => {
+    const tags = allTags();
+    const slide = currentSlide();
+    const manual = (slide && slide.tags) || [];
+    catalog.forEach((tag) => {
+      const active = manual.indexOf(tag) >= 0;
+      const count = tags[tag] || 0;
       const chip = node(
         "button",
-        "sl-tag",
-        `${tag} (${tags[tag]})`
+        "sl-tag" + (active ? " is-active" : ""),
+        count ? `${tag} (${count})` : tag
       );
       chip.type = "button";
       chip.title = "Aplicar/quitar a la diapositiva actual";
+      chip.setAttribute("aria-pressed", String(active));
       chip.addEventListener("click", () => {
-        const slide = currentSlide();
-        if (!slide || state.role !== "editor") return;
-        slide.tags = slide.tags || [];
-        const index = slide.tags.indexOf(tag);
-        if (index >= 0) slide.tags.splice(index, 1);
-        else slide.tags.push(tag);
+        const current = currentSlide();
+        if (!current || state.role !== "editor") return;
+        current.tags = current.tags || [];
+        const index = current.tags.indexOf(tag);
+        if (index >= 0) current.tags.splice(index, 1);
+        else current.tags.push(tag);
         markDirty();
         render();
       });
@@ -7519,34 +7698,35 @@ if (document.readyState === "loading") {
       });
       host.appendChild(inheritedHost);
     }
-    host.appendChild(node("div", "sl-panel-title", "Tags manuales"));
-    const tagInput = input("", "text", (value) => {
-      const clean = String(value || "").trim();
-      if (!clean) return;
-      slide.tags = slide.tags || [];
-      if (slide.tags.indexOf(clean) < 0) slide.tags.push(clean);
-      markDirty();
-      render();
-    });
-    tagInput.placeholder = "Nueva audiencia (Enter)";
-    tagInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        tagInput.dispatchEvent(new Event("change"));
-      }
-    });
-    host.appendChild(row("Agregar tag", tagInput));
+    host.appendChild(node("div", "sl-panel-title", "Audiencias (tags)"));
     const tagsHost = node("div", "sl-tags");
-    (slide.tags || []).forEach((tag) => {
-      const chip = node("span", "sl-tag", tag);
-      const remove = node("button", null, "×");
-      remove.type = "button";
-      remove.addEventListener("click", () => {
-        slide.tags = (slide.tags || []).filter((item) => item !== tag);
+    const catalog = globalAudiencias();
+    if (!catalog.length) {
+      tagsHost.appendChild(
+        node(
+          "p",
+          "sl-empty",
+          "Sin audiencias globales. Créalas en el Studio del Dashboard."
+        )
+      );
+    }
+    catalog.forEach((tag) => {
+      const active = (slide.tags || []).indexOf(tag) >= 0;
+      const chip = node(
+        "button",
+        "sl-tag" + (active ? " is-active" : ""),
+        tag
+      );
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", String(active));
+      chip.addEventListener("click", () => {
+        slide.tags = slide.tags || [];
+        const index = slide.tags.indexOf(tag);
+        if (index >= 0) slide.tags.splice(index, 1);
+        else slide.tags.push(tag);
         markDirty();
         render();
       });
-      chip.appendChild(remove);
       tagsHost.appendChild(chip);
     });
     host.appendChild(tagsHost);
@@ -8357,8 +8537,28 @@ if (document.readyState === "loading") {
       }
     },
     syncFromSheets,
+    syncAudiencias() {
+      const catalog = globalAudiencias();
+      const allowed = {};
+      catalog.forEach((tag) => {
+        allowed[tag] = true;
+      });
+      let removed = 0;
+      slides().forEach((slide) => {
+        const current = Array.isArray(slide.tags) ? slide.tags : [];
+        const next = current.filter((tag) =>
+          allowed.hasOwnProperty(String(tag || "").trim())
+        );
+        if (next.length !== current.length) {
+          removed += current.length - next.length;
+          slide.tags = next;
+        }
+      });
+      if (removed > 0 && state.loaded) render();
+      return removed;
+    },
     audiencias() {
-      return Object.keys(allTags());
+      return globalAudiencias();
     },
     widgetUsage(widgetId) {
       let count = 0;

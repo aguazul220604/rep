@@ -429,9 +429,26 @@ def register_api_routes(app) -> None:
         _, user = _current_role()
         try:
             datasets = _dataset_columns_map()
+            try:
+                previous = dashboards.load_project_dashboard()
+            except Exception:
+                previous = {}
             saved = dashboards.save_project_dashboard(
                 payload, user=user, datasets=datasets
             )
+            previous_tags = {
+                str(tag or "").strip()
+                for tag in (previous.get("audiencias") or [])
+                if str(tag or "").strip()
+            }
+            current_tags = {
+                str(tag or "").strip()
+                for tag in (saved.get("audiencias") or [])
+                if str(tag or "").strip()
+            }
+            removed = previous_tags - current_tags
+            if removed:
+                presentations.remove_slide_tags(removed, user=user)
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "dashboard": saved})

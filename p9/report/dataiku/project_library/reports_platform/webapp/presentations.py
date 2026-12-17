@@ -1067,6 +1067,42 @@ def slides_tags(deck: Dict[str, Any], folder=None) -> List[str]:
     return tags
 
 
+def remove_slide_tags(tags, user: Optional[str] = None, folder=None) -> int:
+    removed = set()
+    for tag in tags or []:
+        text = str(tag or "").strip()[:60]
+        if text:
+            removed.add(text)
+    if not removed:
+        return 0
+    deck = load_slides_deck(folder=folder)
+    if not deck.get("persisted"):
+        return 0
+    changed = 0
+    for slide in deck.get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        raw = slide.get("tags")
+        if not isinstance(raw, list):
+            continue
+        next_tags: List[str] = []
+        for tag in raw:
+            text = str(tag or "").strip()[:60]
+            if not text:
+                continue
+            if text in removed:
+                changed += 1
+                continue
+            if text not in next_tags:
+                next_tags.append(text)
+        if next_tags != raw:
+            slide["tags"] = next_tags
+    if not changed:
+        return 0
+    save_slides_deck(deck, user=user, folder=folder)
+    return changed
+
+
 def generate_slides(user: Optional[str] = None, folder=None) -> Dict[str, Any]:
     deck = load_slides_deck(folder=folder)
     slides = deck.get("slides") or []

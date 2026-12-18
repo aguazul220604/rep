@@ -6864,7 +6864,7 @@ if (document.readyState === "loading") {
       (page.widgets || []).forEach((widget) => {
         if (!widget || !widget.id) return;
         const tipo = String(widget.tipo || "").toLowerCase();
-        if (["chart", "kpi", "table"].indexOf(tipo) < 0) return;
+        if (["chart", "kpi", "table", "insights"].indexOf(tipo) < 0) return;
         result[widget.id] = widget;
       });
     });
@@ -7478,6 +7478,48 @@ if (document.readyState === "loading") {
     const spec = Object.assign({}, widget.spec || {});
     if (widget.tipo === "kpi") spec.tipo = "kpi";
     if (widget.tipo === "table") spec.tipo = "table";
+    if (widget.tipo === "insights") {
+      try {
+        const rules = ((widget.spec && widget.spec.rules) || []).map(
+          (rule) => Object.assign({}, rule, { dataset })
+        );
+        const data = await api("/api/dashboard/insights", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            rules,
+            dataset,
+            filters: {},
+            derived_fields: derivedFor(dataset),
+          }),
+        });
+        if (body.dataset.token !== String(token)) return;
+        body.innerHTML = "";
+        const items = data.items || [];
+        if (!items.length) {
+          body.textContent = "Sin hallazgos para los datos actuales.";
+          return;
+        }
+        const list = node("ul", "insight-list");
+        items.forEach((item) => {
+          const row = node(
+            "li",
+            "insight-item insight-" + (item.severidad || "info")
+          );
+          row.appendChild(
+            node("strong", "insight-title", item.titulo || "Hallazgo")
+          );
+          row.appendChild(node("span", "insight-text", item.texto || ""));
+          list.appendChild(row);
+        });
+        body.appendChild(list);
+      } catch (error) {
+        if (body.dataset.token === String(token)) {
+          body.textContent = error.message;
+        }
+      }
+      return;
+    }
     try {
       const payload = await api("/api/chart", {
         method: "POST",
@@ -8160,65 +8202,156 @@ if (document.readyState === "loading") {
     return removed;
   }
 
-  function slideElementFromGrid(widget, grid, maxBottom, z) {
+  function slideThemeTextColor() {
+    const tema = state.dashboard && state.dashboard.tema;
+    return (tema && tema.texto) || "#002A34";
+  }
+
+  function widgetReadingOrder(widgets) {
+    return widgets
+      .map((widget, index) => ({ widget, index }))
+      .sort((a, b) => {
+        const ga = a.widget.grid || {};
+        const gb = b.widget.grid || {};
+        const ay = Number(ga.y) || 0;
+        const by = Number(gb.y) || 0;
+        if (ay !== by) return ay - by;
+        const ax = Number(ga.x) || 0;
+        const bx = Number(gb.x) || 0;
+        if (ax !== bx) return ax - bx;
+        return a.index - b.index;
+      })
+      .map((entry) => entry.widget);
+  }
+
+  function slideLayoutForWidgets(widgets) {
     const marginX = 48;
     const marginY = 44;
     const usableW = STAGE_W - marginX * 2;
     const usableH = STAGE_H - marginY * 2;
-    const columnWidth = usableW / 12;
-    const rows = Math.max(1, maxBottom);
-    const rowHeight = Math.min(54, usableH / rows);
-    const gx = Number(grid && grid.x) || 0;
-    const gy = Number(grid && grid.y) || 0;
+    const maxBottom = widgets.reduce((max, widget) => {
+      const grid = widget.grid || {};
+      return Math.max(
+        max,
+        (Number(grid.y) || 0) + Math.max(1, Number(grid.h) || 1)
+      );
+    }, 1);
+    return {
+      marginX,
+      marginY,
+      columnWidth: usableW / 12,
+      rowHeight: usableH / Math.max(1, maxBottom),
+      gap: 8,
+    };
+  }
+
+  function slideRectFromGrid(grid, layout) {
+    const gx = Math.max(0, Number(grid && grid.x) || 0);
+    const gy = Math.max(0, Number(grid && grid.y) || 0);
     const gw = Math.max(1, Number(grid && grid.w) || 4);
     const gh = Math.max(1, Number(grid && grid.h) || 3);
-    const gap = 10;
-    let x = marginX + gx * columnWidth + gap / 2;
-    let y = marginY + gy * rowHeight + gap / 2;
-    let w = Math.max(120, gw * columnWidth - gap);
-    let h = Math.max(90, gh * rowHeight - gap);
+    let x = layout.marginX + gx * layout.columnWidth + layout.gap / 2;
+    let y = layout.marginY + gy * layout.rowHeight + layout.gap / 2;
+    let w = Math.max(40, gw * layout.columnWidth - layout.gap);
+    let h = Math.max(24, gh * layout.rowHeight - layout.gap);
     x = Math.max(0, Math.min(x, STAGE_W - 40));
-    y = Math.max(0, Math.min(y, STAGE_H - 40));
-    w = Math.max(60, Math.min(w, STAGE_W - x));
-    h = Math.max(50, Math.min(h, STAGE_H - y));
+    y = Math.max(0, Math.min(y, STAGE_H - 24));
+    w = Math.max(40, Math.min(w, STAGE_W - x));
+    h = Math.max(24, Math.min(h, STAGE_H - y));
     return {
-      id: uid("e"),
-      tipo: "widget",
-      widget_id: widget.id,
-      widget_tipo: widget.tipo,
-      dataset: widget.dataset || "",
       x: Math.max(0, Math.floor(x * EMU)),
       y: Math.max(0, Math.floor(y * EMU)),
       w: Math.max(1, Math.floor(w * EMU)),
       h: Math.max(1, Math.floor(h * EMU)),
+    };
+  }
+
+  function slideElementFromWidget(widget, layout, z) {
+    const rect = slideRectFromGrid(widget.grid, layout);
+    const base = {
+      id: "sync_" + widget.id,
+      origen_widget_id: widget.id,
+      x: rect.x,
+      y: rect.y,
+      w: rect.w,
+      h: rect.h,
       rot: 0,
       z,
       estilo: {},
     };
+    const tipo = String(widget.tipo || "").toLowerCase();
+    const style = widget.style || {};
+    if (tipo === "title" || tipo === "text") {
+      const titulo = style.titulo || {};
+      const weight = Number(titulo.weight) || (tipo === "title" ? 700 : 400);
+      return Object.assign(base, {
+        tipo: "texto",
+        texto: widget.texto || (tipo === "title" ? "Título" : ""),
+        estilo: {
+          size: Number(titulo.size) || (tipo === "title" ? 22 : 13),
+          color: titulo.color || slideThemeTextColor(),
+          bold: weight >= 600,
+          align: style.align || titulo.align || "left",
+        },
+      });
+    }
+    if (tipo === "divider") {
+      const shape = style.shape || {};
+      const thickness = Math.max(1, Math.min(24, Number(shape.thickness) || 2));
+      const gy = Math.max(0, Number(widget.grid && widget.grid.y) || 0);
+      const cellCenter = layout.marginY + (gy + 0.5) * layout.rowHeight;
+      const hEmu = Math.max(2, thickness) * EMU;
+      const yEmu = Math.max(
+        0,
+        Math.min(
+          Math.round((cellCenter - thickness / 2) * EMU),
+          STAGE_H * EMU - hEmu
+        )
+      );
+      return Object.assign(base, {
+        tipo: "forma",
+        forma: "rect",
+        y: yEmu,
+        h: hEmu,
+        estilo: { color: shape.fill || "#7FAFBC" },
+      });
+    }
+    if (tipo === "shape") {
+      const shape = style.shape || {};
+      return Object.assign(base, {
+        tipo: "forma",
+        forma: "rect",
+        estilo: { color: shape.fill || "#0E6B72" },
+      });
+    }
+    if (["chart", "kpi", "table", "insights"].indexOf(tipo) >= 0) {
+      return Object.assign(base, {
+        tipo: "widget",
+        widget_id: widget.id,
+        widget_tipo: tipo,
+        dataset: widget.dataset || "",
+      });
+    }
+    return null;
   }
 
   function syncFromSheets() {
     if (state.role !== "editor" || !state.deck) return;
     const pages = (state.dashboard && state.dashboard.pages) || [];
-    const publishableFor = (page) =>
-      (page.widgets || []).filter(
-        (widget) =>
-          widget &&
-          widget.id &&
-          ["chart", "kpi", "table"].indexOf(
-            String(widget.tipo || "").toLowerCase()
-          ) >= 0 &&
-          widgetAudiencias(widget).length > 0
-      );
     let created = 0;
     let updated = 0;
     let added = 0;
+    let updatedElements = 0;
     let removed = pruneOrphanWidgetElements();
+    let skipped = 0;
     pages.forEach((page) => {
-      const widgets = publishableFor(page);
+      const widgets = (page.widgets || []).filter(
+        (widget) => widget && widget.id
+      );
+      if (!widgets.length) return;
       let slide = slides().find((entry) => entry.page_id === page.id);
       const existing = Boolean(slide);
-      if (!slide && !widgets.length) return;
+      const beforeSlide = existing ? JSON.stringify(slide) : null;
       if (!slide) {
         slide = {
           id: uid("s"),
@@ -8232,53 +8365,54 @@ if (document.readyState === "loading") {
         slides().push(slide);
         created += 1;
       }
-      const allowed = {};
-      widgets.forEach((widget) => {
-        allowed[widget.id] = true;
+      slide.nombre = String(page.titulo || page.id || "Hoja").slice(0, 80);
+      const ordered = widgetReadingOrder(widgets);
+      const layout = slideLayoutForWidgets(ordered);
+      const current = Array.isArray(slide.elementos) ? slide.elementos : [];
+      const isManaged = (item) => {
+        if (!item) return false;
+        if (item.origen_widget_id) return true;
+        return item.tipo === "widget";
+      };
+      const manual = current.filter((item) => item && !isManaged(item));
+      const oldManaged = current.filter(isManaged);
+      const oldOrigins = {};
+      oldManaged.forEach((item) => {
+        const origin = item.origen_widget_id || item.widget_id;
+        if (origin) oldOrigins[origin] = true;
       });
-      const before = (slide.elementos || []).length;
-      slide.elementos = (slide.elementos || []).filter((item) => {
-        if (!item || item.tipo !== "widget") return true;
-        return Boolean(allowed[item.widget_id]);
+      const nextManaged = [];
+      const nextOrigins = {};
+      ordered.forEach((widget, index) => {
+        const element = slideElementFromWidget(widget, layout, index + 1);
+        if (!element) {
+          skipped += 1;
+          return;
+        }
+        nextOrigins[widget.id] = true;
+        nextManaged.push(element);
+        if (oldOrigins[widget.id]) updatedElements += 1;
+        else added += 1;
       });
-      removed += before - slide.elementos.length;
-      const present = {};
-      (slide.elementos || []).forEach((item) => {
-        if (item && item.tipo === "widget") present[item.widget_id] = true;
+      oldManaged.forEach((item) => {
+        const origin = item.origen_widget_id || item.widget_id;
+        if (!origin || !nextOrigins[origin]) removed += 1;
       });
-      const maxBottom = widgets.reduce(
-        (max, widget) =>
-          Math.max(
-            max,
-            (Number(widget.grid && widget.grid.y) || 0) +
-              (Number(widget.grid && widget.grid.h) || 1)
-          ),
-        1
-      );
-      let z = (slide.elementos || []).reduce(
-        (max, item) => Math.max(max, Number(item.z) || 0),
-        0
-      );
-      let touched = before !== (slide.elementos || []).length;
-      widgets.forEach((widget) => {
-        if (present[widget.id]) return;
-        z += 1;
-        slide.elementos.push(
-          slideElementFromGrid(widget, widget.grid, maxBottom, z)
-        );
-        added += 1;
-        touched = true;
-      });
-      if (existing && touched) updated += 1;
+      slide.elementos = manual.concat(nextManaged);
+      if (existing && beforeSlide !== JSON.stringify(slide)) {
+        updated += 1;
+      }
     });
-    const changed = created + updated + added + removed;
+    const changed = created + updated + added + updatedElements + removed;
     if (changed > 0) {
       markDirty();
       render();
     }
     const summary = changed
-      ? `<p>Diapositivas creadas: ${created} · actualizadas: ${updated} · widgets añadidos: ${added} · referencias quitadas: ${removed}.</p><p>Los cambios quedan pendientes de guardar.</p>`
-      : "<p>No hay cambios: todas las hojas con widgets publicados ya tienen sus diapositivas al día.</p>";
+      ? `<p>Diapositivas creadas: ${created} · actualizadas: ${updated}.</p><p>Elementos sincronizados: ${added} nuevos · ${updatedElements} actualizados · ${removed} eliminados${
+          skipped ? ` · ${skipped} omitidos` : ""
+        }.</p><p>Los elementos manuales de las diapositivas se conservaron. Los cambios quedan pendientes de guardar.</p>`
+      : "<p>No hay cambios: todas las hojas con elementos ya están reflejadas en sus diapositivas.</p>";
     modal("Sincronizar desde hojas", summary, [
       { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
     ]);

@@ -628,7 +628,7 @@ def authorize(
 # ---------------------------------------------------------------------------
 
 SLIDES_ELEMENT_TYPES = {"texto", "forma", "widget"}
-SLIDES_WIDGET_TYPES = {"chart", "kpi", "table"}
+SLIDES_WIDGET_TYPES = {"chart", "kpi", "table", "insights"}
 SLIDES_AUDIT_PATH = "/slides/audit.jsonl"
 
 
@@ -752,6 +752,9 @@ def _validate_slides_element(
         if isinstance(item.get("estilo"), dict)
         else {},
     }
+    origen = str(item.get("origen_widget_id") or "").strip()[:120]
+    if origen:
+        normalized["origen_widget_id"] = origen
     if tipo == "texto":
         normalized["texto"] = str(item.get("texto") or "")
     elif tipo == "forma":
@@ -1938,6 +1941,60 @@ def _project_frame(dataset: Optional[str], folder=None):
     return frame
 
 
+def _render_insights_spec(
+    slide, element, widget, frame, dark: bool
+) -> None:
+    spec = widget.get("spec") if isinstance(widget.get("spec"), dict) else {}
+    rules = spec.get("rules")
+    if not isinstance(rules, list) or not rules:
+        dataset = str(widget.get("dataset") or element.get("dataset") or "").strip()
+        try:
+            dashboard = dashboards.load_project_dashboard()
+        except Exception:
+            dashboard = {}
+        configured = (
+            dashboard.get("insights") if isinstance(dashboard, dict) else None
+        )
+        if isinstance(configured, dict) and configured.get("enabled") is not False:
+            rules = [
+                rule
+                for rule in configured.get("rules") or []
+                if isinstance(rule, dict)
+                and str(rule.get("dataset") or "").strip() == dataset
+            ]
+        else:
+            rules = []
+    try:
+        items = analytics.build_insights(frame, rules)
+    except Exception as exc:  # noqa: BLE001
+        _placeholder(slide, element, "No se pudieron generar los hallazgos: {}".format(exc))
+        return
+    lines = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("titulo") or "Hallazgo")
+        text = str(item.get("texto") or "").strip()
+        lines.append("• {}: {}".format(title, text) if text else "• {}".format(title))
+    if not lines:
+        lines = ["Sin hallazgos para los datos actuales."]
+    estilo = element.get("estilo") if isinstance(element.get("estilo"), dict) else {}
+    box = _add_text(
+        slide,
+        int(element["x"]),
+        int(element["y"]),
+        int(element["w"]),
+        int(element["h"]),
+        "\n".join(lines),
+        size=float(estilo.get("size") or 13),
+        color=str(estilo.get("color") or ("#FFFFFF" if dark else DEFAULT_TEXT_COLOR)),
+        bold=False,
+        align=PP_ALIGN.LEFT,
+        anchor=MSO_ANCHOR.TOP,
+    )
+    _apply_rotation(box, element)
+
+
 def _add_widget_element(slide, element, widget, frame, dark: bool) -> None:
     tipo = str(widget.get("tipo") or "chart").strip().lower()
     spec = widget.get("spec") if isinstance(widget.get("spec"), dict) else {}
@@ -1945,6 +2002,8 @@ def _add_widget_element(slide, element, widget, frame, dark: bool) -> None:
         _render_kpi_spec(slide, element, spec, frame, dark)
     elif tipo == "table":
         _render_table_spec(slide, element, spec, frame, dark)
+    elif tipo == "insights":
+        _render_insights_spec(slide, element, widget, frame, dark)
     else:
         _render_chart_spec(slide, element, spec, frame)
 

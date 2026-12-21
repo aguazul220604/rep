@@ -26,7 +26,7 @@ from .. import config, storage
 from . import analytics, charts, dashboards
 
 ELEMENT_TYPES = {"texto", "titulo", "kpi", "chart", "tabla", "imagen", "forma"}
-SHAPE_TYPES = {"rect", "oval"}
+SHAPE_TYPES = {"rect", "oval", "divisor"}
 AUDIT_PATH = "/presentacion/audit.jsonl"
 DEFAULT_THEME = {
     "fondo": "#FFFFFF",
@@ -556,6 +556,21 @@ def save_estado(estado: Dict[str, Any], folder=None) -> Dict[str, Any]:
     return estado
 
 
+def _terminal_versions_fingerprint(dataset_ids, folder=None) -> str:
+    from . import analytics
+
+    parts: List[str] = []
+    for rid in sorted({str(item or "").strip() for item in dataset_ids}):
+        if not rid:
+            continue
+        try:
+            version = analytics.terminal_version(rid, folder=folder)
+        except Exception:
+            version = ("unavailable",)
+        parts.append("{}={}".format(rid, version))
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 def source_hash(deck: Optional[Dict[str, Any]] = None, folder=None) -> str:
     if not isinstance(deck, dict):
         deck = load_deck(folder=folder)
@@ -563,6 +578,7 @@ def source_hash(deck: Optional[Dict[str, Any]] = None, folder=None) -> str:
 
     folder_obj = storage.get_folder(folder=folder)
     parts = ["deck:{}".format(deck.get("version") or 0)]
+    dataset_ids: List[str] = []
     for section in deck.get("secciones") or []:
         rid = section.get("seccion_id")
         if not rid:
@@ -574,6 +590,21 @@ def source_hash(deck: Optional[Dict[str, Any]] = None, folder=None) -> str:
         data = storage.read_json(folder_obj, path) or {}
         parts.append(
             "{}:{}:{}".format(rid, data.get("version"), data.get("updated_at"))
+        )
+        for page in data.get("pages") or []:
+            if not isinstance(page, dict):
+                continue
+            for widget in page.get("widgets") or []:
+                if not isinstance(widget, dict):
+                    continue
+                dataset = str(widget.get("dataset") or "").strip()
+                if dataset and dataset not in dataset_ids:
+                    dataset_ids.append(dataset)
+    if dataset_ids:
+        parts.append(
+            "datasets:{}".format(
+                _terminal_versions_fingerprint(dataset_ids, folder=folder)
+            )
         )
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
@@ -629,7 +660,38 @@ def authorize(
 
 SLIDES_ELEMENT_TYPES = {"texto", "forma", "widget"}
 SLIDES_WIDGET_TYPES = {"chart", "kpi", "table", "insights"}
+SLIDES_THEME_KEYS = ("fondo", "superficie", "texto", "acento")
+SLIDES_FORMAT_KEYS = ("decimales", "miles", "prefijo", "sufijo")
 SLIDES_AUDIT_PATH = "/slides/audit.jsonl"
+
+
+def _slides_theme(value: Any) -> Optional[Dict[str, str]]:
+    if not isinstance(value, dict):
+        return None
+    result: Dict[str, str] = {}
+    for key in SLIDES_THEME_KEYS:
+        color = _hex(value.get(key), "tema." + key)
+        if color:
+            result[key] = color
+    return result or None
+
+
+def _slides_formato(value: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    result: Dict[str, Any] = {}
+    if "decimales" in value:
+        try:
+            result["decimales"] = max(0, min(6, int(value.get("decimales"))))
+        except (TypeError, ValueError):
+            pass
+    if "miles" in value:
+        result["miles"] = bool(value.get("miles"))
+    if "prefijo" in value:
+        result["prefijo"] = str(value.get("prefijo") or "")[:12]
+    if "sufijo" in value:
+        result["sufijo"] = str(value.get("sufijo") or "")[:12]
+    return result or None
 
 
 def _hex(value: Any, label: str) -> Optional[str]:
@@ -755,6 +817,9 @@ def _validate_slides_element(
     origen = str(item.get("origen_widget_id") or "").strip()[:120]
     if origen:
         normalized["origen_widget_id"] = origen
+    formato = _slides_formato(item.get("formato"))
+    if formato:
+        normalized["formato"] = formato
     if tipo == "texto":
         normalized["texto"] = str(item.get("texto") or "")
     elif tipo == "forma":
@@ -847,7 +912,7 @@ def _validate_slides_slide(
     ]
     raw_page = slide.get("page_id")
     page_id = str(raw_page).strip()[:80] if raw_page not in (None, "") else None
-    return {
+    result: Dict[str, Any] = {
         "id": slide_id,
         "nombre": str(slide.get("nombre") or "").strip()[:80],
         "page_id": page_id or None,
@@ -856,6 +921,10 @@ def _validate_slides_slide(
         "fondo": _hex(slide.get("fondo"), "fondo") or "#FFFFFF",
         "elementos": normalized_elementos,
     }
+    tema = _slides_theme(slide.get("tema"))
+    if tema:
+        result["tema"] = tema
+    return result
 
 
 def validate_slides_deck(
@@ -946,6 +1015,31 @@ def save_slides_deck(
     return normalized
 
 
+def _slides_dataset_ids(
+    deck: Dict[str, Any], folder=None
+) -> List[str]:
+    widgets = _slides_widget_map(folder=folder)
+    result: List[str] = []
+    for slide in deck.get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        for element in slide.get("elementos") or []:
+            if not isinstance(element, dict):
+                continue
+            if str(element.get("tipo") or "").strip().lower() != "widget":
+                continue
+            widget_id = str(element.get("widget_id") or "").strip()
+            widget = widgets.get(widget_id) if widget_id else None
+            dataset = str(
+                (widget or {}).get("dataset")
+                or element.get("dataset")
+                or ""
+            ).strip()
+            if dataset and dataset not in result:
+                result.append(dataset)
+    return result
+
+
 def slides_source_hash(
     deck: Optional[Dict[str, Any]] = None, folder=None
 ) -> str:
@@ -959,6 +1053,13 @@ def slides_source_hash(
     parts.append(
         "dashboard:{}:{}".format(data.get("version"), data.get("updated_at"))
     )
+    dataset_ids = _slides_dataset_ids(deck, folder=folder)
+    if dataset_ids:
+        parts.append(
+            "datasets:{}".format(
+                _terminal_versions_fingerprint(dataset_ids, folder=folder)
+            )
+        )
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
@@ -1254,6 +1355,178 @@ def _apply_rotation(shape, element: Dict[str, Any]) -> None:
             pass
 
 
+EMU_PER_PX = 9525
+
+
+def _valid_hex(value: Any) -> Optional[str]:
+    text = str(value or "").strip()
+    if len(text) == 7 and text.startswith("#"):
+        try:
+            int(text[1:], 16)
+            return text.upper()
+        except ValueError:
+            return None
+    return None
+
+
+def _clamp_number(
+    value: Any, default: float = 0.0, minimum: float = 0.0, maximum: float = 100.0
+) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float(default)
+    return max(minimum, min(maximum, number))
+
+
+def _hex_luminance(value: Any) -> Optional[float]:
+    color = _valid_hex(value)
+    if not color:
+        return None
+    rgb = [int(color[index : index + 2], 16) / 255.0 for index in (1, 3, 5)]
+
+    def _channel(channel: float) -> float:
+        return (
+            channel / 12.92
+            if channel <= 0.03928
+            else ((channel + 0.055) / 1.055) ** 2.4
+        )
+
+    red, green, blue = (_channel(item) for item in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _is_dark_background(value: Any, default: bool = False) -> bool:
+    luminance = _hex_luminance(value)
+    if luminance is None:
+        return default
+    return luminance < 0.4
+
+
+def _mix_hex(primary: Any, secondary: Any, weight: float) -> str:
+    first = _valid_hex(primary) or "#FFFFFF"
+    second = _valid_hex(secondary) or "#001114"
+    ratio = max(0.0, min(1.0, float(weight)))
+    result = []
+    for index in (1, 3, 5):
+        a = int(first[index : index + 2], 16)
+        b = int(second[index : index + 2], 16)
+        result.append(int(round(a * ratio + b * (1.0 - ratio))))
+    return "#" + "".join("{:02X}".format(item) for item in result)
+
+
+def _theme_palette(theme: Any, dark: bool) -> Dict[str, str]:
+    data = theme if isinstance(theme, dict) else {}
+    fondo = _valid_hex(data.get("fondo")) or ("#001114" if dark else "#FFFFFF")
+    superficie = _valid_hex(data.get("superficie")) or (
+        "#04191F" if dark else "#FFFFFF"
+    )
+    texto = _valid_hex(data.get("texto")) or (
+        "#FFFFFF" if dark else DEFAULT_TEXT_COLOR
+    )
+    acento = _valid_hex(data.get("acento")) or "#E1251B"
+    return {
+        "fondo": fondo,
+        "superficie": superficie,
+        "texto": texto,
+        "acento": acento,
+        "muted": _mix_hex(texto, fondo, 0.68),
+    }
+
+
+def _card_style(estilo: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], float, float, float]:
+    background = estilo.get("background")
+    if isinstance(background, str) and background.strip().lower() == "transparent":
+        background = None
+    background = _valid_hex(background)
+    border = estilo.get("border") if isinstance(estilo.get("border"), dict) else {}
+    border_color = _valid_hex(border.get("color"))
+    border_width = _clamp_number(border.get("width"), 0, 0, 12)
+    radius = _clamp_number(border.get("radius"), 0, 0, 48)
+    padding = _clamp_number(estilo.get("padding"), 0, 0, 64)
+    return background, border_color, border_width, radius, padding
+
+
+def _add_card(slide, element: Dict[str, Any], estilo: Dict[str, Any]):
+    background, border_color, border_width, radius, _padding = _card_style(estilo)
+    if not background and not (border_color and border_width > 0):
+        return None
+    shape_type = (
+        MSO_SHAPE.ROUNDED_RECTANGLE if radius > 0 else MSO_SHAPE.RECTANGLE
+    )
+    shape = slide.shapes.add_shape(
+        shape_type,
+        Emu(int(element.get("x") or 0)),
+        Emu(int(element.get("y") or 0)),
+        Emu(max(1, int(element.get("w") or 1))),
+        Emu(max(1, int(element.get("h") or 1))),
+    )
+    try:
+        if background:
+            shape.fill.solid()
+            shape.fill.fore_color.rgb = _rgb(background)
+        else:
+            shape.fill.background()
+    except Exception:
+        pass
+    try:
+        if border_color and border_width > 0:
+            shape.line.color.rgb = _rgb(border_color)
+            shape.line.width = Pt(max(0.5, border_width * 0.75))
+        else:
+            shape.line.fill.background()
+    except Exception:
+        pass
+    try:
+        shape.shadow.inherit = False
+    except Exception:
+        pass
+    _apply_rotation(shape, element)
+    return shape
+
+
+def _inset_element(element: Dict[str, Any], padding_px: float) -> Dict[str, Any]:
+    if padding_px <= 0:
+        return element
+    pad = int(round(padding_px * EMU_PER_PX))
+    result = dict(element)
+    width = int(result.get("w") or 1)
+    height = int(result.get("h") or 1)
+    pad_x = min(pad, max(0, (width - 1) // 2))
+    pad_y = min(pad, max(0, (height - 1) // 2))
+    result["x"] = int(result.get("x") or 0) + pad_x
+    result["y"] = int(result.get("y") or 0) + pad_y
+    result["w"] = max(1, width - pad_x * 2)
+    result["h"] = max(1, height - pad_y * 2)
+    return result
+
+
+def _format_numeric(value: Any, formato: Any = None) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    data = formato if isinstance(formato, dict) else {}
+    decimals = data.get("decimales")
+    try:
+        places = (
+            int(decimals)
+            if decimals is not None
+            else (0 if float(value).is_integer() else 2)
+        )
+    except (TypeError, ValueError):
+        places = 0 if float(value).is_integer() else 2
+    places = max(0, min(6, places))
+    numeric = float(value)
+    if data.get("miles") is not False:
+        text = "{:,.{}f}".format(numeric, places)
+    else:
+        text = "{:.{}f}".format(numeric, places)
+    return "{}{}{}".format(
+        data.get("prefijo") or "", text, data.get("sufijo") or ""
+    )
+
+
 def _add_text(
     slide,
     left: int,
@@ -1416,6 +1689,7 @@ def _add_table(
     headers: List[str],
     rows: List[List[Any]],
     dark: bool = False,
+    formato: Any = None,
 ):
     headers = [str(header) for header in headers][:TABLE_MAX_COLUMNS]
     rows = rows[:TABLE_MAX_ROWS]
@@ -1447,7 +1721,9 @@ def _add_table(
         for column in range(col_count):
             value = row[column] if column < len(row) else ""
             cell = table.cell(row_index, column)
-            cell.text = "" if value is None else str(value)
+            cell.text = _format_numeric(value, formato) if formato else (
+                "" if value is None else str(value)
+            )
             for paragraph in cell.text_frame.paragraphs:
                 for run in paragraph.runs:
                     run.font.size = Pt(9)
@@ -1455,7 +1731,9 @@ def _add_table(
                     run.font.color.rgb = _rgb(text_color)
 
 
-def _render_chart_spec(slide, element, spec, frame) -> None:
+def _render_chart_spec(
+    slide, element, spec, frame, dark: bool = False, theme: Any = None
+) -> None:
     if frame is None:
         _placeholder(slide, element, "Datos del reporte no disponibles.")
         return
@@ -1479,7 +1757,7 @@ def _render_chart_spec(slide, element, spec, frame) -> None:
         matrix = [
             [record.get(header) for header in headers] for record in rows
         ]
-        _add_table(slide, element, headers, matrix)
+        _add_table(slide, element, headers, matrix, dark=dark)
         return
 
     try:
@@ -1510,7 +1788,16 @@ def _render_chart_spec(slide, element, spec, frame) -> None:
         data = CategoryChartData()
         data.categories = labels
         data.add_series(str(traces[0].get("name") or "Serie"), values)
-        _insert_chart(slide, element, chart_type, data, spec, show_legend=True)
+        _insert_chart(
+            slide,
+            element,
+            chart_type,
+            data,
+            spec,
+            show_legend=True,
+            dark=dark,
+            theme=theme,
+        )
         return
 
     if chart_type is not None:
@@ -1535,6 +1822,8 @@ def _render_chart_spec(slide, element, spec, frame) -> None:
             data,
             spec,
             show_legend=len(series) > 1,
+            dark=dark,
+            theme=theme,
         )
         return
 
@@ -1549,7 +1838,7 @@ def _render_chart_spec(slide, element, spec, frame) -> None:
         for item in series:
             line.append(item["values"][index] if index < len(item["values"]) else "")
         rows.append(line)
-    _add_table(slide, element, headers, rows)
+    _add_table(slide, element, headers, rows, dark=dark)
 
 
 def _add_chart_element(slide, element, rid, deck, folder) -> None:
@@ -1562,7 +1851,16 @@ def _add_chart_element(slide, element, rid, deck, folder) -> None:
     _render_chart_spec(slide, element, spec, frame)
 
 
-def _insert_chart(slide, element, chart_type, data, spec, show_legend: bool) -> None:
+def _insert_chart(
+    slide,
+    element,
+    chart_type,
+    data,
+    spec,
+    show_legend: bool,
+    dark: bool = False,
+    theme: Any = None,
+) -> None:
     frame = slide.shapes.add_chart(
         chart_type,
         Emu(int(element["x"])),
@@ -1572,20 +1870,46 @@ def _insert_chart(slide, element, chart_type, data, spec, show_legend: bool) -> 
         data,
     )
     chart = frame.chart
+    palette = _theme_palette(theme, dark)
     title = spec.get("titulo") or spec.get("title")
     if title:
         chart.has_title = True
         chart.chart_title.text_frame.text = str(title)
     chart.font.size = Pt(10)
     chart.font.name = DEFAULT_FONT
+    try:
+        chart.font.color.rgb = _rgb(palette["texto"])
+    except Exception:
+        pass
+    try:
+        if title:
+            for paragraph in chart.chart_title.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    run.font.color.rgb = _rgb(palette["texto"])
+                    run.font.name = DEFAULT_FONT
+    except Exception:
+        pass
     chart.has_legend = bool(show_legend)
     if chart.has_legend:
         chart.legend.position = XL_LEGEND_POSITION.BOTTOM
         chart.legend.include_in_layout = False
+        try:
+            chart.legend.font.color.rgb = _rgb(palette["muted"])
+        except Exception:
+            pass
+    for axis_name in ("category_axis", "value_axis"):
+        try:
+            axis = getattr(chart, axis_name)
+            axis.tick_labels.font.color.rgb = _rgb(palette["muted"])
+            axis.tick_labels.font.name = DEFAULT_FONT
+        except Exception:
+            pass
     _apply_rotation(frame, element)
 
 
-def _render_kpi_spec(slide, element, spec, frame, dark: bool) -> None:
+def _render_kpi_spec(
+    slide, element, spec, frame, dark: bool, formato: Any = None, theme: Any = None
+) -> None:
     spec = dict(spec or {})
     spec.setdefault("tipo", "kpi")
     if frame is None:
@@ -1596,14 +1920,15 @@ def _render_kpi_spec(slide, element, spec, frame, dark: bool) -> None:
     except Exception as exc:  # noqa: BLE001
         _placeholder(slide, element, "No se pudo generar el KPI: {}".format(exc))
         return
+    palette = _theme_palette(theme, dark)
     value = payload.get("value")
-    text_value = "—" if value is None else "{:,}".format(value) if isinstance(value, int) else str(value)
+    text_value = _format_numeric(value, formato)
     x = int(element["x"])
     y = int(element["y"])
     w = int(element["w"])
     h = int(element["h"])
     estilo = element.get("estilo") if isinstance(element.get("estilo"), dict) else {}
-    color = estilo.get("color") or ("#FFFFFF" if dark else "#002A34")
+    color = estilo.get("color") or palette["texto"]
     _add_text(
         slide,
         x,
@@ -1625,7 +1950,7 @@ def _render_kpi_spec(slide, element, spec, frame, dark: bool) -> None:
         int(h * 0.38),
         str(payload.get("label") or ""),
         size=12,
-        color="#9BB8BD" if dark else MUTED_COLOR,
+        color=palette["muted"],
         align=PP_ALIGN.CENTER,
         anchor=MSO_ANCHOR.TOP,
     )
@@ -1637,7 +1962,9 @@ def _add_kpi_element(slide, element, rid, deck, folder, dark: bool) -> None:
     _render_kpi_spec(slide, element, spec, frame, dark)
 
 
-def _render_table_spec(slide, element, spec, frame, dark: bool) -> None:
+def _render_table_spec(
+    slide, element, spec, frame, dark: bool, formato: Any = None
+) -> None:
     spec = dict(spec or {})
     spec["tipo"] = "table"
     if frame is None:
@@ -1654,7 +1981,7 @@ def _render_table_spec(slide, element, spec, frame, dark: bool) -> None:
         return
     headers = list(rows[0].keys())[:TABLE_MAX_COLUMNS]
     matrix = [[record.get(header) for header in headers] for record in rows]
-    _add_table(slide, element, headers, matrix, dark=dark)
+    _add_table(slide, element, headers, matrix, dark=dark, formato=formato)
 
 
 def _add_table_element(slide, element, rid, deck, folder, dark: bool) -> None:
@@ -1690,14 +2017,39 @@ def _add_image_element(slide, element, deck, folder) -> None:
 
 def _add_shape_element(slide, element, deck, dark: bool) -> None:
     forma = str(element.get("forma") or "rect").strip().lower()
-    shape_type = MSO_SHAPE.OVAL if forma == "oval" else MSO_SHAPE.RECTANGLE
     style = element.get("estilo") if isinstance(element.get("estilo"), dict) else {}
+    x = int(element.get("x") or 0)
+    y = int(element.get("y") or 0)
+    w = int(element.get("w") or 1)
+    h = int(element.get("h") or 1)
+    if forma == "divisor":
+        thickness = _clamp_number(style.get("thickness"), 2, 1, 24)
+        line_height = max(1, int(round(thickness * EMU_PER_PX)))
+        line_top = y + max(0, (h - line_height) // 2)
+        shape = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Emu(x),
+            Emu(line_top),
+            Emu(max(1, w)),
+            Emu(line_height),
+        )
+        color = style.get("color") or "#7FAFBC"
+        try:
+            shape.fill.solid()
+            shape.fill.fore_color.rgb = _rgb(color)
+            shape.line.fill.background()
+            shape.shadow.inherit = False
+        except Exception:
+            pass
+        _apply_rotation(shape, element)
+        return
+    shape_type = MSO_SHAPE.OVAL if forma == "oval" else MSO_SHAPE.RECTANGLE
     shape = slide.shapes.add_shape(
         shape_type,
-        Emu(int(element["x"])),
-        Emu(int(element["y"])),
-        Emu(int(element["w"])),
-        Emu(int(element["h"])),
+        Emu(x),
+        Emu(y),
+        Emu(max(1, w)),
+        Emu(max(1, h)),
     )
     color = style.get("color") or deck.get("theme", {}).get("acento") or "#E1251B"
     try:
@@ -1942,8 +2294,9 @@ def _project_frame(dataset: Optional[str], folder=None):
 
 
 def _render_insights_spec(
-    slide, element, widget, frame, dark: bool
+    slide, element, widget, frame, dark: bool, theme: Any = None
 ) -> None:
+    palette = _theme_palette(theme, dark)
     spec = widget.get("spec") if isinstance(widget.get("spec"), dict) else {}
     rules = spec.get("rules")
     if not isinstance(rules, list) or not rules:
@@ -1987,7 +2340,7 @@ def _render_insights_spec(
         int(element["h"]),
         "\n".join(lines),
         size=float(estilo.get("size") or 13),
-        color=str(estilo.get("color") or ("#FFFFFF" if dark else DEFAULT_TEXT_COLOR)),
+        color=str(estilo.get("color") or palette["texto"]),
         bold=False,
         align=PP_ALIGN.LEFT,
         anchor=MSO_ANCHOR.TOP,
@@ -1995,52 +2348,77 @@ def _render_insights_spec(
     _apply_rotation(box, element)
 
 
-def _add_widget_element(slide, element, widget, frame, dark: bool) -> None:
+def _add_widget_element(
+    slide, element, widget, frame, dark: bool, theme: Any = None
+) -> None:
     tipo = str(widget.get("tipo") or "chart").strip().lower()
     spec = widget.get("spec") if isinstance(widget.get("spec"), dict) else {}
+    formato = (
+        widget.get("formato")
+        if isinstance(widget.get("formato"), dict)
+        else element.get("formato")
+    )
     if tipo == "kpi":
-        _render_kpi_spec(slide, element, spec, frame, dark)
+        _render_kpi_spec(
+            slide, element, spec, frame, dark, formato=formato, theme=theme
+        )
     elif tipo == "table":
-        _render_table_spec(slide, element, spec, frame, dark)
+        _render_table_spec(
+            slide, element, spec, frame, dark, formato=formato
+        )
     elif tipo == "insights":
-        _render_insights_spec(slide, element, widget, frame, dark)
+        _render_insights_spec(slide, element, widget, frame, dark, theme=theme)
     else:
-        _render_chart_spec(slide, element, spec, frame)
+        _render_chart_spec(
+            slide, element, spec, frame, dark=dark, theme=theme
+        )
 
 
-def _render_slides_element(slide, element, folder, dark: bool) -> None:
+def _render_slides_element(
+    slide, element, folder, dark: bool, theme: Any = None
+) -> None:
     tipo = str(element.get("tipo") or "texto").strip().lower()
+    if theme is None:
+        theme = getattr(slide, "_slides_theme", None)
+    estilo = element.get("estilo") if isinstance(element.get("estilo"), dict) else {}
+    _add_card(slide, element, estilo)
+    _background, _border_color, _border_width, _radius, padding = _card_style(
+        estilo
+    )
+    content = _inset_element(element, padding)
+    palette = _theme_palette(theme, dark)
     if tipo == "texto":
-        estilo = element.get("estilo") if isinstance(element.get("estilo"), dict) else {}
         box = _add_text(
             slide,
-            int(element.get("x") or 0),
-            int(element.get("y") or 0),
-            int(element.get("w") or 1000000),
-            int(element.get("h") or 400000),
-            str(element.get("texto") or ""),
+            int(content.get("x") or 0),
+            int(content.get("y") or 0),
+            int(content.get("w") or 1000000),
+            int(content.get("h") or 400000),
+            str(content.get("texto") or ""),
             size=float(estilo.get("size") or 18),
-            color=str(estilo.get("color") or ("#FFFFFF" if dark else DEFAULT_TEXT_COLOR)),
+            color=str(estilo.get("color") or palette["texto"]),
             bold=bool(estilo.get("bold")),
             align=_align(estilo.get("align")),
             font=str(estilo.get("fuente") or DEFAULT_FONT),
         )
-        _apply_rotation(box, element)
+        _apply_rotation(box, content)
     elif tipo == "forma":
-        _add_shape_element(slide, element, {}, dark)
+        _add_shape_element(slide, content, {}, dark)
     elif tipo == "widget":
-        widget = _project_widget(element.get("widget_id"), folder=folder)
+        widget = _project_widget(content.get("widget_id"), folder=folder)
         if not widget:
-            _placeholder(slide, element, "Widget no disponible.")
+            _placeholder(slide, content, "Widget no disponible.")
             return
-        dataset = element.get("dataset") or widget.get("dataset")
+        dataset = content.get("dataset") or widget.get("dataset")
         frame = _project_frame(dataset, folder=folder)
         if frame is None:
-            _placeholder(slide, element, "Datos del dataset no disponibles.")
+            _placeholder(slide, content, "Datos del dataset no disponibles.")
             return
-        _add_widget_element(slide, element, widget, frame, dark)
+        _add_widget_element(
+            slide, content, widget, frame, dark, theme=theme
+        )
     else:
-        _placeholder(slide, element, "Elemento no soportado.")
+        _placeholder(slide, content, "Elemento no soportado.")
 
 
 def _slides_elements_for_audience(
@@ -2100,9 +2478,16 @@ def build_slides_pptx(
             continue
         slide = prs.slides.add_slide(blank)
         added += 1
-        _set_background(slide, data.get("fondo") or "#FFFFFF")
+        theme = data.get("tema") if isinstance(data.get("tema"), dict) else {}
+        background = data.get("fondo") or theme.get("fondo") or "#FFFFFF"
+        _set_background(slide, background)
+        slide_dark = _is_dark_background(background, default=False)
+        try:
+            slide._slides_theme = theme
+        except Exception:
+            pass
         for element in sorted(elements, key=lambda item: item.get("z") or 0):
-            _render_slides_element(slide, element, folder, False)
+            _render_slides_element(slide, element, folder, slide_dark)
         if data.get("notas"):
             try:
                 slide.notes_slide.notes_text_frame.text = str(data["notas"])

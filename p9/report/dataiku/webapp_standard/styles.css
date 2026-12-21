@@ -858,9 +858,21 @@ body:not(.is-editor) #view-slides {
 
 .modal-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--s3);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.modal-actions .btn {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 900px) {
+  .modal-actions {
+    flex-wrap: wrap;
+  }
 }
 
 .process-line {
@@ -1379,6 +1391,11 @@ body:not(.is-editor) #view-slides {
 
 .modal:has(.chart-form) {
   max-width: 640px;
+}
+
+.modal:has(.grid-form) {
+  width: max-content;
+  max-width: min(860px, calc(100vw - 48px));
 }
 
 /* ------------------------------------------------------------ Presentacion */
@@ -2043,46 +2060,6 @@ body.deck-presenting .deck-rotate {
   gap: var(--s2);
 }
 
-.envios-audiencias {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-}
-
-.envios-audiencia {
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  padding: var(--s3);
-}
-
-.envios-audiencia-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-  flex-wrap: wrap;
-  margin-bottom: var(--s2);
-}
-
-.envios-audiencia-name {
-  font-family: var(--font-mono);
-  font-size: var(--t-small);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.envios-audiencia-meta {
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  color: var(--ink-soft);
-}
-
-.envios-audiencia-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--s3);
-}
-
 .envios-layout {
   display: flex;
   flex-direction: column;
@@ -2498,6 +2475,7 @@ body.is-viewer.studio-open .page {
   align-items: center;
   gap: var(--s2);
   flex-wrap: wrap;
+  margin-left: auto;
 }
 
 #studio-save.is-dirty {
@@ -2650,6 +2628,7 @@ body.is-viewer.studio-open .page {
 
 .studio-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--s1);
   margin-top: var(--s2);
 }
@@ -3441,6 +3420,13 @@ body.is-viewer.studio-open .page {
 .sl-shape {
   width: 100%;
   height: 100%;
+}
+
+.sl-divider {
+  position: relative;
+  top: 50%;
+  width: 100%;
+  border-top-style: solid;
 }
 
 .sl-widget {

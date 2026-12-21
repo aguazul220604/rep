@@ -1217,9 +1217,9 @@ function applyDashboardTheme() {
   node.style.setProperty("--dash-acento", theme.acento);
 }
 
-function applyDashboardFigureTheme(figure) {
+function applyDashboardFigureTheme(figure, themeOverride) {
   if (!figure) return figure;
-  const theme = dashboardTheme();
+  const theme = themeOverride || dashboardTheme();
   const light = dashboardRelativeLuminance(theme.superficie) > 0.4;
   const muted = dashboardMixHex(theme.texto, theme.superficie, 0.68);
   const grid = dashboardRgba(theme.texto, light ? 0.14 : 0.1);
@@ -2925,14 +2925,14 @@ function openWidgetSettings(id) {
   }
   actions.push(
     {
-      label: "Eliminar",
-      className: "btn--ghost",
-      onClick: () => deleteWidget(id),
-    },
-    {
       label: "Duplicar",
       className: "btn--ghost",
       onClick: () => duplicateWidget(id),
+    },
+    {
+      label: "Eliminar",
+      className: "btn--ghost",
+      onClick: () => deleteWidget(id),
     },
     { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
     {
@@ -3456,6 +3456,16 @@ function selectWidget(id) {
   }
   syncStudioColumns(widget);
   renderStudioFields();
+  renderStudioInspector();
+}
+
+function showDashboardSettings() {
+  if (!dashState.dashboard) return;
+  dashState.selectedWidgetId = null;
+  dashState.inspectorTab = "dashboard";
+  document.querySelectorAll("#studio-grid .widget").forEach((node) => {
+    node.classList.remove("is-selected");
+  });
   renderStudioInspector();
 }
 
@@ -4865,29 +4875,41 @@ function editSelectedWidget(mutator) {
 
 function renderStudioInspectorTabs(container, widget) {
   container.innerHTML = "";
-  if (!widget) {
-    container.hidden = true;
-    return;
-  }
   container.hidden = false;
-  const tabs = isDataWidget(widget)
-    ? [
-        ["datos", "Datos"],
-        ["diseno", "Diseño"],
-        ["formato", "Formato"],
-      ]
-    : [["diseno", "Diseño"]];
-  if (isPublishableWidget(widget)) {
-    tabs.push(["publicacion", "Publicación"]);
+  const widgetTabs = !widget
+    ? []
+    : isDataWidget(widget)
+      ? [
+          ["datos", "Datos"],
+          ["diseno", "Diseño"],
+          ["formato", "Formato"],
+        ]
+      : [["diseno", "Diseño"]];
+  if (widget && isPublishableWidget(widget)) {
+    widgetTabs.push(["publicacion", "Publicación"]);
   }
-  if (!tabs.some(([id]) => id === dashState.inspectorTab)) {
-    dashState.inspectorTab = tabs[0][0];
+  if (!widget) {
+    dashState.inspectorTab = "dashboard";
+  } else if (!widgetTabs.some(([id]) => id === dashState.inspectorTab)) {
+    dashState.inspectorTab = widgetTabs[0][0];
   }
+  const tabs = [["dashboard", "Dashboard"]].concat(widgetTabs);
   tabs.forEach(([id, label]) => {
-    const button = el("button", "studio-tab", label);
+    const button = el(
+      "button",
+      "studio-tab" + (id === "dashboard" ? " studio-tab--dashboard" : ""),
+      label
+    );
     button.type = "button";
-    if (id === dashState.inspectorTab) button.classList.add("is-active");
+    button.setAttribute("role", "tab");
+    const active = id === dashState.inspectorTab;
+    button.setAttribute("aria-selected", String(active));
+    if (active) button.classList.add("is-active");
     button.addEventListener("click", () => {
+      if (id === "dashboard") {
+        showDashboardSettings();
+        return;
+      }
       dashState.inspectorTab = id;
       renderStudioInspector();
     });
@@ -6734,6 +6756,17 @@ function bindShell() {
   if (studioRedo) studioRedo.addEventListener("click", dashRedo);
   const studioPreview = document.getElementById("studio-preview");
   if (studioPreview) studioPreview.addEventListener("click", toggleStudioPreview);
+  const studioCanvas = document.querySelector("#studio-overlay .studio-canvas");
+  const studioGrid = document.getElementById("studio-grid");
+  if (studioCanvas) {
+    studioCanvas.addEventListener("pointerdown", (event) => {
+      if (!dashState.studioOpen || !isEditor()) return;
+      if (dashState.studioMode !== "dashboard") return;
+      if (event.target !== studioCanvas && event.target !== studioGrid) return;
+      if (!dashState.selectedWidgetId) return;
+      showDashboardSettings();
+    });
+  }
   document.addEventListener("keydown", (event) => {
     if (!dashState.studioOpen || !isEditor()) return;
     const modal = document.getElementById("modal-overlay");
@@ -6851,6 +6884,129 @@ if (document.readyState === "loading") {
     dragSlideId: null,
     renderToken: 0,
   };
+
+  const THEME_DEFAULTS = {
+    fondo: "#001114",
+    superficie: "#04191F",
+    texto: "#FFFFFF",
+    acento: "#F2133C",
+  };
+  const LIGHT_THEME = {
+    fondo: "#FFFFFF",
+    superficie: "#FFFFFF",
+    texto: "#002A34",
+    acento: "#E1251B",
+  };
+  const GRID_COLUMNS = 12;
+  const DASH_COL_UNIT = 96;
+  const DASH_ROW_UNIT = 64;
+  const DASH_GAP = 12;
+  const DASH_PAD = 16;
+  const SLIDE_SAFE_MARGIN = 24;
+
+  function hexValid(value) {
+    return /^#[0-9a-fA-F]{6}$/.test(String(value || "").trim());
+  }
+
+  function normalizeHex(value, fallback) {
+    return hexValid(value)
+      ? String(value).trim().toUpperCase()
+      : fallback;
+  }
+
+  function hexRgb(value) {
+    const match = /^#([0-9a-fA-F]{6})$/.exec(String(value || "").trim());
+    if (!match) return null;
+    const number = parseInt(match[1], 16);
+    return [(number >> 16) & 255, (number >> 8) & 255, number & 255];
+  }
+
+  function mixHex(primary, secondary, weight) {
+    const first = hexRgb(primary) || hexRgb(THEME_DEFAULTS.texto);
+    const second = hexRgb(secondary) || hexRgb(THEME_DEFAULTS.fondo);
+    const ratio = Math.max(0, Math.min(1, Number(weight)));
+    const rgb = first.map((channel, index) =>
+      Math.round(channel * ratio + second[index] * (1 - ratio))
+    );
+    return (
+      "#" +
+      rgb
+        .map((channel) => channel.toString(16).padStart(2, "0"))
+        .join("")
+        .toUpperCase()
+    );
+  }
+
+  function effectiveDashboardTheme(dashboard) {
+    const tema = (dashboard && dashboard.tema) || {};
+    return {
+      fondo: normalizeHex(tema.fondo, THEME_DEFAULTS.fondo),
+      superficie: normalizeHex(tema.superficie, THEME_DEFAULTS.superficie),
+      texto: normalizeHex(tema.texto, THEME_DEFAULTS.texto),
+      acento: normalizeHex(tema.acento, THEME_DEFAULTS.acento),
+    };
+  }
+
+  function slideThemeOf(slide) {
+    const tema = slide && slide.tema;
+    if (tema && typeof tema === "object") {
+      return {
+        fondo: normalizeHex(tema.fondo, LIGHT_THEME.fondo),
+        superficie: normalizeHex(tema.superficie, LIGHT_THEME.superficie),
+        texto: normalizeHex(tema.texto, LIGHT_THEME.texto),
+        acento: normalizeHex(tema.acento, LIGHT_THEME.acento),
+      };
+    }
+    return Object.assign({}, LIGHT_THEME);
+  }
+
+  function cloneJson(value) {
+    if (value === undefined) return undefined;
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function hashText(text) {
+    let hash = 5381;
+    const value = String(text || "");
+    for (let index = 0; index < value.length; index += 1) {
+      hash = ((hash << 5) + hash) ^ value.charCodeAt(index);
+    }
+    return (hash >>> 0).toString(16);
+  }
+
+  function elementHash(element) {
+    return hashText(JSON.stringify(element || null));
+  }
+
+  function ensureDeckSync() {
+    if (!state.deck) return { version: 1, pages: {} };
+    if (!state.deck.sync || typeof state.deck.sync !== "object") {
+      state.deck.sync = { version: 1, pages: {} };
+    }
+    if (!state.deck.sync.pages || typeof state.deck.sync.pages !== "object") {
+      state.deck.sync.pages = {};
+    }
+    return state.deck.sync;
+  }
+
+  function hasSyncRegistry() {
+    const sync = state.deck && state.deck.sync;
+    return Boolean(
+      sync &&
+        sync.pages &&
+        typeof sync.pages === "object" &&
+        Object.keys(sync.pages).length
+    );
+  }
+
+  function slideSyncMeta(slide) {
+    return {
+      slide_id: slide.id,
+      nombre: slide.nombre || "",
+      fondo: slide.fondo || "",
+      tema: slide.tema ? cloneJson(slide.tema) : null,
+    };
+  }
 
   function backendUrl(path) {
     if (typeof getWebAppBackendUrl === "function") {
@@ -7308,6 +7464,25 @@ if (document.readyState === "loading") {
     return Math.min(1, available / STAGE_W);
   }
 
+  function applyStageTheme(stage, theme) {
+    if (!stage) return;
+    const values = {
+      "--ink": theme.texto,
+      "--ink-mid": mixHex(theme.texto, theme.fondo, 0.76),
+      "--ink-soft": mixHex(theme.texto, theme.fondo, 0.64),
+      "--paper": theme.fondo,
+      "--paper-raised": theme.superficie,
+      "--paper-inset": mixHex(theme.superficie, theme.fondo, 0.78),
+      "--rule": mixHex(theme.texto, theme.fondo, 0.26),
+      "--rule-strong": mixHex(theme.texto, theme.fondo, 0.55),
+      "--rule-light": mixHex(theme.texto, theme.fondo, 0.12),
+      "--signal": theme.acento,
+    };
+    Object.keys(values).forEach((key) => {
+      stage.style.setProperty(key, values[key]);
+    });
+  }
+
   function renderStage() {
     const stage = document.getElementById("sl-stage");
     if (!stage) return;
@@ -7322,6 +7497,7 @@ if (document.readyState === "loading") {
     if (zoomLabel) zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
 
     const slide = currentSlide();
+    applyStageTheme(stage, slide ? slideThemeOf(slide) : LIGHT_THEME);
     if (!slide) {
       stage.appendChild(
         node("p", "sl-empty", "Agrega una diapositiva para comenzar.")
@@ -7344,6 +7520,33 @@ if (document.readyState === "loading") {
     };
   }
 
+  function applyElementCardStyle(wrapper, element) {
+    const style = element.estilo || {};
+    if (style.background === "transparent") {
+      wrapper.style.background = "transparent";
+    } else if (hexValid(style.background)) {
+      wrapper.style.background = normalizeHex(style.background, "#FFFFFF");
+    }
+    const border = style.border && typeof style.border === "object" ? style.border : {};
+    const width = Number(border.width);
+    if (Number.isFinite(width) && width > 0) {
+      wrapper.style.border = `${width}px solid ${normalizeHex(
+        border.color,
+        "#7FAFBC"
+      )}`;
+    } else if (Number.isFinite(width) && width === 0) {
+      wrapper.style.border = "0";
+    }
+    const radius = Number(border.radius);
+    if (Number.isFinite(radius) && radius > 0) {
+      wrapper.style.borderRadius = `${radius}px`;
+    }
+    const padding = Number(style.padding);
+    if (Number.isFinite(padding) && padding > 0) {
+      wrapper.style.padding = `${padding}px`;
+    }
+  }
+
   function buildElementNode(element) {
     const wrapper = node("div", "sl-element");
     wrapper.dataset.eid = element.id;
@@ -7353,6 +7556,7 @@ if (document.readyState === "loading") {
     wrapper.style.height = `${(element.h || 0) / EMU}px`;
     wrapper.style.zIndex = String(element.z || 0);
     if (element.rot) wrapper.style.transform = `rotate(${element.rot}deg)`;
+    applyElementCardStyle(wrapper, element);
     if (element.id === state.elementId) wrapper.classList.add("is-selected");
     const editor = state.role === "editor";
 
@@ -7384,11 +7588,22 @@ if (document.readyState === "loading") {
       }
       wrapper.appendChild(text);
     } else if (element.tipo === "forma") {
-      const shape = node("div", "sl-shape");
       const style = element.estilo || {};
-      shape.style.background = style.color || "#002E3A";
-      if (element.forma === "oval") shape.style.borderRadius = "50%";
-      wrapper.appendChild(shape);
+      if (element.forma === "divisor") {
+        const line = node("div", "sl-divider");
+        line.style.borderTopStyle = "solid";
+        line.style.borderTopColor = style.color || "#7FAFBC";
+        line.style.borderTopWidth = `${Math.max(
+          1,
+          Number(style.thickness) || 2
+        )}px`;
+        wrapper.appendChild(line);
+      } else {
+        const shape = node("div", "sl-shape");
+        shape.style.background = style.color || "#002E3A";
+        if (element.forma === "oval") shape.style.borderRadius = "50%";
+        wrapper.appendChild(shape);
+      }
     } else if (element.tipo === "widget") {
       const body = node("div", "sl-widget");
       wrapper.appendChild(body);
@@ -7578,6 +7793,11 @@ if (document.readyState === "loading") {
       return;
     }
     const dataset = widget.dataset || element.dataset;
+    const slideTheme = slideThemeOf(currentSlide());
+    const formato =
+      element.formato && typeof element.formato === "object"
+        ? element.formato
+        : widget.formato;
     const spec = Object.assign({}, widget.spec || {});
     if (widget.tipo === "kpi") spec.tipo = "kpi";
     if (widget.tipo === "table") spec.tipo = "table";
@@ -7640,14 +7860,15 @@ if (document.readyState === "loading") {
         const value = node(
           "div",
           "kpi-value",
-          formatValue(payload.value, element.formato)
+          formatValue(payload.value, formato)
         );
         value.style.fontSize = "1.1rem";
         value.style.fontWeight = "700";
+        value.style.color = slideTheme.texto;
         body.appendChild(value);
         const label = node("div", "kpi-label", payload.label || "");
         label.style.fontSize = "0.65rem";
-        label.style.color = "#5F7A83";
+        label.style.color = mixHex(slideTheme.texto, slideTheme.fondo, 0.68);
         body.appendChild(label);
         return;
       }
@@ -7676,7 +7897,7 @@ if (document.readyState === "loading") {
             const cell = document.createElement("td");
             cell.textContent = formatValue(
               record[name],
-              (payload.formato || {})[name]
+              (payload.formato || {})[name] || formato
             );
             row.appendChild(cell);
           });
@@ -7694,13 +7915,14 @@ if (document.readyState === "loading") {
         plot.style.width = "100%";
         plot.style.height = "100%";
         body.appendChild(plot);
-        const layout = Object.assign({}, payload.figure.layout || {}, {
+        const themed = applyDashboardFigureTheme(payload.figure, slideTheme);
+        const layout = Object.assign({}, themed.layout || {}, {
           autosize: true,
           margin: { l: 16, r: 16, t: 28, b: 24 },
         });
         window.Plotly.newPlot(
           plot,
-          payload.figure.data || [],
+          themed.data || [],
           layout,
           { responsive: true, displayModeBar: false }
         );
@@ -7785,6 +8007,118 @@ if (document.readyState === "loading") {
     element.h = Math.max(MIN_H, Math.min(element.h || MIN_H, STAGE_H * EMU));
     element.x = Math.max(0, Math.min(element.x || 0, STAGE_W * EMU - element.w));
     element.y = Math.max(0, Math.min(element.y || 0, STAGE_H * EMU - element.h));
+  }
+
+  function cardStyleControls(element) {
+    const host = node("div");
+    const style = element.estilo || (element.estilo = {});
+    host.appendChild(node("div", "sl-panel-title", "Tarjeta"));
+    const grid = node("div", "sl-grid2");
+    grid.appendChild(
+      row(
+        "Fondo tarjeta",
+        input(
+          hexValid(style.background) ? style.background : "#04191F",
+          "color",
+          (value) => {
+            style.background = normalizeHex(value, "#04191F");
+            markDirty();
+            renderStage();
+            renderInspector();
+          }
+        )
+      )
+    );
+    const transparent = document.createElement("input");
+    transparent.type = "checkbox";
+    transparent.checked = style.background === "transparent";
+    transparent.addEventListener("change", () => {
+      if (transparent.checked) {
+        style.background = "transparent";
+      } else {
+        style.background = hexValid(style.background)
+          ? style.background
+          : "#04191F";
+      }
+      markDirty();
+      renderStage();
+      renderInspector();
+    });
+    const transparentWrap = node("label", "sl-check");
+    transparentWrap.appendChild(transparent);
+    transparentWrap.appendChild(node("span", null, "Transparente"));
+    grid.appendChild(row("Fondo", transparentWrap));
+    host.appendChild(grid);
+
+    const currentBorder =
+      style.border && typeof style.border === "object" ? style.border : {};
+    const setBorder = (patch) => {
+      style.border = Object.assign(
+        { color: "#7FAFBC", width: 0, radius: 0 },
+        style.border && typeof style.border === "object" ? style.border : {},
+        patch
+      );
+      markDirty();
+      renderStage();
+      renderInspector();
+    };
+    const borderGrid = node("div", "sl-grid2");
+    borderGrid.appendChild(
+      row(
+        "Color borde",
+        input(
+          hexValid(currentBorder.color) ? currentBorder.color : "#7FAFBC",
+          "color",
+          (value) => setBorder({ color: normalizeHex(value, "#7FAFBC") })
+        )
+      )
+    );
+    borderGrid.appendChild(
+      row(
+        "Grosor borde",
+        input(
+          currentBorder.width === undefined ? 0 : currentBorder.width,
+          "number",
+          (value) =>
+            setBorder({
+              width: Math.max(0, Math.min(12, Number(value) || 0)),
+            }),
+          { min: "0", max: "12" }
+        )
+      )
+    );
+    borderGrid.appendChild(
+      row(
+        "Radio",
+        input(
+          currentBorder.radius === undefined ? 0 : currentBorder.radius,
+          "number",
+          (value) =>
+            setBorder({
+              radius: Math.max(0, Math.min(48, Number(value) || 0)),
+            }),
+          { min: "0", max: "48" }
+        )
+      )
+    );
+    host.appendChild(borderGrid);
+    host.appendChild(
+      row(
+        "Padding",
+        input(
+          style.padding === undefined ? 0 : style.padding,
+          "number",
+          (value) => {
+            style.padding = Math.max(0, Math.min(64, Number(value) || 0));
+            markDirty();
+            renderStage();
+            renderInspector();
+          },
+          { min: "0", max: "64" }
+        )
+      )
+    );
+    return host;
   }
 
   function renderInspector() {
@@ -7907,7 +8241,20 @@ if (document.readyState === "loading") {
       host.appendChild(node("div", "sl-panel-title", `Elemento · ${element.tipo}`));
       host.appendChild(geometryControls(element));
       host.appendChild(typeControls(element));
+      host.appendChild(cardStyleControls(element));
       host.appendChild(layerControls(element));
+      if (element.origen_widget_id) {
+        const resetElement = node(
+          "button",
+          "btn btn--ghost btn--sm",
+          "Restablecer elemento desde hoja"
+        );
+        resetElement.type = "button";
+        resetElement.addEventListener("click", () => {
+          resetElementFromSheet(element.id);
+        });
+        host.appendChild(resetElement);
+      }
       const remove = node("button", "btn btn--danger btn--sm", "Eliminar elemento");
       remove.type = "button";
       remove.addEventListener("click", () => {
@@ -7934,6 +8281,7 @@ if (document.readyState === "loading") {
       if (copy.nombre) copy.nombre = `${copy.nombre} (copia)`;
       (copy.elementos || []).forEach((item) => {
         item.id = uid("e");
+        delete item.origen_widget_id;
       });
       copy.tags = (copy.tags || []).slice();
       slides().push(copy);
@@ -7943,6 +8291,18 @@ if (document.readyState === "loading") {
       render();
     });
     host.appendChild(duplicate);
+    if (pageForSlide(slide)) {
+      const resetSlide = node(
+        "button",
+        "btn btn--ghost btn--sm",
+        "Restablecer diapositiva desde hoja"
+      );
+      resetSlide.type = "button";
+      resetSlide.addEventListener("click", () => {
+        resetSlideFromSheet(slide.id);
+      });
+      host.appendChild(resetSlide);
+    }
     const removeSlide = node("button", "btn btn--ghost btn--sm", "Eliminar diapositiva");
     removeSlide.type = "button";
     removeSlide.addEventListener("click", () => {
@@ -8070,12 +8430,14 @@ if (document.readyState === "loading") {
             [
               ["rect", "Rectángulo"],
               ["oval", "Óvalo"],
+              ["divisor", "Divisor / Línea"],
             ],
             element.forma || "rect",
             (value) => {
               element.forma = value;
               markDirty();
               renderStage();
+              renderInspector();
             }
           )
         )
@@ -8090,6 +8452,26 @@ if (document.readyState === "loading") {
           })
         )
       );
+      if (element.forma === "divisor") {
+        host.appendChild(
+          row(
+            "Grosor",
+            input(
+              style.thickness === undefined ? 2 : style.thickness,
+              "number",
+              (value) => {
+                style.thickness = Math.max(
+                  1,
+                  Math.min(24, Number(value) || 2)
+                );
+                markDirty();
+                renderStage();
+              },
+              { min: "1", max: "24" }
+            )
+          )
+        );
+      }
     } else if (element.tipo === "widget") {
       const options = Object.keys(state.widgetMap).map((id) => {
         const widget = state.widgetMap[id];
@@ -8305,11 +8687,6 @@ if (document.readyState === "loading") {
     return removed;
   }
 
-  function slideThemeTextColor() {
-    const tema = state.dashboard && state.dashboard.tema;
-    return (tema && tema.texto) || "#002A34";
-  }
-
   function widgetReadingOrder(widgets) {
     return widgets
       .map((widget, index) => ({ widget, index }))
@@ -8328,10 +8705,6 @@ if (document.readyState === "loading") {
   }
 
   function slideLayoutForWidgets(widgets) {
-    const marginX = 48;
-    const marginY = 44;
-    const usableW = STAGE_W - marginX * 2;
-    const usableH = STAGE_H - marginY * 2;
     const maxBottom = widgets.reduce((max, widget) => {
       const grid = widget.grid || {};
       return Math.max(
@@ -8339,12 +8712,27 @@ if (document.readyState === "loading") {
         (Number(grid.y) || 0) + Math.max(1, Number(grid.h) || 1)
       );
     }, 1);
+    const naturalW =
+      DASH_PAD * 2 +
+      GRID_COLUMNS * DASH_COL_UNIT +
+      (GRID_COLUMNS - 1) * DASH_GAP;
+    const naturalH =
+      DASH_PAD * 2 +
+      maxBottom * DASH_ROW_UNIT +
+      Math.max(0, maxBottom - 1) * DASH_GAP;
+    const scale = Math.max(
+      0.000001,
+      Math.min(
+        (STAGE_W - SLIDE_SAFE_MARGIN * 2) / naturalW,
+        (STAGE_H - SLIDE_SAFE_MARGIN * 2) / naturalH
+      )
+    );
+    const renderedW = naturalW * scale;
     return {
-      marginX,
-      marginY,
-      columnWidth: usableW / 12,
-      rowHeight: usableH / Math.max(1, maxBottom),
-      gap: 8,
+      scale,
+      marginX: Math.max(SLIDE_SAFE_MARGIN, (STAGE_W - renderedW) / 2),
+      marginY: SLIDE_SAFE_MARGIN,
+      maxBottom,
     };
   }
 
@@ -8353,14 +8741,15 @@ if (document.readyState === "loading") {
     const gy = Math.max(0, Number(grid && grid.y) || 0);
     const gw = Math.max(1, Number(grid && grid.w) || 4);
     const gh = Math.max(1, Number(grid && grid.h) || 3);
-    let x = layout.marginX + gx * layout.columnWidth + layout.gap / 2;
-    let y = layout.marginY + gy * layout.rowHeight + layout.gap / 2;
-    let w = Math.max(40, gw * layout.columnWidth - layout.gap);
-    let h = Math.max(24, gh * layout.rowHeight - layout.gap);
-    x = Math.max(0, Math.min(x, STAGE_W - 40));
-    y = Math.max(0, Math.min(y, STAGE_H - 24));
-    w = Math.max(40, Math.min(w, STAGE_W - x));
-    h = Math.max(24, Math.min(h, STAGE_H - y));
+    const scale = layout.scale;
+    const x =
+      layout.marginX +
+      scale * (DASH_PAD + gx * (DASH_COL_UNIT + DASH_GAP));
+    const y =
+      layout.marginY +
+      scale * (DASH_PAD + gy * (DASH_ROW_UNIT + DASH_GAP));
+    const w = scale * (gw * DASH_COL_UNIT + (gw - 1) * DASH_GAP);
+    const h = scale * (gh * DASH_ROW_UNIT + (gh - 1) * DASH_GAP);
     return {
       x: Math.max(0, Math.floor(x * EMU)),
       y: Math.max(0, Math.floor(y * EMU)),
@@ -8369,7 +8758,36 @@ if (document.readyState === "loading") {
     };
   }
 
-  function slideElementFromWidget(widget, layout, z) {
+  function scaledLayoutPx(value, layout, fallback) {
+    const numeric = Number(value);
+    const base = Number.isFinite(numeric) ? numeric : fallback;
+    return Number((base * layout.scale).toFixed(2));
+  }
+
+  function cardStyleFromWidget(widget, layout, theme) {
+    const style = (widget && widget.style) || {};
+    const border =
+      style.border && typeof style.border === "object" ? style.border : {};
+    const background =
+      style.background === "transparent"
+        ? "transparent"
+        : normalizeHex(style.background, theme.superficie);
+    const borderColor = normalizeHex(
+      border.color,
+      mixHex(theme.texto, theme.fondo, 0.26)
+    );
+    return {
+      background,
+      border: {
+        color: borderColor,
+        width: scaledLayoutPx(border.width, layout, 1),
+        radius: scaledLayoutPx(border.radius, layout, 0),
+      },
+      padding: scaledLayoutPx(style.padding, layout, 12),
+    };
+  }
+
+  function slideElementFromWidget(widget, layout, order, theme) {
     const rect = slideRectFromGrid(widget.grid, layout);
     const base = {
       id: "sync_" + widget.id,
@@ -8379,44 +8797,51 @@ if (document.readyState === "loading") {
       w: rect.w,
       h: rect.h,
       rot: 0,
-      z,
+      z:
+        widget.z !== undefined &&
+        widget.z !== null &&
+        Number.isFinite(Number(widget.z))
+          ? Number(widget.z)
+          : order,
       estilo: {},
     };
     const tipo = String(widget.tipo || "").toLowerCase();
     const style = widget.style || {};
+    const card = cardStyleFromWidget(widget, layout, theme);
     if (tipo === "title" || tipo === "text") {
       const titulo = style.titulo || {};
       const weight = Number(titulo.weight) || (tipo === "title" ? 700 : 400);
+      const baseSize = Number.isFinite(Number(titulo.size))
+        ? Number(titulo.size)
+        : tipo === "title"
+        ? 22
+        : 13;
       return Object.assign(base, {
         tipo: "texto",
         texto: widget.texto || (tipo === "title" ? "Título" : ""),
-        estilo: {
-          size: Number(titulo.size) || (tipo === "title" ? 22 : 13),
-          color: titulo.color || slideThemeTextColor(),
+        estilo: Object.assign({}, card, {
+          size: scaledLayoutPx(baseSize, layout, baseSize),
+          color: normalizeHex(titulo.color, theme.texto),
           bold: weight >= 600,
           align: style.align || titulo.align || "left",
-        },
+          fuente:
+            String(style.titulo && style.titulo.fuente ? style.titulo.fuente : "") ||
+            "Segoe UI",
+        }),
       });
     }
     if (tipo === "divider") {
       const shape = style.shape || {};
-      const thickness = Math.max(1, Math.min(24, Number(shape.thickness) || 2));
-      const gy = Math.max(0, Number(widget.grid && widget.grid.y) || 0);
-      const cellCenter = layout.marginY + (gy + 0.5) * layout.rowHeight;
-      const hEmu = Math.max(2, thickness) * EMU;
-      const yEmu = Math.max(
-        0,
-        Math.min(
-          Math.round((cellCenter - thickness / 2) * EMU),
-          STAGE_H * EMU - hEmu
-        )
-      );
+      const thickness = Number.isFinite(Number(shape.thickness))
+        ? Number(shape.thickness)
+        : 2;
       return Object.assign(base, {
         tipo: "forma",
-        forma: "rect",
-        y: yEmu,
-        h: hEmu,
-        estilo: { color: shape.fill || "#7FAFBC" },
+        forma: "divisor",
+        estilo: Object.assign({}, card, {
+          color: normalizeHex(shape.fill, "#7FAFBC"),
+          thickness: scaledLayoutPx(thickness, layout, 2),
+        }),
       });
     }
     if (tipo === "shape") {
@@ -8424,101 +8849,498 @@ if (document.readyState === "loading") {
       return Object.assign(base, {
         tipo: "forma",
         forma: "rect",
-        estilo: { color: shape.fill || "#0E6B72" },
+        estilo: Object.assign({}, card, {
+          color: normalizeHex(shape.fill, "#0E6B72"),
+        }),
       });
     }
     if (["chart", "kpi", "table", "insights"].indexOf(tipo) >= 0) {
-      return Object.assign(base, {
+      const result = Object.assign(base, {
         tipo: "widget",
         widget_id: widget.id,
         widget_tipo: tipo,
         dataset: widget.dataset || "",
+        estilo: Object.assign({}, card),
       });
+      if (widget.formato && typeof widget.formato === "object") {
+        result.formato = cloneJson(widget.formato);
+      }
+      return result;
     }
     return null;
   }
 
-  function syncFromSheets() {
-    if (state.role !== "editor" || !state.deck) return;
+  function pageTitleForSync(page) {
+    return String((page && (page.titulo || page.id)) || "Hoja").slice(0, 80);
+  }
+
+  function widgetsForPage(page) {
+    return ((page && page.widgets) || []).filter((widget) => widget && widget.id);
+  }
+
+  function freshElementsForPage(page, layout, theme) {
+    return widgetsForPage(page)
+      .map((widget, index) =>
+        slideElementFromWidget(widget, layout, index + 1, theme)
+      )
+      .filter(Boolean);
+  }
+
+  function browserSlide(page, theme, builtElements) {
+    const widgets = widgetsForPage(page);
+    const layout = slideLayoutForWidgets(widgets);
+    const elementos =
+      builtElements || freshElementsForPage(page, layout, theme);
+    const slide = {
+      id: uid("s"),
+      nombre: pageTitleForSync(page),
+      page_id: page.id || null,
+      notas: "",
+      tags: [],
+      fondo: theme.fondo,
+      tema: cloneJson(theme),
+      elementos,
+    };
+    const entry = Object.assign({}, slideSyncMeta(slide), {
+      elements: {},
+      omitted: {},
+    });
+    elementos.forEach((element) => {
+      entry.elements[element.id] = { hash: elementHash(element) };
+    });
+    return { slide, entry };
+  }
+
+  function pageForSlide(slide) {
+    if (!slide || !slide.page_id) return null;
+    return (
+      ((state.dashboard && state.dashboard.pages) || []).find(
+        (page) => page.id === slide.page_id
+      ) || null
+    );
+  }
+
+  function removeElementById(list, id) {
+    const index = (list || []).findIndex((item) => item && item.id === id);
+    if (index >= 0) {
+      list.splice(index, 1);
+      return true;
+    }
+    return false;
+  }
+
+  function syncPartialPages(theme, stats) {
     const pages = (state.dashboard && state.dashboard.pages) || [];
-    let created = 0;
-    let updated = 0;
-    let added = 0;
-    let updatedElements = 0;
-    let removed = pruneOrphanWidgetElements();
-    let skipped = 0;
+    const registry = ensureDeckSync();
     pages.forEach((page) => {
-      const widgets = (page.widgets || []).filter(
-        (widget) => widget && widget.id
-      );
-      if (!widgets.length) return;
-      let slide = slides().find((entry) => entry.page_id === page.id);
-      const existing = Boolean(slide);
-      const beforeSlide = existing ? JSON.stringify(slide) : null;
-      if (!slide) {
-        slide = {
-          id: uid("s"),
-          nombre: String(page.titulo || page.id || "Hoja").slice(0, 80),
-          page_id: page.id,
-          notas: "",
-          tags: [],
-          fondo: "#FFFFFF",
-          elementos: [],
-        };
-        slides().push(slide);
-        created += 1;
+      const widgets = widgetsForPage(page);
+      const layout = slideLayoutForWidgets(widgets);
+      const fresh = freshElementsForPage(page, layout, theme);
+      const freshById = new Map(fresh.map((element) => [element.id, element]));
+      let entry = registry.pages[page.id] || null;
+      let slide = slides().find((item) => item.page_id === page.id) || null;
+      if (!slide && entry && entry.slide_id) {
+        slide =
+          slides().find((item) => item.id === entry.slide_id) || null;
       }
-      slide.nombre = String(page.titulo || page.id || "Hoja").slice(0, 80);
-      const ordered = widgetReadingOrder(widgets);
-      const layout = slideLayoutForWidgets(ordered);
-      const current = Array.isArray(slide.elementos) ? slide.elementos : [];
-      const isManaged = (item) => {
-        if (!item) return false;
-        if (item.origen_widget_id) return true;
-        return item.tipo === "widget";
-      };
-      const manual = current.filter((item) => item && !isManaged(item));
-      const oldManaged = current.filter(isManaged);
-      const oldOrigins = {};
-      oldManaged.forEach((item) => {
-        const origin = item.origen_widget_id || item.widget_id;
-        if (origin) oldOrigins[origin] = true;
-      });
-      const nextManaged = [];
-      const nextOrigins = {};
-      ordered.forEach((widget, index) => {
-        const element = slideElementFromWidget(widget, layout, index + 1);
-        if (!element) {
-          skipped += 1;
+      if (!slide) {
+        if (entry) {
+          stats.omittedPages += 1;
           return;
         }
-        nextOrigins[widget.id] = true;
-        nextManaged.push(element);
-        if (oldOrigins[widget.id]) updatedElements += 1;
-        else added += 1;
-      });
-      oldManaged.forEach((item) => {
-        const origin = item.origen_widget_id || item.widget_id;
-        if (!origin || !nextOrigins[origin]) removed += 1;
-      });
-      slide.elementos = manual.concat(nextManaged);
-      if (existing && beforeSlide !== JSON.stringify(slide)) {
-        updated += 1;
+        const built = browserSlide(page, theme, fresh);
+        slides().push(built.slide);
+        registry.pages[page.id] = built.entry;
+        stats.createdSlides += 1;
+        stats.addedElements += built.slide.elementos.length;
+        return;
       }
+      if (entry && entry.slide_id !== slide.id) entry = null;
+      const beforeSlide = JSON.stringify(slide);
+      const title = pageTitleForSync(page);
+      if (!entry) {
+        slide.nombre = title;
+        slide.fondo = theme.fondo;
+        slide.tema = cloneJson(theme);
+      } else {
+        if ((slide.nombre || "") === (entry.nombre || "")) {
+          slide.nombre = title;
+        } else {
+          stats.preservedMeta += 1;
+        }
+        if (
+          String(slide.fondo || "").toUpperCase() ===
+          String(entry.fondo || "").toUpperCase()
+        ) {
+          slide.fondo = theme.fondo;
+        } else {
+          stats.preservedMeta += 1;
+        }
+        if (
+          JSON.stringify(slide.tema || null) ===
+          JSON.stringify(entry.tema || null)
+        ) {
+          slide.tema = cloneJson(theme);
+        } else {
+          stats.preservedMeta += 1;
+        }
+      }
+      const prevElements = (entry && entry.elements) || {};
+      const omitted = Object.assign({}, (entry && entry.omitted) || {});
+      const currentList = Array.isArray(slide.elementos)
+        ? slide.elementos.slice()
+        : [];
+      const currentManaged = currentList.filter(
+        (item) => item && item.origen_widget_id
+      );
+      const managedById = new Map(
+        currentManaged.map((item) => [item.id, item])
+      );
+      // Elementos gestionados que el usuario eliminó: quedan omitidos.
+      Object.keys(prevElements).forEach((id) => {
+        if (!managedById.has(id) && freshById.has(id) && !omitted[id]) {
+          omitted[id] = true;
+          stats.omittedElements += 1;
+        }
+      });
+      Object.keys(omitted).forEach((id) => {
+        if (!freshById.has(id)) delete omitted[id];
+      });
+      const nextElements = Object.assign({}, prevElements);
+      const finalList = currentList.slice();
+      fresh.forEach((freshElement) => {
+        const id = freshElement.id;
+        if (omitted[id]) {
+          if (removeElementById(finalList, id)) stats.removedElements += 1;
+          delete nextElements[id];
+          return;
+        }
+        const existing = managedById.get(id) || null;
+        const previous = prevElements[id];
+        if (existing) {
+          const edited = previous
+            ? elementHash(existing) !== previous.hash
+            : true;
+          if (edited) {
+            stats.preservedElements += 1;
+            nextElements[id] = previous || { hash: elementHash(existing) };
+            return;
+          }
+          const freshHash = elementHash(freshElement);
+          if (previous && previous.hash === freshHash) {
+            nextElements[id] = previous;
+            return;
+          }
+          const position = finalList.findIndex(
+            (item) => item && item.id === id
+          );
+          if (position >= 0) finalList[position] = freshElement;
+          else finalList.push(freshElement);
+          nextElements[id] = { hash: freshHash };
+          stats.updatedElements += 1;
+        } else {
+          finalList.push(freshElement);
+          nextElements[id] = { hash: elementHash(freshElement) };
+          stats.addedElements += 1;
+        }
+      });
+      // Widgets que ya no existen en la hoja.
+      Object.keys(prevElements).forEach((id) => {
+        if (freshById.has(id)) return;
+        const existing = managedById.get(id) || null;
+        delete nextElements[id];
+        delete omitted[id];
+        if (!existing) return;
+        const edited = elementHash(existing) !== prevElements[id].hash;
+        if (edited && existing.tipo !== "widget") {
+          delete existing.origen_widget_id;
+          stats.detachedElements += 1;
+        } else if (removeElementById(finalList, id)) {
+          stats.removedElements += 1;
+        }
+      });
+      // Elementos gestionados huérfanos sin registro previo.
+      currentManaged.forEach((element) => {
+        if (freshById.has(element.id)) return;
+        if (prevElements[element.id]) return;
+        if (removeElementById(finalList, element.id)) {
+          stats.removedElements += 1;
+        }
+      });
+      slide.elementos = finalList;
+      registry.pages[page.id] = Object.assign({}, slideSyncMeta(slide), {
+        elements: nextElements,
+        omitted,
+      });
+      if (beforeSlide !== JSON.stringify(slide)) stats.updatedSlides += 1;
     });
-    const changed = created + updated + added + updatedElements + removed;
-    if (changed > 0) {
+  }
+
+  function runTotalSync(theme) {
+    const pages = (state.dashboard && state.dashboard.pages) || [];
+    const previousSlides = slides().slice();
+    const nextSlides = [];
+    const registry = { version: 1, pages: {} };
+    let elements = 0;
+    pages.forEach((page) => {
+      const built = browserSlide(page, theme);
+      nextSlides.push(built.slide);
+      registry.pages[page.id] = built.entry;
+      elements += built.slide.elementos.length;
+    });
+    state.deck.slides = nextSlides;
+    state.deck.sync = registry;
+    state.slideId = nextSlides.length ? nextSlides[0].id : null;
+    state.elementId = null;
+    return {
+      createdSlides: nextSlides.length,
+      removedSlides: previousSlides.length,
+      elements,
+    };
+  }
+
+  function syncSummaryBody(mode, stats, changed) {
+    if (mode === "total") {
+      return (
+        `<p>Sincronización total aplicada: las diapositivas se reconstruyeron desde las hojas del dashboard.</p>` +
+        `<p>Diapositivas creadas: ${stats.createdSlides} · anteriores reemplazadas: ${stats.removedSlides} · elementos generados: ${stats.elements}.</p>` +
+        "<p>Se eliminaron los elementos manuales, notas y tags de las diapositivas sincronizadas. Los cambios quedan pendientes de guardar.</p>"
+      );
+    }
+    if (!changed) {
+      return "<p>No hay cambios: las diapositivas ya reflejan las hojas y tus ajustes manuales se conservaron.</p>";
+    }
+    const details = [
+      `Diapositivas creadas: ${stats.createdSlides} · actualizadas: ${stats.updatedSlides}`,
+      `Elementos nuevos: ${stats.addedElements} · actualizados: ${stats.updatedElements} · conservados por edición: ${stats.preservedElements}`,
+      `Elementos eliminados: ${stats.removedElements} · desvinculados: ${stats.detachedElements}`,
+    ];
+    const extra = [];
+    if (stats.omittedElements) extra.push(`elementos omitidos: ${stats.omittedElements}`);
+    if (stats.omittedPages) extra.push(`hojas omitidas: ${stats.omittedPages}`);
+    if (stats.preservedMeta) extra.push(`metadatos preservados: ${stats.preservedMeta}`);
+    return (
+      "<p>Sincronización parcial aplicada. Se respetaron tus ediciones y lo agregado manualmente.</p>" +
+      `<ul>${details.map((line) => `<li>${line}</li>`).join("")}</ul>` +
+      (extra.length ? `<p>${extra.join(" · ")}.</p>` : "") +
+      "<p>Los cambios quedan pendientes de guardar.</p>"
+    );
+  }
+
+  async function syncFromSheets(mode) {
+    if (state.role !== "editor" || !state.deck) return;
+    if (!state.dashboard) {
+      showError("El dashboard no está disponible para sincronizar.");
+      return;
+    }
+    if (!((state.dashboard.pages || []).length)) {
+      showError("El dashboard no tiene hojas para sincronizar.");
+      return;
+    }
+    state.widgetMap = widgetMapFromDashboard(state.dashboard);
+    const syncMode = mode === "partial" ? "partial" : "total";
+    const theme = effectiveDashboardTheme(state.dashboard);
+    const stats = {
+      createdSlides: 0,
+      updatedSlides: 0,
+      preservedMeta: 0,
+      addedElements: 0,
+      updatedElements: 0,
+      removedElements: 0,
+      preservedElements: 0,
+      detachedElements: 0,
+      omittedElements: 0,
+      omittedPages: 0,
+      removedSlides: 0,
+      elements: 0,
+    };
+    let changed = false;
+    if (syncMode === "total") {
+      Object.assign(stats, runTotalSync(theme));
+      changed = true;
+    } else {
+      const beforeSlides = JSON.stringify(slides());
+      const beforeSync = JSON.stringify(state.deck.sync || null);
+      stats.removedElements += pruneOrphanWidgetElements();
+      syncPartialPages(theme, stats);
+      changed =
+        beforeSlides !== JSON.stringify(slides()) ||
+        beforeSync !== JSON.stringify(state.deck.sync || null);
+    }
+    if (changed) {
       markDirty();
       render();
     }
-    const summary = changed
-      ? `<p>Diapositivas creadas: ${created} · actualizadas: ${updated}.</p><p>Elementos sincronizados: ${added} nuevos · ${updatedElements} actualizados · ${removed} eliminados${
-          skipped ? ` · ${skipped} omitidos` : ""
-        }.</p><p>Los elementos manuales de las diapositivas se conservaron. Los cambios quedan pendientes de guardar.</p>`
-      : "<p>No hay cambios: todas las hojas con elementos ya están reflejadas en sus diapositivas.</p>";
-    modal("Sincronizar desde hojas", summary, [
-      { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
-    ]);
+    const actions = [{ label: "Cerrar", className: "btn--ghost", onClick: closeModal }];
+    if (syncMode === "partial" && stats.omittedPages > 0) {
+      actions.unshift({
+        label: "Restaurar hojas omitidas",
+        className: "btn--ghost",
+        onClick: () => {
+          closeModal();
+          const restored = restoreOmittedPages();
+          modal(
+            "Hojas restauradas",
+            restored
+              ? `<p>Se restauraron ${restored} diapositiva(s) desde sus hojas.</p>`
+              : "<p>No hay hojas omitidas por restaurar.</p>",
+            [{ label: "Cerrar", className: "btn--ghost", onClick: closeModal }]
+          );
+        },
+      });
+    }
+    modal(
+      "Sincronizar desde hojas",
+      syncSummaryBody(syncMode, stats, changed),
+      actions
+    );
+  }
+
+  function requestSync() {
+    if (state.role !== "editor" || !state.deck) return;
+    if (!hasSyncRegistry()) {
+      syncFromSheets("total");
+      return;
+    }
+    modal(
+      "Sincronizar desde hojas",
+      "<p>Ya existe una sincronización previa. ¿Cómo quieres sincronizar?</p>" +
+        "<ul>" +
+        "<li><strong>Parcial (recomendada):</strong> conserva tus ediciones, elementos y diapositivas manuales, notas, tags y lo eliminado.</li>" +
+        "<li><strong>Total:</strong> reconstruye todas las diapositivas desde las hojas. Elimina elementos manuales, notas y tags de las diapositivas sincronizadas, y elimina diapositivas manuales o duplicadas.</li>" +
+        "</ul>",
+      [
+        {
+          label: "Parcial (recomendada)",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            syncFromSheets("partial");
+          },
+        },
+        {
+          label: "Total (restablecer todo)",
+          className: "btn--ghost",
+          onClick: () => {
+            closeModal();
+            syncFromSheets("total");
+          },
+        },
+        { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      ]
+    );
+  }
+
+  function resetElementFromSheet(elementId) {
+    if (state.role !== "editor" || !state.deck) return false;
+    const slide = currentSlide();
+    if (!slide) return false;
+    const list = slide.elementos || [];
+    const index = list.findIndex((item) => item && item.id === elementId);
+    if (index < 0) return false;
+    const existing = list[index];
+    const page = pageForSlide(slide);
+    const widgetId = existing.origen_widget_id;
+    if (!page || !widgetId) {
+      showError("Este elemento no está vinculado a una hoja del dashboard.");
+      return false;
+    }
+    const widgets = widgetsForPage(page);
+    const widgetIndex = widgets.findIndex((widget) => widget.id === widgetId);
+    if (widgetIndex < 0) {
+      showError("El widget de origen ya no existe en la hoja.");
+      return false;
+    }
+    const theme = effectiveDashboardTheme(state.dashboard);
+    const layout = slideLayoutForWidgets(widgets);
+    const fresh = slideElementFromWidget(
+      widgets[widgetIndex],
+      layout,
+      widgetIndex + 1,
+      theme
+    );
+    if (!fresh) {
+      showError("No se pudo reconstruir este elemento desde la hoja.");
+      return false;
+    }
+    list[index] = fresh;
+    const registry = ensureDeckSync();
+    const entry = registry.pages[page.id] || Object.assign({}, slideSyncMeta(slide), {
+      elements: {},
+      omitted: {},
+    });
+    entry.elements = entry.elements || {};
+    entry.omitted = entry.omitted || {};
+    entry.elements[fresh.id] = { hash: elementHash(fresh) };
+    delete entry.omitted[fresh.id];
+    registry.pages[page.id] = entry;
+    state.elementId = fresh.id;
+    state.slideId = slide.id;
+    markDirty();
+    render();
+    return true;
+  }
+
+  function resetSlideFromSheet(slideId) {
+    if (state.role !== "editor" || !state.deck) return false;
+    const slide = slides().find((item) => item.id === slideId);
+    if (!slide) return false;
+    const page = pageForSlide(slide);
+    if (!page) {
+      showError("Esta diapositiva no está vinculada a una hoja del dashboard.");
+      return false;
+    }
+    const theme = effectiveDashboardTheme(state.dashboard);
+    const widgets = widgetsForPage(page);
+    const layout = slideLayoutForWidgets(widgets);
+    const fresh = freshElementsForPage(page, layout, theme);
+    const manual = (slide.elementos || []).filter(
+      (item) => item && !item.origen_widget_id
+    );
+    slide.elementos = manual.concat(fresh);
+    slide.nombre = pageTitleForSync(page);
+    slide.fondo = theme.fondo;
+    slide.tema = cloneJson(theme);
+    const registry = ensureDeckSync();
+    const entry = Object.assign({}, slideSyncMeta(slide), {
+      elements: {},
+      omitted: {},
+    });
+    fresh.forEach((element) => {
+      entry.elements[element.id] = { hash: elementHash(element) };
+    });
+    registry.pages[page.id] = entry;
+    state.slideId = slide.id;
+    state.elementId = null;
+    markDirty();
+    render();
+    return true;
+  }
+
+  function restoreOmittedPages() {
+    if (state.role !== "editor" || !state.deck) return 0;
+    const dashboard = state.dashboard || {};
+    const pages = dashboard.pages || [];
+    const theme = effectiveDashboardTheme(dashboard);
+    const registry = ensureDeckSync();
+    let restored = 0;
+    pages.forEach((page) => {
+      const entry = registry.pages[page.id];
+      if (!entry) return;
+      const hasSlide =
+        slides().some((slide) => slide.id === entry.slide_id) ||
+        slides().some((slide) => slide.page_id === page.id);
+      if (hasSlide) return;
+      const built = browserSlide(page, theme);
+      slides().push(built.slide);
+      registry.pages[page.id] = built.entry;
+      restored += 1;
+    });
+    if (restored > 0) {
+      markDirty();
+      render();
+    }
+    return restored;
   }
 
   async function open() {
@@ -8688,7 +9510,7 @@ if (document.readyState === "loading") {
     const addSlideButton = document.getElementById("sl-add-slide");
     if (addSlideButton) addSlideButton.addEventListener("click", addSlide);
     const syncButton = document.getElementById("sl-sync");
-    if (syncButton) syncButton.addEventListener("click", syncFromSheets);
+    if (syncButton) syncButton.addEventListener("click", requestSync);
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.addEventListener("click", () => addElement(button.dataset.slAdd));
     });
@@ -8773,7 +9595,7 @@ if (document.readyState === "loading") {
         render();
       }
     },
-    syncFromSheets,
+    syncFromSheets: requestSync,
     syncAudiencias() {
       const catalog = globalAudiencias();
       const allowed = {};

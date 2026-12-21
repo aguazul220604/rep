@@ -547,6 +547,11 @@ body:not(.is-editor) #view-slides {
   gap: var(--s2);
 }
 
+.report-manager .dataset-list {
+  margin-top: var(--s4);
+  margin-bottom: 0;
+}
+
 @media (max-width: 900px) {
   .report-manager-head {
     flex-direction: column;
@@ -861,7 +866,7 @@ body:not(.is-editor) #view-slides {
   align-items: center;
   justify-content: flex-end;
   gap: var(--s3);
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .modal-actions .btn {
@@ -869,10 +874,9 @@ body:not(.is-editor) #view-slides {
   flex: 0 0 auto;
 }
 
-@media (max-width: 900px) {
-  .modal-actions {
-    flex-wrap: wrap;
-  }
+.modal.modal--wide {
+  width: min(860px, calc(100vw - 48px));
+  max-width: 860px;
 }
 
 .process-line {
@@ -3302,12 +3306,6 @@ body.is-viewer.studio-open .page {
   color: var(--ink);
 }
 
-.sl-slide-meta {
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  color: var(--ink-soft);
-}
-
 .sl-tags {
   display: flex;
   flex-wrap: wrap;
@@ -3320,9 +3318,16 @@ body.is-viewer.studio-open .page {
   gap: 4px;
   padding: 2px 6px;
   border: 1px solid var(--rule-light);
+  border-radius: 0;
+  background: transparent;
   font-family: var(--font-mono);
   font-size: var(--t-label);
   color: var(--ink-mid);
+}
+
+.sl-tag:hover:not(.is-active) {
+  color: var(--ink);
+  border-color: var(--rule-strong);
 }
 
 .sl-tag button {

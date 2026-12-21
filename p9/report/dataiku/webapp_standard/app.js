@@ -143,12 +143,17 @@ function isEditor() {
 }
 
 /* -------------------------------------------------------------------- Modal */
-function showModal({ title, body, actions = [], html = false }) {
+function showModal({ title, body, actions = [], html = false, className = "" }) {
   const overlay = document.getElementById("modal-overlay");
+  const dialog = overlay.querySelector(".modal");
   const titleNode = document.getElementById("modal-title");
   const bodyNode = document.getElementById("modal-body");
   const actionsNode = document.getElementById("modal-actions");
 
+  dialog.className = ["modal"]
+    .concat(actions.length >= 3 ? ["modal--wide"] : [])
+    .concat(className ? [className] : [])
+    .join(" ");
   titleNode.textContent = title || "";
   if (html) {
     bodyNode.innerHTML = body || "";
@@ -4893,7 +4898,7 @@ function renderStudioInspectorTabs(container, widget) {
   } else if (!widgetTabs.some(([id]) => id === dashState.inspectorTab)) {
     dashState.inspectorTab = widgetTabs[0][0];
   }
-  const tabs = [["dashboard", "Dashboard"]].concat(widgetTabs);
+  const tabs = widget ? widgetTabs : [["dashboard", "Dashboard"]];
   tabs.forEach(([id, label]) => {
     const button = el(
       "button",
@@ -7061,13 +7066,21 @@ if (document.readyState === "loading") {
     );
   }
 
-  function modal(title, body, actions) {
+  function modal(title, body, actions, options = {}) {
+    const className = options.className || "";
     if (typeof showModal === "function") {
-      showModal({ title, body, html: true, actions: actions || [] });
+      showModal({ title, body, html: true, actions: actions || [], className });
       return;
     }
     const overlay = document.getElementById("modal-overlay");
     if (!overlay) return;
+    const dialog = overlay.querySelector(".modal");
+    if (dialog) {
+      dialog.className = ["modal"]
+        .concat((actions || []).length >= 3 ? ["modal--wide"] : [])
+        .concat(className ? [className] : [])
+        .join(" ");
+    }
     document.getElementById("modal-title").textContent = title || "";
     document.getElementById("modal-body").innerHTML = body || "";
     const holder = document.getElementById("modal-actions");
@@ -7386,17 +7399,6 @@ if (document.readyState === "loading") {
         item.appendChild(handle);
       }
       item.appendChild(node("span", "sl-slide-title", slideTitle(slide, index)));
-      const meta = [];
-      const inherited = slideInheritedTags(slide);
-      if (inherited.length) meta.push(`Heredadas: ${inherited.join(", ")}`);
-      const manual = (slide.tags || []).filter((tag) =>
-        String(tag || "").trim()
-      );
-      if (manual.length) meta.push(`Tags: ${manual.join(", ")}`);
-      const hoja = pageTitle(slide.page_id);
-      if (hoja) meta.push(`Hoja: ${hoja}`);
-      meta.push(`${(slide.elementos || []).length} elementos`);
-      item.appendChild(node("span", "sl-slide-meta", meta.join(" · ")));
       const selectSlide = () => {
         state.slideId = slide.id;
         state.elementId = null;

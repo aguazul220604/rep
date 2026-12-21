@@ -1418,21 +1418,6 @@
           </div>
           <div class="header-actions">
             <div class="header-date" id="header-date"></div>
-            <button
-              class="btn btn--ghost btn--sm"
-              id="btn-gestion-reportes"
-              type="button"
-            >
-              Gestión de reportes
-            </button>
-            <button
-              class="btn btn--ghost btn--sm"
-              id="btn-open-envios"
-              type="button"
-              hidden
-            >
-              Envíos
-            </button>
           </div>
         </header>
 
@@ -1465,10 +1450,25 @@
                   >
                     Reiniciar los procesos
                   </button>
+                  <button
+                    class="btn btn--danger"
+                    id="btn-edit-dashboard"
+                    type="button"
+                    hidden
+                  >
+                    Editar dashboard
+                  </button>
                 </div>
               </div>
               <div class="report-grid" id="report-grid"></div>
             </section>
+
+            <div
+              class="dataset-list"
+              id="dataset-list"
+              role="group"
+              aria-label="Datasets"
+            ></div>
 
             <div class="dash-head">
               <div class="dash-title">
@@ -1476,20 +1476,6 @@
                 <span class="dash-sep">/</span>
                 <strong>Dashboard</strong>
                 <span class="dash-refresh" id="dash-refresh-status"></span>
-              </div>
-              <div class="dash-head-actions">
-                <p class="dash-head-note" id="dash-edit-note">
-                  El dashboard se visualiza y edita en el Studio.
-                </p>
-                <button
-                  class="btn btn--danger"
-                  id="btn-edit-dashboard"
-                  type="button"
-                  aria-describedby="dash-edit-note"
-                  hidden
-                >
-                  Editar dashboard
-                </button>
               </div>
             </div>
 
@@ -1502,13 +1488,6 @@
               </aside>
 
               <section class="table-panel">
-                <div
-                  class="dataset-list"
-                  id="dataset-list"
-                  role="group"
-                  aria-label="Datasets"
-                ></div>
-
                 <div class="table-toolbar">
                   <input
                     type="search"
@@ -1551,8 +1530,6 @@
           </section>
 
         </main>
-      </div>
-    </div>
 
     <div class="studio-overlay" id="studio-overlay" hidden>
       <div class="studio-shell" role="dialog" aria-modal="true">
@@ -1764,6 +1741,8 @@
             </section>
           </div>
         </div>
+      </div>
+    </div>
       </div>
     </div>
 

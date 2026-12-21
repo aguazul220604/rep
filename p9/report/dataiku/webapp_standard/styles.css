@@ -175,14 +175,12 @@ table {
   background: var(--paper);
 }
 
-body:not(.is-editor) .sidebar,
-body:not(.is-editor) #btn-gestion-reportes,
-body:not(.is-editor) #btn-open-envios {
+body:not(.is-editor) .sidebar {
   display: none;
 }
 
 body:not(.is-editor) .explorer-layout,
-body:not(.is-editor) .dash-head-actions {
+body:not(.is-editor) .dataset-list {
   display: none;
 }
 
@@ -2329,13 +2327,6 @@ body.deck-presenting .deck-rotate {
     flex-direction: column;
     align-items: flex-start;
   }
-  .dash-head-actions {
-    align-items: flex-start;
-  }
-  .dash-head-note {
-    max-width: none;
-    text-align: left;
-  }
   .chart-form,
   .grid-form {
     grid-template-columns: 1fr;
@@ -2358,31 +2349,16 @@ body.deck-presenting .deck-rotate {
 }
 
 /* --------------------------------------------------------- Dashboard Studio */
-.dash-head-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--s2);
-  flex-wrap: wrap;
-}
-
-.dash-head-note {
-  max-width: 360px;
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  line-height: 1.45;
-  letter-spacing: 0.02em;
-  color: var(--ink-soft);
-  text-align: right;
-}
-
 .studio-tabs[hidden] {
   display: none;
 }
 
 body.studio-open {
   overflow: hidden;
+}
+
+body.is-viewer.studio-open .page {
+  display: none;
 }
 
 .studio-overlay {
@@ -2394,6 +2370,20 @@ body.studio-open {
 
 .studio-overlay[hidden] {
   display: none;
+}
+
+.studio-overlay.is-readonly:not([hidden]) {
+  position: static;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.studio-overlay.is-readonly .studio-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 .studio-shell {
@@ -3142,17 +3132,27 @@ body.studio-open {
 
 /* -------------------------------------------------- Catalogo de datasets */
 .dataset-list {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: stretch;
-  gap: var(--s2);
+  gap: var(--s4);
   width: 100%;
-  margin-bottom: var(--s3);
+  margin-bottom: var(--s6);
+}
+
+@media (max-width: 1100px) {
+  .dataset-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .dataset-list {
+    grid-template-columns: 1fr;
+  }
 }
 
 .dataset-card {
-  flex: 1 1 180px;
   min-width: 0;
   display: flex;
   flex-direction: column;

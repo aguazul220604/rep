@@ -1326,8 +1326,6 @@ async function openDashboard(datasetId) {
   const editor = isEditor();
   const editButton = document.getElementById("btn-edit-dashboard");
   if (editButton) editButton.hidden = !editor;
-  const editNote = document.getElementById("dash-edit-note");
-  if (editNote) editNote.hidden = !editor;
   const tableSearch = document.getElementById("table-search");
   if (tableSearch) tableSearch.value = "";
   const tablePageSize = document.getElementById("table-page-size");
@@ -1870,8 +1868,6 @@ function renderExplorer() {
     : "Análisis";
   const editButton = document.getElementById("btn-edit-dashboard");
   if (editButton) editButton.hidden = !isEditor();
-  const editNote = document.getElementById("dash-edit-note");
-  if (editNote) editNote.hidden = !isEditor();
   renderDatasetList();
   renderColumnList();
 }
@@ -6791,31 +6787,9 @@ function bindShell() {
       );
     });
   }
-  const gestionButton = document.getElementById("btn-gestion-reportes");
-  if (gestionButton) {
-    gestionButton.addEventListener("click", () => {
-      const scrollManager = () => {
-        const manager = document.getElementById("report-manager");
-        if (manager) {
-          manager.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      };
-      if (state.view !== "dashboard" || !dashState.dashboard) {
-        openDashboard(dashState.rid || null)
-          .then(scrollManager)
-          .catch((error) => showError(error.message));
-      } else {
-        scrollManager();
-      }
-    });
-  }
   const editDashboard = document.getElementById("btn-edit-dashboard");
   if (editDashboard) {
     editDashboard.addEventListener("click", () => openStudio());
-  }
-  const openEnviosButton = document.getElementById("btn-open-envios");
-  if (openEnviosButton) {
-    openEnviosButton.addEventListener("click", () => openStudio("envios"));
   }
   const studioClose = document.getElementById("studio-close");
   if (studioClose) studioClose.addEventListener("click", () => closeStudio());
@@ -6920,15 +6894,9 @@ async function initPanel() {
     document.body.classList.toggle("is-viewer", !editor);
     document.body.classList.toggle("is-editor", editor);
     if (!editor) {
-      const gestionButton = document.getElementById("btn-gestion-reportes");
-      if (gestionButton) gestionButton.hidden = true;
-      const enviosButton = document.getElementById("btn-open-envios");
-      if (enviosButton) enviosButton.hidden = true;
       await openDashboard();
       return;
     }
-    const enviosButton = document.getElementById("btn-open-envios");
-    if (enviosButton) enviosButton.hidden = false;
     bindEnviosShell();
     await openDashboard();
   } catch (error) {

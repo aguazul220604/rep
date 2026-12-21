@@ -64,9 +64,21 @@ def list_gate_datasets(project=None) -> List[Dict[str, Any]]:
     return result
 
 
+def base_dataset_name(rid: str) -> str:
+    return "{}{}".format(config.GATE_DATASET_PREFIX, rid).lower()
+
+
+def is_base_dataset(rid: str, dataset_name: str) -> bool:
+    return str(dataset_name or "").strip().lower() == base_dataset_name(rid)
+
+
+def is_timestamped_dataset(dataset_name: str) -> bool:
+    return dataset_timestamp(dataset_name) > 0
+
+
 def matches_section(dataset_name: str, rid: str) -> bool:
     lowered = str(dataset_name or "").strip().lower()
-    expected = "{}{}".format(config.GATE_DATASET_PREFIX, rid).lower()
+    expected = base_dataset_name(rid)
     if lowered == expected:
         return True
     if not lowered.startswith(expected + "_"):
@@ -86,22 +98,34 @@ def dataset_timestamp(dataset_name: str) -> int:
 
 
 def section_candidates(
-    rid: str, datasets: Optional[List[Dict[str, Any]]] = None
+    rid: str,
+    datasets: Optional[List[Dict[str, Any]]] = None,
+    base_newest: bool = False,
 ) -> List[Dict[str, Any]]:
     if datasets is None:
         datasets = list_gate_datasets()
     matches = [item for item in datasets if matches_section(item["name"], rid)]
-    matches.sort(
-        key=lambda item: (dataset_timestamp(item["name"]), item["name"].lower()),
-        reverse=True,
-    )
+    base_name = base_dataset_name(rid)
+
+    def _order_key(item: Dict[str, Any]):
+        name = str(item.get("name") or "")
+        lowered = name.lower()
+        if lowered == base_name:
+            return (2, 0, lowered) if base_newest else (0, 0, lowered)
+        return (1, dataset_timestamp(name), lowered)
+
+    matches.sort(key=_order_key, reverse=True)
     return matches
 
 
 def auto_candidate(
-    rid: str, datasets: Optional[List[Dict[str, Any]]] = None
+    rid: str,
+    datasets: Optional[List[Dict[str, Any]]] = None,
+    base_newest: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    matches = section_candidates(rid, datasets=datasets)
+    matches = section_candidates(
+        rid, datasets=datasets, base_newest=base_newest
+    )
     return matches[0] if matches else None
 
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .. import config, storage
@@ -111,6 +112,116 @@ def _active_gate_dataset(panel, rid: str, estado: Dict[str, Any]):
     if isinstance(run, dict) and run.get("dataset"):
         return str(run.get("dataset"))
     return None
+
+
+def _base_cleaned_after_last_done(folder, rid: str) -> bool:
+    folder = storage.get_folder(folder=folder)
+    path = storage.section_paths(rid)["audit"]
+    try:
+        with folder.get_download_stream(path) as stream:
+            lines = stream.read().decode("utf-8").splitlines()
+    except Exception:
+        return False
+    last_done = -1
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except Exception:
+            continue
+        records.append(record)
+        if record.get("event") == "done":
+            last_done = len(records) - 1
+    if last_done < 0:
+        return False
+    base_name = gate.base_dataset_name(rid)
+    for record in records[last_done + 1 :]:
+        if (
+            record.get("event") == "cleanup_dataset"
+            and str(record.get("detail") or "").strip().lower() == base_name
+        ):
+            return True
+    return False
+
+
+def _gate_candidates(
+    rid: str,
+    estado: Optional[Dict[str, Any]],
+    datasets: Optional[List[Dict[str, Any]]],
+    active: Optional[str] = None,
+    status: Optional[str] = None,
+    folder=None,
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    if datasets is None:
+        datasets = gate.list_gate_datasets()
+    estado = estado if isinstance(estado, dict) else {}
+    status = status or _estado_status(estado)
+    base_present = any(
+        isinstance(item, dict)
+        and gate.is_base_dataset(rid, item.get("name"))
+        for item in datasets
+    )
+    explicit_sentinel = bool(estado.get("gate_base_sentinel"))
+    sentinel = explicit_sentinel
+    base_newest = False
+    if (
+        base_present
+        and not explicit_sentinel
+        and active
+        and not gate.is_base_dataset(rid, active)
+    ):
+        if _base_cleaned_after_last_done(folder, rid):
+            base_newest = True
+        else:
+            sentinel = True
+    candidates = gate.section_candidates(
+        rid, datasets=datasets, base_newest=base_newest
+    )
+    if sentinel and not (active and gate.is_base_dataset(rid, active)):
+        candidates = [
+            item
+            for item in candidates
+            if not gate.is_base_dataset(rid, item.get("name"))
+        ]
+    meta = {
+        "base_present": base_present,
+        "sentinel": sentinel,
+        "base_newest": base_newest,
+    }
+    return candidates, meta
+
+
+def _selection_gate_fields(
+    rid: str,
+    dataset_name: str,
+    estado: Dict[str, Any],
+    datasets: List[Dict[str, Any]],
+    active: Optional[str] = None,
+    status: Optional[str] = None,
+    folder=None,
+) -> tuple[bool, List[str]]:
+    candidates, meta = _gate_candidates(
+        rid,
+        estado,
+        datasets,
+        active=active,
+        status=status,
+        folder=folder,
+    )
+    is_base = gate.is_base_dataset(rid, dataset_name)
+    base_sentinel = bool(
+        meta["base_present"] and not is_base and not meta["base_newest"]
+    )
+    superseded: List[str] = []
+    if is_base and meta["base_newest"]:
+        superseded = [
+            str(item.get("name"))
+            for item in candidates
+            if isinstance(item, dict)
+            and item.get("name")
+            and not gate.is_base_dataset(rid, item.get("name"))
+        ]
+    return base_sentinel, superseded
 
 
 def _read_estado(panel, rid: str) -> Dict[str, Any]:
@@ -225,7 +336,17 @@ def list_gate_sources(folder=None) -> Dict[str, Any]:
     secciones: Dict[str, Any] = {}
     for section in load_sections(folder=folder):
         rid = section["seccion_id"]
-        matches = gate.section_candidates(rid, datasets=datasets)
+        estado = _read_estado(panel, rid)
+        active = _active_gate_dataset(panel, rid, estado)
+        status = _estado_status(estado)
+        matches, _meta = _gate_candidates(
+            rid,
+            estado,
+            datasets,
+            active=active,
+            status=status,
+            folder=folder,
+        )
         secciones[rid] = {
             "auto": matches[0] if matches else None,
             "seleccionado": _selected_dataset(panel, rid),
@@ -241,12 +362,19 @@ def _save_gate_selection(
     folder=None,
     auto: bool = False,
     observed_candidate: Optional[str] = None,
+    base_sentinel: Optional[bool] = None,
+    superseded: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     panel = storage.get_folder(folder=folder)
     paths = storage.section_paths(rid)
+    previous = _read_estado(panel, rid)
     selected_at = storage.now()
     mode = "auto" if auto else "manual"
     observed = observed_candidate or dataset["name"]
+    if base_sentinel is None:
+        base_sentinel = bool(previous.get("gate_base_sentinel"))
+    if superseded is None:
+        superseded = list(previous.get("gate_superseded") or [])
     selection = {
         "source": "datagate",
         "dataset": dataset["name"],
@@ -256,6 +384,8 @@ def _save_gate_selection(
         "auto": bool(auto),
         "mode": mode,
         "observed_candidate": observed,
+        "base_sentinel": bool(base_sentinel),
+        "superseded": list(superseded),
     }
     storage.write_json(panel, paths["gate_selection"], selection)
     estado = {
@@ -269,6 +399,8 @@ def _save_gate_selection(
         "message": None,
         "selection_mode": mode,
         "observed_candidate": observed,
+        "gate_base_sentinel": bool(base_sentinel),
+        "gate_superseded": list(superseded),
     }
     _write_estado(panel, rid, estado)
     storage.append_audit(
@@ -300,10 +432,30 @@ def select_gate_dataset(
         )
     dataset = gate.validate_dataset(dataset_name)
     observed = dataset["name"]
+    base_sentinel = False
+    superseded: List[str] = []
     try:
-        candidates = gate.section_candidates(rid)
+        datasets = gate.list_gate_datasets()
+        active = _active_gate_dataset(panel, rid, current)
+        candidates, _meta = _gate_candidates(
+            rid,
+            current,
+            datasets,
+            active=active,
+            status=current.get("status"),
+            folder=folder,
+        )
         if candidates:
             observed = candidates[0]["name"]
+        base_sentinel, superseded = _selection_gate_fields(
+            rid,
+            dataset["name"],
+            current,
+            datasets,
+            active=active,
+            status=current.get("status"),
+            folder=folder,
+        )
     except Exception:
         pass
     return _save_gate_selection(
@@ -313,6 +465,8 @@ def select_gate_dataset(
         folder=folder,
         auto=False,
         observed_candidate=observed,
+        base_sentinel=base_sentinel,
+        superseded=superseded,
     )
 
 
@@ -343,12 +497,41 @@ def _resolve_gate_selection(
                 )
             ) from exc
         return selection
-    candidate = gate.auto_candidate(rid)
+    estado = _read_estado(panel, rid)
+    active = _active_gate_dataset(panel, rid, estado)
+    datasets = gate.list_gate_datasets()
+    candidates, _meta = _gate_candidates(
+        rid,
+        estado,
+        datasets,
+        active=active,
+        status=_estado_status(estado),
+        folder=folder,
+    )
+    candidate = candidates[0] if candidates else None
     if not candidate:
         raise ValueError(
             "No hay datasets aprobados de Data Gate para {}.".format(rid)
         )
-    _save_gate_selection(rid, candidate, user or "auto", folder=folder, auto=True)
+    base_sentinel, superseded = _selection_gate_fields(
+        rid,
+        candidate["name"],
+        estado,
+        datasets,
+        active=active,
+        status=_estado_status(estado),
+        folder=folder,
+    )
+    _save_gate_selection(
+        rid,
+        candidate,
+        user or "auto",
+        folder=folder,
+        auto=True,
+        observed_candidate=candidate["name"],
+        base_sentinel=base_sentinel,
+        superseded=superseded,
+    )
     return _read_selection(panel, rid)
 
 
@@ -468,6 +651,8 @@ def execute(rid: str, folder=None, user: Optional[str] = None) -> Dict[str, Any]
         "observed_candidate": selection.get("observed_candidate"),
         "processed_candidate": selection["dataset"],
         "failed_candidate": None,
+        "gate_base_sentinel": bool(selection.get("base_sentinel")),
+        "gate_superseded": list(selection.get("superseded") or []),
     }
     _write_estado(panel, rid, estado)
     try:
@@ -646,6 +831,23 @@ def refresh_status(rid: str, folder=None, datasets=None) -> Dict[str, Any]:
             estado.get("dataset_gate") or (estado.get("run") or {}).get("dataset")
         )
         estado["failed_candidate"] = None
+        active_gate = estado.get("processed_candidate")
+        if active_gate:
+            if gate.is_base_dataset(rid, active_gate):
+                estado["gate_base_sentinel"] = False
+            else:
+                try:
+                    known_datasets = datasets
+                    if known_datasets is None:
+                        known_datasets = gate.list_gate_datasets()
+                    if any(
+                        isinstance(item, dict)
+                        and gate.is_base_dataset(rid, item.get("name"))
+                        for item in known_datasets
+                    ):
+                        estado["gate_base_sentinel"] = True
+                except Exception:
+                    pass
         _write_estado(panel, rid, estado)
         storage.append_audit(
             panel,
@@ -689,7 +891,17 @@ def execution_plan(folder=None) -> List[str]:
         except gate.GateUnavailableError:
             datasets = []
         for rid in pending_auto:
-            if gate.auto_candidate(rid, datasets=datasets):
+            estado = _read_estado(panel, rid)
+            active = _active_gate_dataset(panel, rid, estado)
+            candidates, _meta = _gate_candidates(
+                rid,
+                estado,
+                datasets,
+                active=active,
+                status=_estado_status(estado),
+                folder=folder,
+            )
+            if candidates:
                 plan.append(rid)
     return plan
 
@@ -794,10 +1006,26 @@ def _reset(rid: str, delete_file: bool, folder=None) -> None:
 
 
 def _latest_gate_candidate(
-    rid: str, datasets: Optional[List[Dict[str, Any]]] = None
+    rid: str,
+    datasets: Optional[List[Dict[str, Any]]] = None,
+    estado: Optional[Dict[str, Any]] = None,
+    folder=None,
 ) -> Optional[Dict[str, Any]]:
-    matches = gate.section_candidates(rid, datasets=datasets)
-    return matches[0] if matches else None
+    panel = storage.get_folder(folder=folder)
+    if estado is None:
+        estado = _read_estado(panel, rid)
+    if datasets is None:
+        datasets = gate.list_gate_datasets()
+    active = _active_gate_dataset(panel, rid, estado)
+    candidates, _meta = _gate_candidates(
+        rid,
+        estado,
+        datasets,
+        active=active,
+        status=_estado_status(estado),
+        folder=folder,
+    )
+    return candidates[0] if candidates else None
 
 
 def _delete_dss_dataset(name: str) -> None:
@@ -846,16 +1074,48 @@ def cleanup_gate_datasets(
             datasets = gate.list_gate_datasets()
         except gate.GateUnavailableError:
             return []
-    candidates = gate.section_candidates(rid, datasets=datasets)
+    status = _estado_status(estado)
+    candidates, meta = _gate_candidates(
+        rid,
+        estado,
+        datasets,
+        active=active,
+        status=status,
+        folder=folder,
+    )
     names = [item["name"] for item in candidates]
     if active not in names:
         return []
     active_index = names.index(active)
     older = names[active_index + 1 :]
     protected = set(older[: keep - 1])
-    pending = [name for name in older if name not in protected]
-    if not pending:
-        return []
+    pending: List[str] = []
+    for name in older:
+        if name in protected:
+            continue
+        if gate.is_base_dataset(rid, name):
+            continue
+        pending.append(name)
+
+    known_by_lower = {
+        str(item.get("name") or "").lower(): str(item.get("name"))
+        for item in datasets
+        if isinstance(item, dict) and item.get("name")
+    }
+    superseded_raw = [
+        str(name) for name in (estado.get("gate_superseded") or []) if name
+    ]
+    superseded: List[str] = []
+    for name in superseded_raw:
+        actual = known_by_lower.get(name.lower())
+        if not actual or actual == active:
+            continue
+        if gate.is_base_dataset(rid, actual):
+            continue
+        superseded.append(actual)
+        if actual not in pending:
+            pending.append(actual)
+
     deleted: List[str] = []
     for name in pending:
         try:
@@ -876,6 +1136,13 @@ def cleanup_gate_datasets(
                 rid=rid,
                 detail="{}: {}".format(name, exc),
             )
+
+    remaining = [
+        name for name in superseded if name not in deleted
+    ]
+    if remaining != superseded_raw:
+        estado["gate_superseded"] = remaining
+        _write_estado(panel, rid, estado)
     return deleted
 
 
@@ -887,6 +1154,7 @@ def _record_auto_failure(
     user: Optional[str],
 ) -> Dict[str, Any]:
     estado = _read_estado(panel, rid)
+    previous = dict(estado)
     if estado.get("status") == ESTADO_ERROR:
         estado["failed_candidate"] = candidate_name
         estado["observed_candidate"] = candidate_name
@@ -917,6 +1185,8 @@ def _record_auto_failure(
             "observed_candidate": candidate_name,
             "processed_candidate": candidate_name,
             "failed_candidate": candidate_name,
+            "gate_base_sentinel": bool(previous.get("gate_base_sentinel")),
+            "gate_superseded": list(previous.get("gate_superseded") or []),
         }
     _write_estado(panel, rid, estado)
     storage.append_audit(
@@ -946,7 +1216,9 @@ def requires_auto_process(
             continue
         if status == ESTADO_PROCESANDO:
             return True
-        candidate = _latest_gate_candidate(rid, datasets=datasets)
+        candidate = _latest_gate_candidate(
+            rid, datasets=datasets, estado=estado, folder=folder
+        )
         if not candidate:
             continue
         cand_name = candidate["name"]
@@ -1008,7 +1280,10 @@ def auto_process_pending(
             if not estado.get("failed_candidate"):
                 _mark_error_candidate(estado)
                 _write_estado(panel, rid, estado)
-        candidate = _latest_gate_candidate(rid, datasets=datasets)
+        active = _active_gate_dataset(panel, rid, estado)
+        candidate = _latest_gate_candidate(
+            rid, datasets=datasets, estado=estado, folder=folder
+        )
         if not candidate:
             continue
         cand_name = candidate["name"]
@@ -1018,7 +1293,6 @@ def auto_process_pending(
         ):
             continue
         if status == ESTADO_LISTO:
-            active = _active_gate_dataset(panel, rid, estado)
             if active == cand_name or estado.get("observed_candidate") == cand_name:
                 deleted = cleanup_gate_datasets(
                     rid, folder=folder, datasets=datasets
@@ -1033,6 +1307,15 @@ def auto_process_pending(
                     )
                 continue
         try:
+            base_sentinel, superseded = _selection_gate_fields(
+                rid,
+                cand_name,
+                estado,
+                datasets,
+                active=active,
+                status=status,
+                folder=folder,
+            )
             _save_gate_selection(
                 rid,
                 candidate,
@@ -1040,6 +1323,8 @@ def auto_process_pending(
                 folder=folder,
                 auto=True,
                 observed_candidate=cand_name,
+                base_sentinel=base_sentinel,
+                superseded=superseded,
             )
             execute(rid, folder=folder, user=user)
             actions.append(

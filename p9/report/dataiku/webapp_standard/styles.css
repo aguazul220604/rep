@@ -2637,6 +2637,15 @@ body.is-viewer.studio-open .page {
   margin-top: var(--s2);
 }
 
+.studio-tabs--fixed {
+  flex-wrap: nowrap;
+}
+
+.studio-tabs--fixed .studio-tab {
+  padding: var(--s1);
+  letter-spacing: 0.03em;
+}
+
 .studio-tab {
   flex: 1 1 auto;
   font-family: var(--font-mono);
@@ -2655,6 +2664,11 @@ body.is-viewer.studio-open .page {
   color: var(--c-blanco);
   background: var(--c-azul-claro);
   border-color: var(--rule-strong);
+}
+
+.studio-tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .studio-row {

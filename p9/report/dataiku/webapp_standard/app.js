@@ -4881,24 +4881,28 @@ function editSelectedWidget(mutator) {
 function renderStudioInspectorTabs(container, widget) {
   container.innerHTML = "";
   container.hidden = false;
-  const widgetTabs = !widget
+  const fixedTabs = [
+    ["datos", "Datos"],
+    ["diseno", "Diseño"],
+    ["formato", "Formato"],
+    ["publicacion", "Publicación"],
+  ];
+  const enabledTabs = !widget
     ? []
-    : isDataWidget(widget)
-      ? [
-          ["datos", "Datos"],
-          ["diseno", "Diseño"],
-          ["formato", "Formato"],
-        ]
-      : [["diseno", "Diseño"]];
-  if (widget && isPublishableWidget(widget)) {
-    widgetTabs.push(["publicacion", "Publicación"]);
-  }
+    : fixedTabs
+        .filter(([id]) => {
+          if (id === "datos" || id === "formato") return isDataWidget(widget);
+          if (id === "publicacion") return isPublishableWidget(widget);
+          return true;
+        })
+        .map(([id]) => id);
   if (!widget) {
     dashState.inspectorTab = "dashboard";
-  } else if (!widgetTabs.some(([id]) => id === dashState.inspectorTab)) {
-    dashState.inspectorTab = widgetTabs[0][0];
+  } else if (enabledTabs.indexOf(dashState.inspectorTab) < 0) {
+    dashState.inspectorTab = enabledTabs[0];
   }
-  const tabs = widget ? widgetTabs : [["dashboard", "Dashboard"]];
+  container.classList.toggle("studio-tabs--fixed", Boolean(widget));
+  const tabs = widget ? fixedTabs : [["dashboard", "Dashboard"]];
   tabs.forEach(([id, label]) => {
     const button = el(
       "button",
@@ -4907,6 +4911,11 @@ function renderStudioInspectorTabs(container, widget) {
     );
     button.type = "button";
     button.setAttribute("role", "tab");
+    const disabled = Boolean(widget) && enabledTabs.indexOf(id) < 0;
+    if (disabled) {
+      button.disabled = true;
+      button.title = "No aplica para este tipo de widget";
+    }
     const active = id === dashState.inspectorTab;
     button.setAttribute("aria-selected", String(active));
     if (active) button.classList.add("is-active");

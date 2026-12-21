@@ -14,7 +14,7 @@ from . import presentations
 
 AUDIT_PATH = "/envios/audit.jsonl"
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
-CORREOS_VERSION = 3
+CORREOS_VERSION = 4
 GENERAL_AUDIENCE = "general"
 
 SCENARIOS: List[Dict[str, Any]] = [
@@ -194,24 +194,10 @@ def _default_group(index: int, scenario: str, nombre: str, adjuntos: List[str]):
     }
 
 
-def _default_audiencia() -> Dict[str, Any]:
-    return {
-        "to": [],
-        "cc": [],
-        "updated_by": None,
-        "updated_at": None,
-    }
-
-
-def _default_audiencias() -> Dict[str, Dict[str, Any]]:
-    return {GENERAL_AUDIENCE: _default_audiencia()}
-
-
 def default_correos(folder=None) -> Dict[str, Any]:
     return {
         "version": CORREOS_VERSION,
         "global": _default_global(),
-        "audiencias": _default_audiencias(),
         "grupos": [
             _default_group(0, "sc_excel", "Excel consolidado", ["excel_consolidado"]),
             _default_group(1, "sc_ppt_banamex", "PPT Banamex", ["ppt_tag"]),
@@ -280,9 +266,9 @@ def _normalize_group(
     }
 
 
-def _normalize_audiencias(raw: Any) -> Dict[str, Dict[str, Any]]:
+def _legacy_audiencias_contacts(raw: Any) -> Dict[str, Dict[str, List[str]]]:
     source = raw if isinstance(raw, dict) else {}
-    result: Dict[str, Dict[str, Any]] = {}
+    result: Dict[str, Dict[str, List[str]]] = {}
     for key, value in source.items():
         tag = _text(key)[:60]
         if not tag:
@@ -291,34 +277,22 @@ def _normalize_audiencias(raw: Any) -> Dict[str, Dict[str, Any]]:
         result[tag] = {
             "to": _as_emails(item.get("to")),
             "cc": _as_emails(item.get("cc")),
-            "updated_by": item.get("updated_by"),
-            "updated_at": item.get("updated_at"),
         }
-    if GENERAL_AUDIENCE not in result:
-        result[GENERAL_AUDIENCE] = _default_audiencia()
     return result
 
 
-def _promote_group_contacts(
-    grupos: List[Dict[str, Any]], audiencias: Dict[str, Dict[str, Any]]
+def _migrate_audiencia_contacts(
+    groups: List[Dict[str, Any]], audiencias: Dict[str, Dict[str, List[str]]]
 ) -> None:
-    for group in grupos:
+    if not audiencias:
+        return
+    for group in groups:
         tag = _text(group.get("audiencia"), GENERAL_AUDIENCE) or GENERAL_AUDIENCE
-        if tag not in audiencias:
-            audiencias[tag] = _default_audiencia()
-        to = list(group.get("to") or [])
-        cc = list(group.get("cc") or [])
-        if not to and not cc:
-            continue
-        entry = audiencias[tag]
-        if not entry.get("to") and not entry.get("cc"):
-            entry["to"] = to
-            entry["cc"] = cc
-            group["to"] = []
-            group["cc"] = []
-        elif entry.get("to") == to and entry.get("cc") == cc:
-            group["to"] = []
-            group["cc"] = []
+        inherited = audiencias.get(tag) or {}
+        if not group.get("to"):
+            group["to"] = list(inherited.get("to") or [])
+        if not group.get("cc"):
+            group["cc"] = list(inherited.get("cc") or [])
 
 
 def normalize_correos(payload: Any, folder=None) -> Dict[str, Any]:
@@ -332,35 +306,48 @@ def normalize_correos(payload: Any, folder=None) -> Dict[str, Any]:
         _normalize_group(item, index, section_ids, used_ids)
         for index, item in enumerate(raw_groups)
     ]
-    raw_audiencias = source.get("audiencias")
-    legacy = (
-        source.get("version") != CORREOS_VERSION
-        or not isinstance(raw_audiencias, dict)
+    _migrate_audiencia_contacts(
+        grupos, _legacy_audiencias_contacts(source.get("audiencias"))
     )
-    audiencias = _normalize_audiencias(raw_audiencias)
-    if legacy:
-        _promote_group_contacts(grupos, audiencias)
     return {
         "version": CORREOS_VERSION,
         "global": _normalize_global(source.get("global")),
-        "audiencias": audiencias,
         "grupos": grupos,
     }
 
 
 def _catalog_audiencias(folder=None) -> List[str]:
+    result: List[str] = []
+
+    def add_tag(value: Any) -> None:
+        tag = _text(value)[:60]
+        if tag and tag not in result:
+            result.append(tag)
+
     try:
         from . import dashboards
 
         dashboard = dashboards.load_project_dashboard(folder=folder)
     except Exception:
-        return []
+        dashboard = {}
     raw = dashboard.get("audiencias") if isinstance(dashboard, dict) else []
-    result: List[str] = []
     for item in raw or []:
-        tag = _text(item)[:60]
-        if tag and tag not in result:
-            result.append(tag)
+        add_tag(item)
+    try:
+        deck = presentations.load_slides_deck(folder=folder)
+        for tag in presentations.slides_tags(deck, folder=folder):
+            add_tag(tag)
+    except Exception:
+        pass
+    try:
+        estado = presentations.load_slides_estado(folder=folder)
+        versions = estado.get("versiones_autorizadas") or {}
+    except Exception:
+        versions = {}
+    if isinstance(versions, dict):
+        for tag in versions.keys():
+            if _text(tag) != GENERAL_AUDIENCE:
+                add_tag(tag)
     return result
 
 
@@ -376,11 +363,7 @@ def validate_correos(payload: Any, folder=None) -> Dict[str, Any]:
     data = normalize_correos(payload, folder=folder)
     glob = data["global"]
     _validate_emails("global.remitente", _as_emails(glob.get("remitente")))
-    audiencias = data.get("audiencias") or {}
-    for tag, entry in audiencias.items():
-        _validate_emails("audiencia {}:to".format(tag), entry.get("to") or [])
-        _validate_emails("audiencia {}:cc".format(tag), entry.get("cc") or [])
-    allowed = set(_catalog_audiencias(folder=folder)) | set(audiencias)
+    allowed = set(_catalog_audiencias(folder=folder))
     allowed.add(GENERAL_AUDIENCE)
     groups = data.get("grupos") or []
     for group in groups:
@@ -426,7 +409,7 @@ def load_correos(folder=None) -> Dict[str, Any]:
         legacy = (
             not isinstance(raw, dict)
             or raw.get("version") != CORREOS_VERSION
-            or not isinstance(raw.get("audiencias"), dict)
+            or "audiencias" in raw
         )
         if legacy:
             storage.write_json(folder_obj, correos_path(), data)
@@ -449,9 +432,6 @@ def save_correos(
     stamp = storage.now()
     data["global"]["updated_by"] = user
     data["global"]["updated_at"] = stamp
-    for entry in (data.get("audiencias") or {}).values():
-        entry["updated_by"] = user
-        entry["updated_at"] = stamp
     for group in data.get("grupos") or []:
         group["updated_by"] = user
         group["updated_at"] = stamp
@@ -465,52 +445,14 @@ def save_correos(
 def audience_usage(tag: str, folder=None) -> Dict[str, Any]:
     target = _text(tag)[:60]
     if not target:
-        return {"grupos": [], "contactos": 0}
+        return {"grupos": []}
     data = load_correos(folder=folder)
     groups = [
         group.get("nombre") or group.get("id")
         for group in data.get("grupos") or []
         if (group.get("audiencia") or GENERAL_AUDIENCE) == target
     ]
-    entry = (data.get("audiencias") or {}).get(target) or {}
-    contacts = len(entry.get("to") or []) + len(entry.get("cc") or [])
-    return {"grupos": groups, "contactos": contacts}
-
-
-def remove_audience_contacts(
-    tags, user: Optional[str] = None, folder=None
-) -> int:
-    wanted = {
-        _text(tag)[:60]
-        for tag in (tags or [])
-        if _text(tag)[:60] and _text(tag)[:60] != GENERAL_AUDIENCE
-    }
-    if not wanted:
-        return 0
-    data = load_correos(folder=folder)
-    audiencias = data.get("audiencias") or {}
-    removed = []
-    for tag in list(audiencias.keys()):
-        if tag not in wanted:
-            continue
-        entry = audiencias.get(tag) or {}
-        if entry.get("to") or entry.get("cc"):
-            continue
-        audiencias.pop(tag, None)
-        removed.append(tag)
-    if not removed:
-        return 0
-    folder_obj = storage.get_folder(folder=folder)
-    with storage.LOCK:
-        storage.write_json(folder_obj, correos_path(), data)
-    storage.append_audit(
-        folder_obj,
-        AUDIT_PATH,
-        "remove_audience_contacts",
-        user=user,
-        detail=",".join(removed),
-    )
-    return len(removed)
+    return {"grupos": groups}
 
 
 def recent_activity(folder=None, limit: int = 20) -> List[Dict[str, Any]]:
@@ -548,14 +490,11 @@ def _select_groups(
     return groups
 
 
-def _destinations(
-    group: Dict[str, Any], data: Optional[Dict[str, Any]] = None
-) -> Dict[str, List[str]]:
-    tag = _text(group.get("audiencia"), GENERAL_AUDIENCE) or GENERAL_AUDIENCE
-    audience = ((data or {}).get("audiencias") or {}).get(tag) or {}
-    to = _as_emails(group.get("to")) or _as_emails(audience.get("to"))
-    cc = _as_emails(group.get("cc")) or _as_emails(audience.get("cc"))
-    return {"to": to, "cc": cc}
+def _destinations(group: Dict[str, Any]) -> Dict[str, List[str]]:
+    return {
+        "to": _as_emails(group.get("to")),
+        "cc": _as_emails(group.get("cc")),
+    }
 
 
 def _mimetype(filename: str) -> str:
@@ -854,7 +793,7 @@ def send(
     results: List[Dict[str, Any]] = []
     for group in groups:
         label = group.get("nombre") or group.get("id")
-        destinations = _destinations(group, data)
+        destinations = _destinations(group)
         if not destinations["to"]:
             results.append(
                 {"grupo": label, "status": "sin_destinatarios"}

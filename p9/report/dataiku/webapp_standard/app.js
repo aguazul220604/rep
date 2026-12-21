@@ -59,9 +59,7 @@ const enviosState = {
   artefactos: {},
   estado: {},
   autorizados: {},
-  tags: [],
   catalogo: [],
-  uso: {},
   ultimas: [],
   canalCorreo: {canales: null, override: "", resuelto: "", error: ""},
   dirty: false,
@@ -5954,37 +5952,27 @@ function renderInspectorFormat(body, widget) {
 }
 
 /* ------------------------------------------------------------------- Envíos */
-function enviosAudienceTags() {
+function enviosPptAudienceTags(group) {
   const tags = [];
-  (enviosState.catalogo || []).forEach((tag) => {
-    const clean = String(tag || "").trim();
-    if (clean && tags.indexOf(clean) < 0) tags.push(clean);
-  });
-  const entries =
-    (enviosState.correos && enviosState.correos.audiencias) || {};
-  Object.keys(entries).forEach((tag) => {
-    const clean = String(tag || "").trim();
+  const add = (value) => {
+    const clean = String(value || "").trim();
     if (clean && clean !== "general" && tags.indexOf(clean) < 0) {
       tags.push(clean);
     }
-  });
-  if (tags.indexOf("general") < 0) tags.push("general");
+  };
+  (enviosState.catalogo || []).forEach(add);
+  Object.keys(enviosState.autorizados || {}).forEach(add);
+  if (group) add(group.audiencia);
   return tags;
 }
 
-function ensureEnviosAudiencias() {
-  if (!enviosState.correos) return;
-  if (
-    !enviosState.correos.audiencias ||
-    typeof enviosState.correos.audiencias !== "object"
-  ) {
-    enviosState.correos.audiencias = {};
-  }
-  enviosAudienceTags().forEach((tag) => {
-    if (!enviosState.correos.audiencias[tag]) {
-      enviosState.correos.audiencias[tag] = {to: [], cc: []};
-    }
-  });
+function enviosAdjuntosLabel(group) {
+  return (group.adjuntos || [])
+    .map((tipo) => {
+      if (tipo === "ppt_tag") return `PPT ${group.audiencia || "general"}`;
+      return (enviosState.artefactos && enviosState.artefactos[tipo]) || tipo;
+    })
+    .join(", ");
 }
 
 async function openEnvios() {
@@ -5992,15 +5980,13 @@ async function openEnvios() {
     throw new Error("La configuración de envíos es exclusiva de los editores.");
   }
   const data = await api("/api/correos");
-  enviosState.correos = data.correos || {global: {}, audiencias: {}, grupos: []};
+  enviosState.correos = data.correos || {global: {}, grupos: []};
   enviosState.secciones = data.secciones || [];
   enviosState.scenarios = data.scenarios || [];
   enviosState.artefactos = data.artefactos || {};
   enviosState.estado = data.estado || {};
   enviosState.autorizados = data.autorizados || {};
-  enviosState.tags = data.tags || [];
   enviosState.catalogo = data.catalogo || [];
-  enviosState.uso = data.uso || {};
   enviosState.ultimas = data.ultimas_ejecuciones || [];
   enviosState.canalCorreo = {
     canales: Array.isArray(data.canales_correo)
@@ -6013,7 +5999,6 @@ async function openEnvios() {
   enviosState.dirty = false;
   enviosState.saving = false;
   enviosState.sending = false;
-  ensureEnviosAudiencias();
   renderEnvios();
 }
 
@@ -6127,62 +6112,10 @@ function enviosUpdateSendButton() {
 function renderEnvios() {
   applyEnviosRole();
   renderEnviosGlobal();
-  renderEnviosAudiencias();
   renderEnviosGroups();
   enviosSetStatus();
   enviosUpdateSendButton();
   updateStudioSaveState();
-}
-
-function renderEnviosAudiencias() {
-  const container = document.getElementById("envios-audiencias");
-  if (!container || !enviosState.correos) return;
-  container.innerHTML = "";
-  ensureEnviosAudiencias();
-  const editor = isEditor();
-  const groups = enviosState.correos.grupos || [];
-  enviosAudienceTags().forEach((tag) => {
-    const entry = enviosState.correos.audiencias[tag];
-    const card = el("article", "envios-audiencia");
-    const head = el("div", "envios-audiencia-head");
-    const name =
-      tag === "general"
-        ? "General (reservada)"
-        : tag;
-    head.appendChild(el("span", "envios-audiencia-name", name));
-    const uso = (enviosState.uso || {})[tag] || {};
-    const groupCount = groups.filter(
-      (group) => (group.audiencia || "general") === tag
-    ).length;
-    const authorized = enviosState.autorizados[tag];
-    const meta = [];
-    if (tag !== "general") {
-      meta.push(
-        `${uso.widgets || 0} widget(s) · ${uso.slides || 0} diapositiva(s)`
-      );
-    }
-    meta.push(authorized ? `PPT: ${authorized}` : "PPT sin autorizar");
-    meta.push(`${groupCount} grupo(s)`);
-    head.appendChild(el("span", "envios-audiencia-meta", meta.join(" · ")));
-    card.appendChild(head);
-    const grid = el("div", "envios-audiencia-grid");
-    [
-      ["to", "Para (to)"],
-      ["cc", "Copia (cc)"],
-    ].forEach(([key, label]) => {
-      const area = enviosTextarea(label, entry[key], 2);
-      area.wrapper.classList.remove("envios-field--wide");
-      area.area.disabled = !editor;
-      area.area.placeholder = "correo1@dominio.com, correo2@dominio.com";
-      area.area.addEventListener("input", () => {
-        entry[key] = enviosSplitEmails(area.area.value);
-        enviosMarkDirty();
-      });
-      grid.appendChild(area.wrapper);
-    });
-    card.appendChild(grid);
-    container.appendChild(card);
-  });
 }
 
 function applyEnviosRole() {
@@ -6355,21 +6288,6 @@ function renderEnviosGroup(group, index, editor) {
 
   const audienciaTag = group.audiencia || "general";
   if (group.audiencia !== audienciaTag) group.audiencia = audienciaTag;
-  const audienceSelect = enviosSelect(
-    "Audiencia",
-    enviosAudienceTags().map((tag) => ({
-      value: tag,
-      label: tag === "general" ? "General" : tag,
-    })),
-    audienciaTag
-  );
-  audienceSelect.select.disabled = !editor;
-  audienceSelect.select.addEventListener("change", () => {
-    group.audiencia = audienceSelect.select.value || "general";
-    enviosMarkDirty();
-    renderEnviosGroups();
-  });
-  grid.appendChild(audienceSelect.wrapper);
 
   const subject = enviosField("Asunto", "text", group.asunto);
   subject.input.disabled = !editor;
@@ -6388,18 +6306,13 @@ function renderEnviosGroup(group, index, editor) {
   });
   grid.appendChild(body.wrapper);
 
-  const audienciaEntry =
-    (enviosState.correos.audiencias || {})[audienciaTag] || {to: [], cc: []};
   [
     ["to", "Para (to)"],
     ["cc", "Copia (cc)"],
   ].forEach(([key, label]) => {
     const area = enviosTextarea(label, group[key]);
-    const inherited = (audienciaEntry[key] || []).join(", ");
     area.area.disabled = !editor;
-    area.area.placeholder = inherited
-      ? `Hereda de la audiencia: ${inherited}`
-      : "correo1@dominio.com, correo2@dominio.com";
+    area.area.placeholder = "correo1@dominio.com, correo2@dominio.com";
     area.area.addEventListener("input", () => {
       group[key] = enviosSplitEmails(area.area.value);
       enviosMarkDirty();
@@ -6409,24 +6322,36 @@ function renderEnviosGroup(group, index, editor) {
 
   const adjuntos = group.adjuntos || [];
   let pptValue = "";
-  if (adjuntos.includes("ppt_general")) pptValue = "general";
-  else if (adjuntos.includes("ppt_tag")) pptValue = "tag";
-  const ppt = enviosSelect(
-    "PPT",
-    [
-      { value: "", label: "(ninguno)" },
-      { value: "general", label: "PPT general" },
-      { value: "tag", label: "PPT por audiencia" },
-    ],
-    pptValue
+  if (adjuntos.includes("ppt_general")) pptValue = "ppt_general";
+  else if (adjuntos.includes("ppt_tag")) {
+    pptValue =
+      audienciaTag === "general" ? "ppt_general" : `ppt_tag:${audienciaTag}`;
+  }
+  const pptOptions = [
+    { value: "", label: "(ninguno)" },
+    { value: "ppt_general", label: "PPT general" },
+  ].concat(
+    enviosPptAudienceTags(group).map((tag) => ({
+      value: `ppt_tag:${tag}`,
+      label: `PPT ${tag}`,
+    }))
   );
+  const ppt = enviosSelect("PPT", pptOptions, pptValue);
   ppt.select.disabled = !editor;
   ppt.select.addEventListener("change", () => {
+    const value = ppt.select.value;
     const selected = new Set(group.adjuntos || []);
     selected.delete("ppt_general");
     selected.delete("ppt_tag");
-    if (ppt.select.value === "general") selected.add("ppt_general");
-    else if (ppt.select.value === "tag") selected.add("ppt_tag");
+    if (value === "ppt_general") {
+      selected.add("ppt_general");
+      group.audiencia = "general";
+    } else if (value.indexOf("ppt_tag:") === 0) {
+      selected.add("ppt_tag");
+      group.audiencia = value.slice("ppt_tag:".length) || "general";
+    } else {
+      group.audiencia = "general";
+    }
     group.adjuntos = Array.from(selected);
     enviosMarkDirty();
     renderEnviosGroups();
@@ -6434,7 +6359,7 @@ function renderEnviosGroup(group, index, editor) {
   grid.appendChild(ppt.wrapper);
 
   if (pptValue) {
-    const versionTag = pptValue === "tag" ? audienciaTag : "general";
+    const versionTag = pptValue === "ppt_general" ? "general" : audienciaTag;
     const authorized = enviosState.autorizados[versionTag];
     grid.appendChild(
       el(
@@ -6518,11 +6443,7 @@ function addEnviosGroup() {
     allowed.includes(item)
   );
   if (!adjuntos.length) adjuntos = ["excel_consolidado"];
-  let audiencia = "general";
-  if (adjuntos.includes("ppt_tag")) {
-    audiencia = enviosState.catalogo[0] || enviosState.tags[0] || "general";
-  }
-  ensureEnviosAudiencias();
+  const audiencia = "general";
   const sectionId =
     (enviosState.secciones[0] || {}).seccion_id || "reporte_1";
   enviosState.correos.grupos.push({
@@ -6558,7 +6479,6 @@ function enviosBusy(busy) {
 
 async function saveEnvios(silent) {
   if (!isEditor() || !enviosState.correos || enviosState.saving) return false;
-  ensureEnviosAudiencias();
   enviosBusy(true);
   try {
     const data = await api("/api/correos", {
@@ -6595,7 +6515,9 @@ function enviosResultText(data) {
   return results
     .map((item) => {
       let line = `${item.grupo || "Grupo"}: ${item.status}`;
-      if (item.audiencia) line += ` · audiencia: ${item.audiencia}`;
+      if (item.audiencia && item.audiencia !== "general") {
+        line += ` · audiencia: ${item.audiencia}`;
+      }
       if (item.motivo) line += ` (${item.motivo})`;
       if (item.status === "excede_tamano") {
         line += ` · ${item.bytes} / ${item.limite} bytes`;
@@ -6618,17 +6540,8 @@ function enviosHasPpt(groups) {
 }
 
 function enviosGroupContacts(group) {
-  const tag = group.audiencia || "general";
-  const audience =
-    (enviosState.correos.audiencias || {})[tag] || {to: [], cc: []};
-  const to =
-    Array.isArray(group.to) && group.to.length
-      ? group.to
-      : audience.to || [];
-  const cc =
-    Array.isArray(group.cc) && group.cc.length
-      ? group.cc
-      : audience.cc || [];
+  const to = Array.isArray(group.to) ? group.to : [];
+  const cc = Array.isArray(group.cc) ? group.cc : [];
   return {to, cc};
 }
 
@@ -6695,8 +6608,8 @@ async function sendEnvios() {
       const destino = contacts.to.join(", ") || "sin destinatarios";
       return `<li><strong>${escapeAttr(
         group.nombre || group.id
-      )}</strong> · ${escapeAttr(group.audiencia || "general")} · ${escapeAttr(
-        (group.adjuntos || []).join(", ")
+      )}</strong> · ${escapeAttr(
+        enviosAdjuntosLabel(group) || "sin adjuntos"
       )}<br><span>${escapeAttr(destino)}</span></li>`;
     })
     .join("");

@@ -229,7 +229,7 @@ def _audience_usage_map(dashboard, deck):
     return counts
 
 
-def _audiences_catalog(correos):
+def _audiences_catalog():
     try:
         dashboard = dashboards.load_project_dashboard()
     except Exception:
@@ -242,10 +242,6 @@ def _audiences_catalog(correos):
     for tag in (dashboard or {}).get("audiencias") or []:
         clean = str(tag or "").strip()
         if clean and clean not in tags:
-            tags.append(clean)
-    for tag in (correos.get("audiencias") or {}).keys():
-        clean = str(tag or "").strip()
-        if clean and clean != deliveries.GENERAL_AUDIENCE and clean not in tags:
             tags.append(clean)
     return {
         "catalogo": tags,
@@ -523,20 +519,11 @@ def register_api_routes(app) -> None:
             removed_candidates = previous_tags - intended_tags
             for tag in sorted(removed_candidates):
                 usage = deliveries.audience_usage(tag)
-                if usage.get("grupos") or usage.get("contactos"):
-                    detail = []
-                    if usage.get("grupos"):
-                        detail.append(
-                            "grupos: {}".format(", ".join(usage["grupos"]))
-                        )
-                    if usage.get("contactos"):
-                        detail.append(
-                            "{} contacto(s)".format(usage["contactos"])
-                        )
+                if usage.get("grupos"):
                     raise DashboardValidationError(
-                        "La audiencia '{}' está en uso en Envíos ({}). "
+                        "La audiencia '{}' está en uso en Envíos (grupos: {}). "
                         "Reasígnala o elimina sus grupos antes de quitarla.".format(
-                            tag, "; ".join(detail)
+                            tag, ", ".join(usage["grupos"])
                         )
                     )
             saved = dashboards.save_project_dashboard(
@@ -550,7 +537,6 @@ def register_api_routes(app) -> None:
             removed = previous_tags - current_tags
             if removed:
                 presentations.remove_slide_tags(removed, user=user)
-                deliveries.remove_audience_contacts(removed, user=user)
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "dashboard": saved})
@@ -1368,7 +1354,7 @@ def register_api_routes(app) -> None:
                 tag for tag in autorizados.keys() if tag != "general"
             ]
             correos = deliveries.load_correos()
-            catalogo = _audiences_catalog(correos)
+            catalogo = _audiences_catalog()
             seleccion = (
                 (correos.get("global") or {}).get("canal_correo") or ""
             )

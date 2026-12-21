@@ -60,6 +60,9 @@ const enviosState = {
   estado: {},
   autorizados: {},
   tags: [],
+  catalogo: [],
+  uso: {},
+  ultimas: [],
   canalCorreo: {canales: null, override: "", resuelto: "", error: ""},
   dirty: false,
   saving: false,
@@ -256,8 +259,6 @@ async function loadSections() {
   renderNavReports();
   renderGrid();
   updateFooterButton();
-  const enviosNav = document.querySelector('[data-nav="envios"]');
-  if (enviosNav) enviosNav.hidden = !isEditor();
   watchProcessingSections();
 }
 
@@ -1060,20 +1061,9 @@ function escapeAttr(value) {
 }
 
 function showView(name) {
-  if (!isEditor() && name !== "dashboard") return;
   const dashboardView = document.getElementById("view-dashboard");
-  const enviosView = document.getElementById("view-envios");
-  if (dashboardView) dashboardView.hidden = name !== "dashboard";
-  if (enviosView) enviosView.hidden = name !== "envios";
-  if (name !== "dashboard") stopDashboardRefresh();
-  document.querySelectorAll(".sidebar-nav .nav-item").forEach((button) => {
-    const nav = button.dataset.nav;
-    const active =
-      (name === "dashboard" && nav === "dashboard") ||
-      (name === "envios" && nav === "envios");
-    button.classList.toggle("nav-item--active", active);
-  });
-  state.view = name;
+  if (dashboardView) dashboardView.hidden = false;
+  state.view = "dashboard";
 }
 
 function activePage() {
@@ -3127,7 +3117,7 @@ function updateUndoButtons() {
   if (redo) redo.disabled = !dashState.future.length;
 }
 
-function openStudio() {
+function openStudio(mode) {
   if (!dashState.dashboard) return;
   const editor = isEditor();
   applyDashboardTheme();
@@ -3164,6 +3154,9 @@ function openStudio() {
   renderStudioInspector();
   updateUndoButtons();
   applyStudioMode();
+  if (mode === "envios") {
+    switchStudioMode("envios");
+  }
 }
 
 function studioSlidesDirty() {
@@ -3174,31 +3167,39 @@ function studioSlidesDirty() {
   );
 }
 
+function studioEnviosDirty() {
+  return Boolean(enviosState.dirty);
+}
+
 function studioHasUnsaved() {
-  return Boolean(dashState.dirty) || studioSlidesDirty();
+  return (
+    Boolean(dashState.dirty) || studioSlidesDirty() || studioEnviosDirty()
+  );
 }
 
 function updateStudioSaveState() {
   const save = document.getElementById("studio-save");
   if (!save) return;
-  const dirty =
-    dashState.studioMode === "slides"
-      ? studioSlidesDirty()
-      : Boolean(dashState.dirty);
+  let dirty = Boolean(dashState.dirty);
+  if (dashState.studioMode === "slides") dirty = studioSlidesDirty();
+  else if (dashState.studioMode === "envios") dirty = studioEnviosDirty();
   save.classList.toggle("is-dirty", dirty);
 }
 
 function applyStudioMode() {
   const slidesMode = dashState.studioMode === "slides";
+  const enviosMode = dashState.studioMode === "envios";
   const body = document.getElementById("studio-body");
   const slidesBody = document.getElementById("studio-slides-body");
+  const enviosBody = document.getElementById("studio-envios-body");
   const pages = document.getElementById("studio-pages");
-  if (body) body.hidden = slidesMode;
+  if (body) body.hidden = slidesMode || enviosMode;
   if (slidesBody) slidesBody.hidden = !slidesMode;
-  if (pages) pages.hidden = slidesMode;
+  if (enviosBody) enviosBody.hidden = !enviosMode;
+  if (pages) pages.hidden = slidesMode || enviosMode;
   ["studio-undo", "studio-redo", "studio-preview"].forEach((id) => {
     const button = document.getElementById(id);
-    if (button) button.hidden = slidesMode;
+    if (button) button.hidden = slidesMode || enviosMode;
   });
   document.querySelectorAll("[data-studio-mode]").forEach((button) => {
     const active = button.dataset.studioMode === dashState.studioMode;
@@ -3208,6 +3209,7 @@ function applyStudioMode() {
   const overlay = document.getElementById("studio-overlay");
   if (overlay) {
     overlay.classList.toggle("studio-mode-slides", slidesMode);
+    overlay.classList.toggle("studio-mode-envios", enviosMode);
   }
   updateStudioSaveState();
   if (slidesMode) {
@@ -3219,6 +3221,24 @@ function applyStudioMode() {
         window.SlidesStudio.resize();
       }
     });
+  }
+}
+
+async function enterStudioEnviosMode() {
+  if (!isEditor()) return false;
+  dashState.studioMode = "envios";
+  applyStudioMode();
+  try {
+    await openEnvios();
+    applyStudioMode();
+    return true;
+  } catch (error) {
+    dashState.studioMode = "dashboard";
+    applyStudioMode();
+    renderStudioWidgets();
+    renderStudioInspector();
+    showError(error.message);
+    return false;
   }
 }
 
@@ -3278,6 +3298,30 @@ function switchStudioMode(mode) {
     enterStudioSlidesMode();
     return;
   }
+  if (mode === "envios") {
+    if (dashState.dirty || studioSlidesDirty() || studioEnviosDirty()) {
+      showModal({
+        title: "Guarda los cambios antes de continuar",
+        body: "Envíos usa el catálogo de audiencias y las versiones autorizadas guardadas. Guarda los cambios para continuar.",
+        actions: [
+          { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+          {
+            label: "Guardar y continuar",
+            className: "btn--danger",
+            onClick: () => {
+              closeModal();
+              saveStudioAll().then((ok) => {
+                if (ok) enterStudioEnviosMode();
+              });
+            },
+          },
+        ],
+      });
+      return;
+    }
+    enterStudioEnviosMode();
+    return;
+  }
   dashState.studioMode = "dashboard";
   applyStudioMode();
   renderStudioWidgets();
@@ -3292,6 +3336,10 @@ async function saveStudioAll() {
   if (!ok) return false;
   if (studioSlidesDirty() && window.SlidesStudio) {
     ok = await window.SlidesStudio.save(false);
+  }
+  if (!ok) return false;
+  if (studioEnviosDirty()) {
+    ok = await saveEnvios(true);
   }
   return Boolean(ok);
 }
@@ -3367,12 +3415,20 @@ function finishStudioClose() {
   const overlay = document.getElementById("studio-overlay");
   if (overlay) {
     overlay.hidden = true;
-    overlay.classList.remove("is-preview", "is-readonly", "studio-mode-slides");
+    overlay.classList.remove(
+      "is-preview",
+      "is-readonly",
+      "studio-mode-slides",
+      "studio-mode-envios"
+    );
   }
   const body = document.getElementById("studio-body");
   const slidesBody = document.getElementById("studio-slides-body");
+  const enviosBody = document.getElementById("studio-envios-body");
   if (body) body.hidden = false;
   if (slidesBody) slidesBody.hidden = true;
+  if (enviosBody) enviosBody.hidden = true;
+  enviosState.dirty = false;
   const preview = document.getElementById("studio-preview");
   if (preview) preview.textContent = "Vista previa";
   document.body.classList.remove("studio-open");
@@ -5902,42 +5958,73 @@ function renderInspectorFormat(body, widget) {
 }
 
 /* ------------------------------------------------------------------- Envíos */
+function enviosAudienceTags() {
+  const tags = [];
+  (enviosState.catalogo || []).forEach((tag) => {
+    const clean = String(tag || "").trim();
+    if (clean && tags.indexOf(clean) < 0) tags.push(clean);
+  });
+  const entries =
+    (enviosState.correos && enviosState.correos.audiencias) || {};
+  Object.keys(entries).forEach((tag) => {
+    const clean = String(tag || "").trim();
+    if (clean && clean !== "general" && tags.indexOf(clean) < 0) {
+      tags.push(clean);
+    }
+  });
+  if (tags.indexOf("general") < 0) tags.push("general");
+  return tags;
+}
+
+function ensureEnviosAudiencias() {
+  if (!enviosState.correos) return;
+  if (
+    !enviosState.correos.audiencias ||
+    typeof enviosState.correos.audiencias !== "object"
+  ) {
+    enviosState.correos.audiencias = {};
+  }
+  enviosAudienceTags().forEach((tag) => {
+    if (!enviosState.correos.audiencias[tag]) {
+      enviosState.correos.audiencias[tag] = {to: [], cc: []};
+    }
+  });
+}
+
 async function openEnvios() {
   if (!isEditor()) {
-    showError("La configuración de envíos es exclusiva de los editores.");
-    return;
+    throw new Error("La configuración de envíos es exclusiva de los editores.");
   }
-  showView("envios");
-  try {
-    const data = await api("/api/correos");
-    enviosState.correos = data.correos || {global: {}, grupos: []};
-    enviosState.secciones = data.secciones || [];
-    enviosState.scenarios = data.scenarios || [];
-    enviosState.artefactos = data.artefactos || {};
-    enviosState.estado = data.estado || {};
-    enviosState.autorizados = data.autorizados || {};
-    enviosState.tags = data.tags || [];
-    enviosState.canalCorreo = {
-      canales: Array.isArray(data.canales_correo)
-        ? data.canales_correo
-        : null,
-      override: data.canal_correo_override || "",
-      resuelto: data.canal_correo_resuelto || "",
-      error: data.canal_correo_error || "",
-    };
-    enviosState.dirty = false;
-    enviosState.saving = false;
-    enviosState.sending = false;
-    renderEnvios();
-  } catch (error) {
-    showError(error.message);
-    showView("dashboard");
-  }
+  const data = await api("/api/correos");
+  enviosState.correos = data.correos || {global: {}, audiencias: {}, grupos: []};
+  enviosState.secciones = data.secciones || [];
+  enviosState.scenarios = data.scenarios || [];
+  enviosState.artefactos = data.artefactos || {};
+  enviosState.estado = data.estado || {};
+  enviosState.autorizados = data.autorizados || {};
+  enviosState.tags = data.tags || [];
+  enviosState.catalogo = data.catalogo || [];
+  enviosState.uso = data.uso || {};
+  enviosState.ultimas = data.ultimas_ejecuciones || [];
+  enviosState.canalCorreo = {
+    canales: Array.isArray(data.canales_correo)
+      ? data.canales_correo
+      : null,
+    override: data.canal_correo_override || "",
+    resuelto: data.canal_correo_resuelto || "",
+    error: data.canal_correo_error || "",
+  };
+  enviosState.dirty = false;
+  enviosState.saving = false;
+  enviosState.sending = false;
+  ensureEnviosAudiencias();
+  renderEnvios();
 }
 
 function enviosMarkDirty() {
   enviosState.dirty = true;
   enviosSetStatus();
+  updateStudioSaveState();
 }
 
 function enviosSetStatus() {
@@ -5956,6 +6043,12 @@ function enviosSetStatus() {
   }
   if (estado.desactualizado) parts.push("Presentación desactualizada");
   if (canal.error) parts.push("Canal de correo DSS pendiente");
+  if (enviosState.ultimas && enviosState.ultimas.length) {
+    const last = enviosState.ultimas[0] || {};
+    const stamp = last.ts ? String(last.ts) : "";
+    const label = last.event || "actividad";
+    parts.push(`Última actividad: ${[label, stamp].filter(Boolean).join(" ")}`);
+  }
   node.textContent = parts.join(" · ");
 }
 
@@ -6038,18 +6131,67 @@ function enviosUpdateSendButton() {
 function renderEnvios() {
   applyEnviosRole();
   renderEnviosGlobal();
+  renderEnviosAudiencias();
   renderEnviosGroups();
   enviosSetStatus();
   enviosUpdateSendButton();
+  updateStudioSaveState();
+}
+
+function renderEnviosAudiencias() {
+  const container = document.getElementById("envios-audiencias");
+  if (!container || !enviosState.correos) return;
+  container.innerHTML = "";
+  ensureEnviosAudiencias();
+  const editor = isEditor();
+  const groups = enviosState.correos.grupos || [];
+  enviosAudienceTags().forEach((tag) => {
+    const entry = enviosState.correos.audiencias[tag];
+    const card = el("article", "envios-audiencia");
+    const head = el("div", "envios-audiencia-head");
+    const name =
+      tag === "general"
+        ? "General (reservada)"
+        : tag;
+    head.appendChild(el("span", "envios-audiencia-name", name));
+    const uso = (enviosState.uso || {})[tag] || {};
+    const groupCount = groups.filter(
+      (group) => (group.audiencia || "general") === tag
+    ).length;
+    const authorized = enviosState.autorizados[tag];
+    const meta = [];
+    if (tag !== "general") {
+      meta.push(
+        `${uso.widgets || 0} widget(s) · ${uso.slides || 0} diapositiva(s)`
+      );
+    }
+    meta.push(authorized ? `PPT: ${authorized}` : "PPT sin autorizar");
+    meta.push(`${groupCount} grupo(s)`);
+    head.appendChild(el("span", "envios-audiencia-meta", meta.join(" · ")));
+    card.appendChild(head);
+    const grid = el("div", "envios-audiencia-grid");
+    [
+      ["to", "Para (to)"],
+      ["cc", "Copia (cc)"],
+    ].forEach(([key, label]) => {
+      const area = enviosTextarea(label, entry[key], 2);
+      area.wrapper.classList.remove("envios-field--wide");
+      area.area.disabled = !editor;
+      area.area.placeholder = "correo1@dominio.com, correo2@dominio.com";
+      area.area.addEventListener("input", () => {
+        entry[key] = enviosSplitEmails(area.area.value);
+        enviosMarkDirty();
+      });
+      grid.appendChild(area.wrapper);
+    });
+    card.appendChild(grid);
+    container.appendChild(card);
+  });
 }
 
 function applyEnviosRole() {
   const editor = isEditor();
-  [
-    "btn-envios-save",
-    "btn-envios-send",
-    "btn-envios-add-group",
-  ].forEach((id) => {
+  ["btn-envios-send", "btn-envios-add-group"].forEach((id) => {
     const button = document.getElementById(id);
     if (button) button.hidden = !editor;
   });
@@ -6215,6 +6357,24 @@ function renderEnviosGroup(group, index, editor) {
   });
   grid.appendChild(scenario.wrapper);
 
+  const audienciaTag = group.audiencia || "general";
+  if (group.audiencia !== audienciaTag) group.audiencia = audienciaTag;
+  const audienceSelect = enviosSelect(
+    "Audiencia",
+    enviosAudienceTags().map((tag) => ({
+      value: tag,
+      label: tag === "general" ? "General" : tag,
+    })),
+    audienciaTag
+  );
+  audienceSelect.select.disabled = !editor;
+  audienceSelect.select.addEventListener("change", () => {
+    group.audiencia = audienceSelect.select.value || "general";
+    enviosMarkDirty();
+    renderEnviosGroups();
+  });
+  grid.appendChild(audienceSelect.wrapper);
+
   const subject = enviosField("Asunto", "text", group.asunto);
   subject.input.disabled = !editor;
   subject.input.addEventListener("input", () => {
@@ -6232,13 +6392,18 @@ function renderEnviosGroup(group, index, editor) {
   });
   grid.appendChild(body.wrapper);
 
+  const audienciaEntry =
+    (enviosState.correos.audiencias || {})[audienciaTag] || {to: [], cc: []};
   [
     ["to", "Para (to)"],
     ["cc", "Copia (cc)"],
   ].forEach(([key, label]) => {
     const area = enviosTextarea(label, group[key]);
+    const inherited = (audienciaEntry[key] || []).join(", ");
     area.area.disabled = !editor;
-    area.area.placeholder = "correo1@dominio.com, correo2@dominio.com";
+    area.area.placeholder = inherited
+      ? `Hereda de la audiencia: ${inherited}`
+      : "correo1@dominio.com, correo2@dominio.com";
     area.area.addEventListener("input", () => {
       group[key] = enviosSplitEmails(area.area.value);
       enviosMarkDirty();
@@ -6246,53 +6411,42 @@ function renderEnviosGroup(group, index, editor) {
     grid.appendChild(area.wrapper);
   });
 
+  const adjuntos = group.adjuntos || [];
   let pptValue = "";
-  if ((group.adjuntos || []).includes("ppt_general")) pptValue = "general";
-  else if ((group.adjuntos || []).includes("ppt_tag")) {
-    pptValue = group.audiencia || "general";
-  }
-  const pptOptions = [{ value: "", label: "(ninguno)" }];
-  if (enviosState.autorizados.general) {
-    pptOptions.push({ value: "general", label: "PPT general" });
-  }
-  enviosState.tags.forEach((tag) => {
-    pptOptions.push({ value: tag, label: `PPT ${tag}` });
-  });
-  if (pptValue && !pptOptions.some((item) => item.value === pptValue)) {
-    pptOptions.push({
-      value: pptValue,
-      label: `PPT ${pptValue} (sin autorizar)`,
-    });
-  }
-  const audiencia = enviosSelect("Audiencia PPT", pptOptions, pptValue);
-  audiencia.select.disabled = !editor;
-  audiencia.select.addEventListener("change", () => {
-    const value = audiencia.select.value;
+  if (adjuntos.includes("ppt_general")) pptValue = "general";
+  else if (adjuntos.includes("ppt_tag")) pptValue = "tag";
+  const ppt = enviosSelect(
+    "PPT",
+    [
+      { value: "", label: "(ninguno)" },
+      { value: "general", label: "PPT general" },
+      { value: "tag", label: "PPT por audiencia" },
+    ],
+    pptValue
+  );
+  ppt.select.disabled = !editor;
+  ppt.select.addEventListener("change", () => {
     const selected = new Set(group.adjuntos || []);
     selected.delete("ppt_general");
     selected.delete("ppt_tag");
-    if (value === "general") {
-      selected.add("ppt_general");
-      group.audiencia = "general";
-    } else if (value) {
-      selected.add("ppt_tag");
-      group.audiencia = value;
-    }
+    if (ppt.select.value === "general") selected.add("ppt_general");
+    else if (ppt.select.value === "tag") selected.add("ppt_tag");
     group.adjuntos = Array.from(selected);
     enviosMarkDirty();
     renderEnviosGroups();
   });
-  grid.appendChild(audiencia.wrapper);
+  grid.appendChild(ppt.wrapper);
 
   if (pptValue) {
-    const authorized = enviosState.autorizados[pptValue];
+    const versionTag = pptValue === "tag" ? audienciaTag : "general";
+    const authorized = enviosState.autorizados[versionTag];
     grid.appendChild(
       el(
         "p",
         "envios-hint",
         authorized
-          ? `Versión autorizada: ${authorized}`
-          : "Sin versión autorizada para esta audiencia."
+          ? `Versión autorizada (${versionTag}): ${authorized}`
+          : `Sin versión autorizada para '${versionTag}'.`
       )
     );
   }
@@ -6370,8 +6524,9 @@ function addEnviosGroup() {
   if (!adjuntos.length) adjuntos = ["excel_consolidado"];
   let audiencia = "general";
   if (adjuntos.includes("ppt_tag")) {
-    audiencia = enviosState.tags[0] || "general";
+    audiencia = enviosState.catalogo[0] || enviosState.tags[0] || "general";
   }
+  ensureEnviosAudiencias();
   const sectionId =
     (enviosState.secciones[0] || {}).seccion_id || "reporte_1";
   enviosState.correos.grupos.push({
@@ -6395,11 +6550,7 @@ function addEnviosGroup() {
 function enviosBusy(busy) {
   enviosState.saving = busy;
   enviosState.sending = busy;
-  [
-    "btn-envios-save",
-    "btn-envios-send",
-    "btn-envios-add-group",
-  ].forEach((id) => {
+  ["btn-envios-send", "btn-envios-add-group"].forEach((id) => {
     const button = document.getElementById(id);
     if (button) button.disabled = busy;
   });
@@ -6411,6 +6562,7 @@ function enviosBusy(busy) {
 
 async function saveEnvios(silent) {
   if (!isEditor() || !enviosState.correos || enviosState.saving) return false;
+  ensureEnviosAudiencias();
   enviosBusy(true);
   try {
     const data = await api("/api/correos", {
@@ -6462,14 +6614,41 @@ function enviosResultText(data) {
     .join("\n");
 }
 
-async function doSendEnvios() {
+function enviosHasPpt(groups) {
+  return (groups || []).some((group) => {
+    const adjuntos = group.adjuntos || [];
+    return adjuntos.includes("ppt_general") || adjuntos.includes("ppt_tag");
+  });
+}
+
+function enviosGroupContacts(group) {
+  const tag = group.audiencia || "general";
+  const audience =
+    (enviosState.correos.audiencias || {})[tag] || {to: [], cc: []};
+  const to =
+    Array.isArray(group.to) && group.to.length
+      ? group.to
+      : audience.to || [];
+  const cc =
+    Array.isArray(group.cc) && group.cc.length
+      ? group.cc
+      : audience.cc || [];
+  return {to, cc};
+}
+
+async function doSendEnvios(scope) {
   if (!isEditor() || enviosState.sending) return;
+  const saved = await saveEnvios(true);
+  if (!saved) return;
+  const payload = {};
+  if (scope && scope.scenario) payload.scenario = scope.scenario;
+  if (scope && scope.grupo_id) payload.grupo_id = scope.grupo_id;
   enviosBusy(true);
   try {
     const data = await api("/api/send", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({correos: enviosState.correos}),
+      body: JSON.stringify(payload),
     });
     showModal({
       title: "Resultado del envío",
@@ -6480,6 +6659,13 @@ async function doSendEnvios() {
         .join(""),
       actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
     });
+    try {
+      const refreshed = await api("/api/correos");
+      enviosState.ultimas = refreshed.ultimas_ejecuciones || enviosState.ultimas;
+      enviosSetStatus();
+    } catch (err) {
+      // La actividad se refresca la proxima vez que se abra Envios.
+    }
   } catch (error) {
     showError(error.message);
   } finally {
@@ -6494,12 +6680,6 @@ async function sendEnvios() {
     showError(blocked);
     return;
   }
-  if (enviosState.estado.desactualizado) {
-    showError(
-      "La presentación está desactualizada. Regenérala y autorízala antes de enviar."
-    );
-    return;
-  }
   const groups = (enviosState.correos.grupos || []).filter(
     (group) => group.activo
   );
@@ -6507,9 +6687,16 @@ async function sendEnvios() {
     showError("Activa al menos un grupo antes de enviar.");
     return;
   }
+  if (enviosState.estado.desactualizado && enviosHasPpt(groups)) {
+    showError(
+      "La presentación está desactualizada. Regenérala y autorízala antes de enviar grupos con PPT."
+    );
+    return;
+  }
   const items = groups
     .map((group) => {
-      const destino = (group.to || []).join(", ") || "sin destinatarios";
+      const contacts = enviosGroupContacts(group);
+      const destino = contacts.to.join(", ") || "sin destinatarios";
       return `<li><strong>${escapeAttr(
         group.nombre || group.id
       )}</strong> · ${escapeAttr(group.audiencia || "general")} · ${escapeAttr(
@@ -6517,18 +6704,53 @@ async function sendEnvios() {
       )}<br><span>${escapeAttr(destino)}</span></li>`;
     })
     .join("");
+  const scopeOptions = [
+    `<option value="">Todos los grupos activos</option>`,
+  ];
+  const seenScenarios = {};
+  groups.forEach((group) => {
+    const scenarioId = group.scenario;
+    if (scenarioId && !seenScenarios[scenarioId]) {
+      seenScenarios[scenarioId] = true;
+      const scenario = enviosState.scenarios.find(
+        (item) => item.id === scenarioId
+      );
+      scopeOptions.push(
+        `<option value="scenario:${escapeAttr(scenarioId)}">Escenario: ${escapeAttr(
+          (scenario && scenario.nombre) || scenarioId
+        )}</option>`
+      );
+    }
+  });
+  groups.forEach((group) => {
+    scopeOptions.push(
+      `<option value="grupo:${escapeAttr(group.id)}">Grupo: ${escapeAttr(
+        group.nombre || group.id
+      )}</option>`
+    );
+  });
   showModal({
     title: "Confirmar envío",
     html: true,
-    body: `<p>Se enviarán ${groups.length} grupo(s).</p><ul>${items}</ul><p>Envío real.</p>`,
+    body: `<p>Se enviarán ${groups.length} grupo(s) activo(s).</p><ul>${items}</ul><label class="envios-field"><span class="envios-field-label">Alcance del envío</span><select id="envios-send-scope">${scopeOptions.join(
+      ""
+    )}</select></label><p>Envío real.</p>`,
     actions: [
       { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
       {
         label: "Enviar",
         className: "btn--danger",
         onClick: () => {
+          const select = document.getElementById("envios-send-scope");
+          const value = select ? select.value : "";
+          let scope = {};
+          if (value.indexOf("scenario:") === 0) {
+            scope = {scenario: value.slice("scenario:".length)};
+          } else if (value.indexOf("grupo:") === 0) {
+            scope = {grupo_id: value.slice("grupo:".length)};
+          }
           closeModal();
-          doSendEnvios();
+          doSendEnvios(scope);
         },
       },
     ],
@@ -6536,10 +6758,6 @@ async function sendEnvios() {
 }
 
 function bindEnviosShell() {
-  const nav = document.querySelector('[data-nav="envios"]');
-  if (nav) nav.addEventListener("click", () => openEnvios());
-  const save = document.getElementById("btn-envios-save");
-  if (save) save.addEventListener("click", () => saveEnvios());
   const send = document.getElementById("btn-envios-send");
   if (send) send.addEventListener("click", () => sendEnvios());
   const add = document.getElementById("btn-envios-add-group");
@@ -6548,20 +6766,6 @@ function bindEnviosShell() {
 
 /* -------------------------------------------------------------------- Init */
 function bindShell() {
-  const sidebar = document.getElementById("sidebar");
-  const sidebarToggle = document.getElementById("sidebar-toggle");
-  const syncSidebarToggle = () => {
-    const collapsed = sidebar.classList.contains("is-collapsed");
-    sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
-    const label = collapsed ? "Mostrar menú" : "Ocultar menú";
-    sidebarToggle.setAttribute("aria-label", label);
-    sidebarToggle.title = label;
-  };
-  sidebarToggle.addEventListener("click", () => {
-    sidebar.classList.toggle("is-collapsed");
-    syncSidebarToggle();
-  });
-  syncSidebarToggle();
   document.getElementById("btn-execute-all").addEventListener("click", onExecuteAll);
   const resetAllButton = document.getElementById("btn-reset-all");
   if (resetAllButton) resetAllButton.addEventListener("click", onResetAll);
@@ -6606,13 +6810,21 @@ function bindShell() {
     });
   }
   const editDashboard = document.getElementById("btn-edit-dashboard");
-  if (editDashboard) editDashboard.addEventListener("click", openStudio);
+  if (editDashboard) {
+    editDashboard.addEventListener("click", () => openStudio());
+  }
+  const openEnviosButton = document.getElementById("btn-open-envios");
+  if (openEnviosButton) {
+    openEnviosButton.addEventListener("click", () => openStudio("envios"));
+  }
   const studioClose = document.getElementById("studio-close");
   if (studioClose) studioClose.addEventListener("click", () => closeStudio());
   const studioSave = document.getElementById("studio-save");
   if (studioSave) {
     studioSave.addEventListener("click", () => {
-      if (dashState.studioMode === "slides") {
+      if (dashState.studioMode === "envios") {
+        saveEnvios();
+      } else if (dashState.studioMode === "slides") {
         if (
           window.SlidesStudio &&
           typeof window.SlidesStudio.save === "function"
@@ -6646,7 +6858,13 @@ function bindShell() {
       tag === "SELECT" ||
       Boolean(event.target && event.target.isContentEditable);
     if (event.key === "Escape") {
-      if (dashState.studioMode === "slides" && editing) return;
+      if (
+        (dashState.studioMode === "slides" ||
+          dashState.studioMode === "envios") &&
+        editing
+      ) {
+        return;
+      }
       closeStudio();
       return;
     }
@@ -6704,9 +6922,13 @@ async function initPanel() {
     if (!editor) {
       const gestionButton = document.getElementById("btn-gestion-reportes");
       if (gestionButton) gestionButton.hidden = true;
+      const enviosButton = document.getElementById("btn-open-envios");
+      if (enviosButton) enviosButton.hidden = true;
       await openDashboard();
       return;
     }
+    const enviosButton = document.getElementById("btn-open-envios");
+    if (enviosButton) enviosButton.hidden = false;
     bindEnviosShell();
     await openDashboard();
   } catch (error) {

@@ -189,6 +189,70 @@ def _datasets_catalog():
     return result
 
 
+def _audience_usage_map(dashboard, deck):
+    counts = {}
+
+    def bump(tag, key):
+        clean = str(tag or "").strip()
+        if not clean:
+            return
+        entry = counts.setdefault(clean, {"widgets": 0, "slides": 0})
+        entry[key] += 1
+
+    widgets_by_id = {}
+    for page in (dashboard or {}).get("pages") or []:
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict):
+                continue
+            widget_id = str(widget.get("id") or "").strip()
+            if widget_id:
+                widgets_by_id[widget_id] = widget
+            for tag in widget.get("audiencias") or []:
+                bump(tag, "widgets")
+    for slide in (deck or {}).get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        tags = set()
+        for tag in slide.get("tags") or []:
+            tags.add(str(tag or "").strip())
+        for element in slide.get("elementos") or []:
+            if not isinstance(element, dict):
+                continue
+            if str(element.get("tipo") or "").strip().lower() != "widget":
+                continue
+            widget = widgets_by_id.get(str(element.get("widget_id") or "").strip())
+            for tag in (widget or {}).get("audiencias") or []:
+                tags.add(str(tag or "").strip())
+        tags.discard("")
+        for tag in tags:
+            bump(tag, "slides")
+    return counts
+
+
+def _audiences_catalog(correos):
+    try:
+        dashboard = dashboards.load_project_dashboard()
+    except Exception:
+        dashboard = {}
+    try:
+        deck = presentations.load_slides_deck()
+    except Exception:
+        deck = {}
+    tags = []
+    for tag in (dashboard or {}).get("audiencias") or []:
+        clean = str(tag or "").strip()
+        if clean and clean not in tags:
+            tags.append(clean)
+    for tag in (correos.get("audiencias") or {}).keys():
+        clean = str(tag or "").strip()
+        if clean and clean != deliveries.GENERAL_AUDIENCE and clean not in tags:
+            tags.append(clean)
+    return {
+        "catalogo": tags,
+        "uso": _audience_usage_map(dashboard, deck),
+    }
+
+
 def _dataset_columns_map():
     catalog = _datasets_catalog()
     return {
@@ -433,14 +497,51 @@ def register_api_routes(app) -> None:
                 previous = dashboards.load_project_dashboard()
             except Exception:
                 previous = {}
-            saved = dashboards.save_project_dashboard(
-                payload, user=user, datasets=datasets
-            )
             previous_tags = {
                 str(tag or "").strip()
                 for tag in (previous.get("audiencias") or [])
                 if str(tag or "").strip()
             }
+            if isinstance(payload.get("audiencias"), list):
+                intended_tags = {
+                    str(tag or "").strip()
+                    for tag in payload.get("audiencias") or []
+                    if str(tag or "").strip()
+                }
+            else:
+                intended_tags = set()
+                for page in payload.get("pages") or []:
+                    if not isinstance(page, dict):
+                        continue
+                    for widget in page.get("widgets") or []:
+                        if not isinstance(widget, dict):
+                            continue
+                        for tag in widget.get("audiencias") or []:
+                            clean = str(tag or "").strip()
+                            if clean:
+                                intended_tags.add(clean)
+            removed_candidates = previous_tags - intended_tags
+            for tag in sorted(removed_candidates):
+                usage = deliveries.audience_usage(tag)
+                if usage.get("grupos") or usage.get("contactos"):
+                    detail = []
+                    if usage.get("grupos"):
+                        detail.append(
+                            "grupos: {}".format(", ".join(usage["grupos"]))
+                        )
+                    if usage.get("contactos"):
+                        detail.append(
+                            "{} contacto(s)".format(usage["contactos"])
+                        )
+                    raise DashboardValidationError(
+                        "La audiencia '{}' está en uso en Envíos ({}). "
+                        "Reasígnala o elimina sus grupos antes de quitarla.".format(
+                            tag, "; ".join(detail)
+                        )
+                    )
+            saved = dashboards.save_project_dashboard(
+                payload, user=user, datasets=datasets
+            )
             current_tags = {
                 str(tag or "").strip()
                 for tag in (saved.get("audiencias") or [])
@@ -449,6 +550,7 @@ def register_api_routes(app) -> None:
             removed = previous_tags - current_tags
             if removed:
                 presentations.remove_slide_tags(removed, user=user)
+                deliveries.remove_audience_contacts(removed, user=user)
         except Exception as exc:
             return _handle_error(exc)
         return jsonify({"ok": True, "dashboard": saved})
@@ -1266,6 +1368,7 @@ def register_api_routes(app) -> None:
                 tag for tag in autorizados.keys() if tag != "general"
             ]
             correos = deliveries.load_correos()
+            catalogo = _audiences_catalog(correos)
             seleccion = (
                 (correos.get("global") or {}).get("canal_correo") or ""
             )
@@ -1280,6 +1383,9 @@ def register_api_routes(app) -> None:
                     "estado": slides_estado,
                     "autorizados": autorizados,
                     "tags": sorted(tags),
+                    "catalogo": catalogo["catalogo"],
+                    "uso": catalogo["uso"],
+                    "ultimas_ejecuciones": deliveries.recent_activity(limit=10),
                     "canales_correo": canal["canales"],
                     "canal_correo_override": canal["override"],
                     "canal_correo_resuelto": canal["resuelto"],
@@ -1372,7 +1478,12 @@ def register_api_routes(app) -> None:
         payload = request.get_json(silent=True) or {}
         _, user = _current_role()
         correos = payload.get("correos")
-        if not isinstance(correos, dict):
+        if isinstance(correos, dict):
+            try:
+                correos = deliveries.validate_correos(correos)
+            except Exception as exc:
+                return _handle_error(exc)
+        else:
             correos = None
         try:
             result = deliveries.send(

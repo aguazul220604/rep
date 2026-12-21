@@ -14,46 +14,6 @@
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar" id="sidebar">
-        <nav class="sidebar-nav" id="sidebar-nav">
-          <button
-            class="nav-item nav-item--active"
-            data-nav="dashboard"
-            type="button"
-          >
-            Dashboard
-          </button>
-          <button class="nav-item" data-nav="envios" type="button">
-            Envío de reportes
-          </button>
-        </nav>
-        <button
-          class="sidebar-toggle"
-          id="sidebar-toggle"
-          type="button"
-          aria-label="Ocultar menú"
-          aria-expanded="true"
-          aria-controls="sidebar-nav"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <polyline
-              points="15 6 9 12 15 18"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
-      </aside>
-
       <div class="main">
         <header class="app-header">
           <div class="brand">
@@ -1465,6 +1425,14 @@
             >
               Gestión de reportes
             </button>
+            <button
+              class="btn btn--ghost btn--sm"
+              id="btn-open-envios"
+              type="button"
+              hidden
+            >
+              Envíos
+            </button>
           </div>
         </header>
 
@@ -1582,56 +1550,6 @@
             </div>
           </section>
 
-          <section class="view view--envios" id="view-envios" hidden>
-            <div class="dash-head">
-              <div class="dash-title">
-                <span>Envíos</span>
-                <span class="dash-sep">/</span>
-                <strong>Configuración de correos</strong>
-              </div>
-              <div class="deck-actions">
-                <span class="deck-status" id="envios-status"></span>
-                <button
-                  class="btn btn--ghost btn--sm"
-                  id="btn-envios-save"
-                  type="button"
-                  hidden
-                >
-                  Guardar
-                </button>
-                <button
-                  class="btn btn--danger btn--sm"
-                  id="btn-envios-send"
-                  type="button"
-                  hidden
-                >
-                  Enviar
-                </button>
-              </div>
-            </div>
-
-            <div class="envios-layout">
-              <section class="envios-card">
-                <div class="panel-title">Configuración global</div>
-                <div class="envios-grid" id="envios-global"></div>
-              </section>
-
-              <section class="envios-card">
-                <div class="envios-card-head">
-                  <div class="panel-title">Grupos de destinatarios</div>
-                  <button
-                    class="btn btn--ghost btn--sm"
-                    id="btn-envios-add-group"
-                    type="button"
-                    hidden
-                  >
-                    + Añadir grupo
-                  </button>
-                </div>
-                <div class="envios-groups" id="envios-groups"></div>
-              </section>
-            </div>
-          </section>
         </main>
       </div>
     </div>
@@ -1664,6 +1582,16 @@
               aria-selected="false"
             >
               Diapositivas
+            </button>
+            <button
+              class="studio-mode-btn"
+              id="studio-mode-envios"
+              type="button"
+              data-studio-mode="envios"
+              role="tab"
+              aria-selected="false"
+            >
+              Envíos
             </button>
           </div>
           <span class="studio-mode-static" id="studio-mode-static">Dashboard</span>
@@ -1787,6 +1715,53 @@
               </div>
             </main>
             <aside class="sl-inspector" id="sl-inspector"></aside>
+          </div>
+        </div>
+
+        <div class="studio-envios-body" id="studio-envios-body" hidden>
+          <div class="envios-head">
+            <div class="envios-title">
+              <h2 class="sl-heading">Envíos</h2>
+              <span class="deck-status" id="envios-status"></span>
+            </div>
+            <div class="envios-actions">
+              <button
+                class="btn btn--danger btn--sm"
+                id="btn-envios-send"
+                type="button"
+                hidden
+              >
+                Enviar
+              </button>
+            </div>
+          </div>
+          <div class="envios-layout">
+            <section class="envios-card">
+              <div class="panel-title">Configuración global</div>
+              <div class="envios-grid" id="envios-global"></div>
+            </section>
+            <section class="envios-card">
+              <div class="panel-title">Audiencias y contactos</div>
+              <p class="envios-hint">
+                Destinatarios por audiencia global. Cada grupo hereda estos
+                contactos y puede sobreescribirlos.
+              </p>
+              <div class="envios-audiencias" id="envios-audiencias"></div>
+            </section>
+            <section class="envios-card">
+              <div class="envios-card-head">
+                <div class="panel-title">Grupos de destinatarios</div>
+                <button
+                  class="btn btn--ghost btn--sm"
+                  id="btn-envios-add-group"
+                  type="button"
+                  hidden
+                >
+                  + Añadir grupo
+                </button>
+              </div>
+              <div class="envios-groups" id="envios-groups"></div>
+            </section>
           </div>
         </div>
       </div>

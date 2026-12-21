@@ -94,6 +94,25 @@ def get_section(rid: str, folder=None) -> Dict[str, Any]:
     raise KeyError("Seccion desconocida: {}".format(rid))
 
 
+def _estado_status(estado: Any) -> str:
+    data = estado if isinstance(estado, dict) else {}
+    status = data.get("status")
+    return status if status in ESTADOS_VALIDOS else ESTADO_SIN_ARCHIVO
+
+
+def _active_gate_dataset(panel, rid: str, estado: Dict[str, Any]):
+    active = estado.get("dataset_gate")
+    if active:
+        return str(active)
+    selected = _selected_dataset(panel, rid)
+    if selected:
+        return selected
+    run = estado.get("run")
+    if isinstance(run, dict) and run.get("dataset"):
+        return str(run.get("dataset"))
+    return None
+
+
 def _read_estado(panel, rid: str) -> Dict[str, Any]:
     data = storage.read_json(panel, storage.section_paths(rid)["estado"])
     return data if isinstance(data, dict) else {}
@@ -508,7 +527,7 @@ def _mark_error_candidate(estado: Dict[str, Any]) -> None:
         estado["processed_candidate"] = name
 
 
-def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
+def refresh_status(rid: str, folder=None, datasets=None) -> Dict[str, Any]:
     """Actualiza estado.json segun el job DSS.
 
     Al terminar DONE, `rows` toma el conteo del dataset terminal desde la
@@ -637,7 +656,7 @@ def refresh_status(rid: str, folder=None) -> Dict[str, Any]:
             rows=estado.get("rows"),
         )
         try:
-            cleanup_gate_datasets(rid, folder=folder)
+            cleanup_gate_datasets(rid, folder=folder, datasets=datasets)
         except Exception:
             pass
         return estado
@@ -803,15 +822,14 @@ def _delete_dss_dataset(name: str) -> None:
 
 
 def cleanup_gate_datasets(
-    rid: str, folder=None, keep_versions: Optional[int] = None
+    rid: str,
+    folder=None,
+    keep_versions: Optional[int] = None,
+    datasets: Optional[List[Dict[str, Any]]] = None,
 ) -> List[str]:
     panel = storage.get_folder(folder=folder)
     estado = _read_estado(panel, rid)
-    active = (
-        estado.get("dataset_gate")
-        or _selected_dataset(panel, rid)
-        or (estado.get("run") or {}).get("dataset")
-    )
+    active = _active_gate_dataset(panel, rid, estado)
     if not active:
         return []
     try:
@@ -823,10 +841,11 @@ def cleanup_gate_datasets(
     except (TypeError, ValueError):
         keep = 1
     keep = max(1, keep)
-    try:
-        datasets = gate.list_gate_datasets()
-    except gate.GateUnavailableError:
-        return []
+    if datasets is None:
+        try:
+            datasets = gate.list_gate_datasets()
+        except gate.GateUnavailableError:
+            return []
     candidates = gate.section_candidates(rid, datasets=datasets)
     names = [item["name"] for item in candidates]
     if active not in names:
@@ -834,10 +853,11 @@ def cleanup_gate_datasets(
     active_index = names.index(active)
     older = names[active_index + 1 :]
     protected = set(older[: keep - 1])
+    pending = [name for name in older if name not in protected]
+    if not pending:
+        return []
     deleted: List[str] = []
-    for name in older:
-        if name in protected:
-            continue
+    for name in pending:
         try:
             _delete_dss_dataset(name)
             deleted.append(name)
@@ -910,6 +930,53 @@ def _record_auto_failure(
     return estado
 
 
+def requires_auto_process(
+    folder=None, datasets: Optional[List[Dict[str, Any]]] = None
+) -> bool:
+    panel = storage.get_folder(folder=folder)
+    if datasets is None:
+        datasets = gate.list_gate_datasets()
+    for section in load_sections(folder=folder):
+        if not section.get("activo", True):
+            continue
+        rid = section["seccion_id"]
+        estado = _read_estado(panel, rid)
+        status = _estado_status(estado)
+        if status == ESTADO_PENDIENTE_SELECCION:
+            continue
+        if status == ESTADO_PROCESANDO:
+            return True
+        candidate = _latest_gate_candidate(rid, datasets=datasets)
+        if not candidate:
+            continue
+        cand_name = candidate["name"]
+        if status == ESTADO_ERROR:
+            active = _active_gate_dataset(panel, rid, estado)
+            failed = estado.get("failed_candidate") or active
+            observed = estado.get("observed_candidate") or active
+            if failed == cand_name or observed == cand_name:
+                continue
+            return True
+        if status == ESTADO_LISTO:
+            active = _active_gate_dataset(panel, rid, estado)
+            if active == cand_name or estado.get("observed_candidate") == cand_name:
+                continue
+            return True
+        return True
+    return False
+
+
+def has_processing(folder=None) -> bool:
+    panel = storage.get_folder(folder=folder)
+    for section in load_sections(folder=folder):
+        if not section.get("activo", True):
+            continue
+        estado = _read_estado(panel, section["seccion_id"])
+        if _estado_status(estado) == ESTADO_PROCESANDO:
+            return True
+    return False
+
+
 def auto_process_pending(
     folder=None, user: str = "scenario_auto"
 ) -> List[Dict[str, Any]]:
@@ -921,15 +988,13 @@ def auto_process_pending(
             continue
         rid = section["seccion_id"]
         estado = _read_estado(panel, rid)
-        status = estado.get("status")
-        if status not in ESTADOS_VALIDOS:
-            status = ESTADO_SIN_ARCHIVO
+        status = _estado_status(estado)
         if status == ESTADO_PENDIENTE_SELECCION:
             continue
         if status == ESTADO_PROCESANDO:
             try:
-                estado = refresh_status(rid, folder=folder)
-                status = estado.get("status")
+                estado = refresh_status(rid, folder=folder, datasets=datasets)
+                status = _estado_status(estado)
             except Exception:
                 continue
             if status in (ESTADO_PROCESANDO, ESTADO_PENDIENTE_SELECCION):
@@ -938,15 +1003,6 @@ def auto_process_pending(
                 _mark_error_candidate(estado)
                 _write_estado(panel, rid, estado)
             elif status == ESTADO_LISTO:
-                deleted = cleanup_gate_datasets(rid, folder=folder)
-                if deleted:
-                    actions.append(
-                        {
-                            "seccion_id": rid,
-                            "action": "cleanup",
-                            "deleted": deleted,
-                        }
-                    )
                 continue
         if status == ESTADO_ERROR:
             if not estado.get("failed_candidate"):
@@ -962,13 +1018,11 @@ def auto_process_pending(
         ):
             continue
         if status == ESTADO_LISTO:
-            active = (
-                estado.get("dataset_gate")
-                or _selected_dataset(panel, rid)
-                or (estado.get("run") or {}).get("dataset")
-            )
+            active = _active_gate_dataset(panel, rid, estado)
             if active == cand_name or estado.get("observed_candidate") == cand_name:
-                deleted = cleanup_gate_datasets(rid, folder=folder)
+                deleted = cleanup_gate_datasets(
+                    rid, folder=folder, datasets=datasets
+                )
                 if deleted:
                     actions.append(
                         {

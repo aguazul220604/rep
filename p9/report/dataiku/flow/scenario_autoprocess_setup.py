@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """Crea o actualiza el scenario de auto-proceso de reportes en DSS.
 
-El scenario revisa cada minuto los datasets `dg_*` aprobados por Data Gate y
-lanza el procesamiento de las secciones con un candidato nuevo. Dentro de su
-ventana de ejecucion hace polling cada pocos segundos para lograr latencia
-cercana a tiempo real sin modificar Data Gate.
+El scenario detecta datasets `dg_*` aprobados por Data Gate y lanza el
+procesamiento de las secciones con un candidato nuevo. Un trigger custom de
+Python evalua cada minuto si hay trabajo pendiente (candidato nuevo o una
+seccion procesando) y solo entonces dispara el scenario. El scenario corre
+one-shot y solo hace polling corto mientras hay jobs en curso.
 
 Uso desde terminal / receta:
 
@@ -25,7 +26,8 @@ SCENARIO_ID = "sc_autoprocess"
 SCENARIO_NOMBRE = "Auto-proceso de reportes"
 POLL_SECONDS = 5
 WINDOW_SECONDS = 50
-EVERY_MINUTES = 1
+TRIGGER_INTERVAL_SECONDS = 60
+TRIGGER_NAME = "Auto-proceso: dg_* nuevo o job en proceso"
 
 SCENARIO_CODE = '''# -*- coding: utf-8 -*-
 """Auto-proceso de reportes aprobados por Data Gate."""
@@ -42,9 +44,18 @@ while True:
     actions = panel.auto_process_pending(user="scenario_auto")
     if actions:
         print(actions)
+    if not panel.has_processing():
+        break
     if time.monotonic() >= deadline:
         break
     time.sleep(POLL_SECONDS)
+'''
+
+TRIGGER_CODE = '''from dataiku.scenario import Trigger
+from reports_platform.webapp import panel
+
+if panel.requires_auto_process():
+    Trigger().fire()
 '''
 
 
@@ -53,6 +64,26 @@ def scenario_code() -> str:
         poll_seconds=POLL_SECONDS,
         window_seconds=WINDOW_SECONDS,
     )
+
+
+def trigger_spec(existing=None) -> dict:
+    spec = {
+        "active": True,
+        "type": "custom_python",
+        "name": TRIGGER_NAME,
+        "delay": TRIGGER_INTERVAL_SECONDS,
+        "graceDelaySettings": {
+            "delay": 0,
+            "checkAgainAfterGraceDelay": False,
+        },
+        "params": {
+            "code": TRIGGER_CODE,
+            "envSelection": {"envMode": "INHERIT"},
+        },
+    }
+    if isinstance(existing, dict) and existing.get("id"):
+        spec["id"] = existing["id"]
+    return spec
 
 
 def upsert_scenario(project, run_as=None):
@@ -65,20 +96,12 @@ def upsert_scenario(project, run_as=None):
     settings.active = True
     if run_as:
         settings.run_as = run_as
-    settings.raw_triggers[:] = []
-    if hasattr(settings, "add_periodic_trigger"):
-        settings.add_periodic_trigger(every_minutes=EVERY_MINUTES)
-    else:
-        settings.raw_triggers.append(
-            {
-                "active": True,
-                "type": "temporal",
-                "params": {
-                    "frequency": "Minutely",
-                    "repeatFrequency": EVERY_MINUTES,
-                },
-            }
-        )
+    existing = None
+    for trigger in settings.raw_triggers:
+        if isinstance(trigger, dict) and trigger.get("type") == "custom_python":
+            existing = trigger
+            break
+    settings.raw_triggers[:] = [trigger_spec(existing)]
     settings.save()
     return scenario
 
@@ -106,10 +129,10 @@ def main(argv=None) -> int:
 
     if args.dry_run:
         print(
-            "{} ({}) -> cada {} min, polling {} s durante {} s".format(
+            "{} ({}) -> trigger custom cada {} s, polling {} s durante {} s".format(
                 SCENARIO_ID,
                 SCENARIO_NOMBRE,
-                EVERY_MINUTES,
+                TRIGGER_INTERVAL_SECONDS,
                 POLL_SECONDS,
                 WINDOW_SECONDS,
             )

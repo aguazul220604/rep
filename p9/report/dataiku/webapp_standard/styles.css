@@ -2139,12 +2139,6 @@ body.deck-presenting .deck-rotate {
   flex-wrap: wrap;
 }
 
-.envios-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-}
-
 .envios-layout {
   display: flex;
   flex-direction: column;
@@ -2189,6 +2183,24 @@ body.deck-presenting .deck-rotate {
 
 .envios-field--wide {
   grid-column: 1 / -1;
+}
+
+.envios-field--group-name input {
+  background: var(--c-azul-grisaceo-claro);
+  color: var(--c-azul-oscuro);
+  border-color: var(--c-azul-grisaceo-oscuro);
+  font-weight: 700;
+}
+
+.envios-field--group-name input:hover {
+  background: var(--c-azul-grisaceo-claro);
+  border-color: var(--c-azul-oscuro);
+}
+
+.envios-field--group-name input:focus {
+  background: var(--c-azul-grisaceo-claro);
+  color: var(--c-azul-oscuro);
+  border-color: var(--signal);
 }
 
 .envios-field input,
@@ -2279,8 +2291,14 @@ body.deck-presenting .deck-rotate {
 
 .envios-group-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s3);
+}
+
+@media (max-width: 640px) {
+  .envios-group-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .envios-artifacts {

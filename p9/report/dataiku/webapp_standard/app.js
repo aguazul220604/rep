@@ -70,7 +70,6 @@ const enviosState = {
   viewerUrlError: "",
   dirty: false,
   saving: false,
-  sending: false,
 };
 
 /* --------------------------------------------------------------- Utilidades */
@@ -6291,7 +6290,6 @@ async function openEnvios() {
   enviosState.viewerUrlError = data.viewer_url_error || "";
   enviosState.dirty = false;
   enviosState.saving = false;
-  enviosState.sending = false;
   renderEnvios();
   if (enviosState.presentacionSyncError) {
     showError(enviosState.presentacionSyncError);
@@ -6389,50 +6387,18 @@ function enviosSelect(label, options, value) {
   return { wrapper, select };
 }
 
-function enviosSendBlockedReason() {
-  const info = enviosState.canalCorreo || {};
-  if (info.override) return "";
-  const canales = Array.isArray(info.canales) ? info.canales : null;
-  if (!canales) return "";
-  if (!canales.length) {
-    return (
-      info.error ||
-      "No hay canal de correo mail configurado en DSS; no se pueden enviar correos."
-    );
-  }
-  if (!info.override && canales.length > 1) {
-    const glob = (enviosState.correos && enviosState.correos.global) || {};
-    if (!canales.includes(glob.canal_correo)) {
-      return "Selecciona un canal de correo DSS antes de enviar.";
-    }
-  }
-  return "";
-}
-
-function enviosUpdateSendButton() {
-  const button = document.getElementById("btn-envios-send");
-  if (!button) return;
-  const blocked = enviosSendBlockedReason();
-  button.disabled = enviosState.sending || enviosState.saving || Boolean(blocked);
-  button.title = blocked || "";
-}
-
 function renderEnvios() {
   applyEnviosRole();
   renderEnviosGlobal();
   renderEnviosGroups();
   enviosSetStatus();
-  enviosUpdateSendButton();
   updateStudioSaveState();
 }
 
 function applyEnviosRole() {
   const editor = isEditor();
-  ["btn-envios-send", "btn-envios-add-group"].forEach((id) => {
-    const button = document.getElementById(id);
-    if (button) button.hidden = !editor;
-  });
-  enviosUpdateSendButton();
+  const addButton = document.getElementById("btn-envios-add-group");
+  if (addButton) addButton.hidden = !editor;
 }
 
 function enviosReadonlyField(label, value) {
@@ -6449,6 +6415,7 @@ function renderEnviosGlobal() {
   const editor = isEditor();
 
   const sender = enviosField("Remitente", "email", glob.remitente);
+  sender.wrapper.classList.add("envios-field--wide");
   sender.input.disabled = !editor;
   sender.input.addEventListener("input", () => {
     glob.remitente = sender.input.value.trim();
@@ -6497,7 +6464,6 @@ function renderEnviosGlobal() {
     channel.select.addEventListener("change", () => {
       glob.canal_correo = channel.select.value;
       enviosMarkDirty();
-      enviosUpdateSendButton();
     });
     container.appendChild(channel.wrapper);
     if (info.error) {
@@ -6535,6 +6501,7 @@ function renderEnviosGroup(group, index, editor) {
 
   const title = el("div", "envios-group-title");
   const name = enviosField("Nombre del grupo", "text", group.nombre);
+  name.wrapper.classList.add("envios-field--group-name");
   name.input.disabled = !editor;
   name.input.addEventListener("input", () => {
     group.nombre = name.input.value;
@@ -6573,12 +6540,7 @@ function renderEnviosGroup(group, index, editor) {
   if (editor) {
     const remove = el("button", "btn btn--ghost btn--sm", "Eliminar");
     remove.type = "button";
-    remove.addEventListener("click", () => {
-      const groups = enviosState.correos.grupos || [];
-      groups.splice(index, 1);
-      enviosMarkDirty();
-      renderEnviosGroups();
-    });
+    remove.addEventListener("click", () => enviosConfirmRemoveGroup(group));
     head.appendChild(remove);
   }
   card.appendChild(head);
@@ -6808,9 +6770,80 @@ function renderEnviosGroup(group, index, editor) {
   return card;
 }
 
-function addEnviosGroup() {
+function enviosConfirmRemoveGroup(group) {
+  if (!isEditor() || !group) return;
+  const label = group.nombre || group.id || "Grupo";
+  showModal({
+    title: "Eliminar grupo",
+    body: `¿Eliminar el grupo "${label}"? El cambio se aplicará al guardar la configuración.`,
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      {
+        label: "Eliminar",
+        className: "btn--danger",
+        onClick: () => {
+          const groups = (enviosState.correos && enviosState.correos.grupos) || [];
+          const index = groups.indexOf(group);
+          if (index >= 0) {
+            groups.splice(index, 1);
+            enviosMarkDirty();
+            renderEnviosGroups();
+          }
+          closeModal();
+        },
+      },
+    ],
+  });
+}
+
+function enviosAskNewGroup() {
+  if (!isEditor() || !enviosState.correos) return;
+  const submit = () => {
+    const input = document.getElementById("envios-new-group-name");
+    const error = document.getElementById("envios-new-group-error");
+    const name = String((input && input.value) || "").trim();
+    if (!name) {
+      if (error) {
+        error.textContent = "Escribe un nombre para el grupo.";
+        error.hidden = false;
+      }
+      if (input) input.focus();
+      return;
+    }
+    closeModal();
+    addEnviosGroup(name);
+  };
+  showModal({
+    title: "Nuevo grupo de envío",
+    html: true,
+    body:
+      '<label class="envios-field envios-field--group-name">' +
+      '<span class="envios-field-label">Nombre del grupo</span>' +
+      '<input id="envios-new-group-name" type="text" maxlength="80" autocomplete="off">' +
+      "</label>" +
+      '<p class="envios-error" id="envios-new-group-error" hidden></p>',
+    actions: [
+      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+      { label: "Crear grupo", className: "btn--danger", onClick: submit },
+    ],
+  });
+  const input = document.getElementById("envios-new-group-name");
+  if (input) {
+    input.focus();
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submit();
+      }
+    });
+  }
+}
+
+function addEnviosGroup(name) {
   if (!isEditor()) return;
   if (!enviosState.correos) return;
+  const cleanName = String(name || "").trim().slice(0, 80);
+  if (!cleanName) return;
   if (!Array.isArray(enviosState.correos.grupos)) enviosState.correos.grupos = [];
   const first = enviosState.scenarios[0] || {};
   const allowed = [
@@ -6831,7 +6864,7 @@ function addEnviosGroup() {
     scenario: first.id || "sc_excel",
     audiencia,
     seccion_id: sectionId,
-    nombre: "Nuevo grupo",
+    nombre: cleanName,
     to: [],
     cc: [],
     adjuntos,
@@ -6846,15 +6879,11 @@ function addEnviosGroup() {
 
 function enviosBusy(busy) {
   enviosState.saving = busy;
-  enviosState.sending = busy;
-  ["btn-envios-send", "btn-envios-add-group"].forEach((id) => {
-    const button = document.getElementById(id);
-    if (button) button.disabled = busy;
-  });
+  const addButton = document.getElementById("btn-envios-add-group");
+  if (addButton) addButton.disabled = busy;
   document.querySelectorAll(".envios-group button").forEach((button) => {
     button.disabled = busy;
   });
-  if (!busy) enviosUpdateSendButton();
 }
 
 async function saveEnvios(silent) {
@@ -6893,186 +6922,9 @@ async function saveEnvios(silent) {
   }
 }
 
-function enviosResultText(data) {
-  const results = (data && data.results) || [];
-  if (!results.length) {
-    return data && data.message === "sin_destinatarios"
-      ? "No hay grupos activos con destinatarios para enviar."
-      : "No se realizaron envíos.";
-  }
-  return results
-    .map((item) => {
-      let line = `${item.grupo || "Grupo"}: ${item.status}`;
-      if (item.audiencia && item.audiencia !== "general") {
-        line += ` · audiencia: ${item.audiencia}`;
-      }
-      if (item.motivo) line += ` (${item.motivo})`;
-      if (item.status === "excede_tamano") {
-        line += ` · ${item.bytes} / ${item.limite} bytes`;
-      }
-      if (item.omitidos && item.omitidos.length) {
-        line += ` · omitidos: ${item.omitidos
-          .map((x) => `${x.tipo} (${x.motivo || "sin motivo"})`)
-          .join(", ")}`;
-      }
-      return line;
-    })
-    .join("\n");
-}
-
-function enviosHasPpt(groups) {
-  return (groups || []).some((group) => {
-    const adjuntos = group.adjuntos || [];
-    return adjuntos.includes("ppt_general") || adjuntos.includes("ppt_tag");
-  });
-}
-
-function enviosGroupContacts(group) {
-  const to = Array.isArray(group.to) ? group.to : [];
-  const cc = Array.isArray(group.cc) ? group.cc : [];
-  return {to, cc};
-}
-
-async function doSendEnvios(scope) {
-  if (!isEditor() || enviosState.sending) return;
-  const saved = await saveEnvios(true);
-  if (!saved) return;
-  const payload = {};
-  if (scope && scope.scenario) payload.scenario = scope.scenario;
-  if (scope && scope.grupo_id) payload.grupo_id = scope.grupo_id;
-  enviosBusy(true);
-  try {
-    const data = await api("/api/send", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload),
-    });
-    showModal({
-      title: "Resultado del envío",
-      html: true,
-      body: enviosResultText(data)
-        .split("\n")
-        .map((line) => `<p>${escapeAttr(line)}</p>`)
-        .join(""),
-      actions: [{label: "Cerrar", className: "btn--danger", onClick: closeModal}],
-    });
-    try {
-      const refreshed = await api("/api/correos");
-      enviosState.ultimas = refreshed.ultimas_ejecuciones || enviosState.ultimas;
-      enviosState.estado = refreshed.estado || enviosState.estado;
-      enviosState.autorizados =
-        refreshed.autorizados || enviosState.autorizados;
-      enviosState.presentacionConfig =
-        refreshed.presentacion_config || enviosState.presentacionConfig;
-      enviosState.presentacionSyncError =
-        refreshed.slides_sync_error || "";
-      enviosSetStatus();
-    } catch (err) {
-      // La actividad se refresca la proxima vez que se abra Envios.
-    }
-  } catch (error) {
-    showError(error.message);
-  } finally {
-    enviosBusy(false);
-  }
-}
-
-async function sendEnvios() {
-  if (!isEditor() || !enviosState.correos) return;
-  const blocked = enviosSendBlockedReason();
-  if (blocked) {
-    showError(blocked);
-    return;
-  }
-  const groups = (enviosState.correos.grupos || []).filter(
-    (group) => group.activo
-  );
-  if (!groups.length) {
-    showError("Activa al menos un grupo antes de enviar.");
-    return;
-  }
-  const autoPublish = Boolean(
-    (enviosState.presentacionConfig || {}).auto_publicar
-  );
-  if (
-    !autoPublish &&
-    enviosState.estado.desactualizado &&
-    enviosHasPpt(groups)
-  ) {
-    showError(
-      "La presentación está desactualizada. Regenérala y autorízala antes de enviar grupos con PPT."
-    );
-    return;
-  }
-  const items = groups
-    .map((group) => {
-      const contacts = enviosGroupContacts(group);
-      const destino = contacts.to.join(", ") || "sin destinatarios";
-      return `<li><strong>${escapeAttr(
-        group.nombre || group.id
-      )}</strong> · ${escapeAttr(
-        enviosAdjuntosLabel(group) || "sin adjuntos"
-      )}<br><span>${escapeAttr(destino)}</span></li>`;
-    })
-    .join("");
-  const scopeOptions = [
-    `<option value="">Todos los grupos activos</option>`,
-  ];
-  const seenScenarios = {};
-  groups.forEach((group) => {
-    const scenarioId = group.scenario;
-    if (scenarioId && !seenScenarios[scenarioId]) {
-      seenScenarios[scenarioId] = true;
-      const scenario = enviosState.scenarios.find(
-        (item) => item.id === scenarioId
-      );
-      scopeOptions.push(
-        `<option value="scenario:${escapeAttr(scenarioId)}">Escenario: ${escapeAttr(
-          (scenario && scenario.nombre) || scenarioId
-        )}</option>`
-      );
-    }
-  });
-  groups.forEach((group) => {
-    scopeOptions.push(
-      `<option value="grupo:${escapeAttr(group.id)}">Grupo: ${escapeAttr(
-        group.nombre || group.id
-      )}</option>`
-    );
-  });
-  showModal({
-    title: "Confirmar envío",
-    html: true,
-    body: `<p>Se enviarán ${groups.length} grupo(s) activo(s).</p><ul>${items}</ul><label class="envios-field"><span class="envios-field-label">Alcance del envío</span><select id="envios-send-scope">${scopeOptions.join(
-      ""
-    )}</select></label><p>Envío real.</p>`,
-    actions: [
-      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
-      {
-        label: "Enviar",
-        className: "btn--danger",
-        onClick: () => {
-          const select = document.getElementById("envios-send-scope");
-          const value = select ? select.value : "";
-          let scope = {};
-          if (value.indexOf("scenario:") === 0) {
-            scope = {scenario: value.slice("scenario:".length)};
-          } else if (value.indexOf("grupo:") === 0) {
-            scope = {grupo_id: value.slice("grupo:".length)};
-          }
-          closeModal();
-          doSendEnvios(scope);
-        },
-      },
-    ],
-  });
-}
-
 function bindEnviosShell() {
-  const send = document.getElementById("btn-envios-send");
-  if (send) send.addEventListener("click", () => sendEnvios());
   const add = document.getElementById("btn-envios-add-group");
-  if (add) add.addEventListener("click", addEnviosGroup);
+  if (add) add.addEventListener("click", enviosAskNewGroup);
 }
 
 /* -------------------------------------------------------------------- Init */

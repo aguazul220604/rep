@@ -732,8 +732,66 @@ def default_slides_deck() -> Dict[str, Any]:
         "updated_by": None,
         "updated_at": None,
         "size": {"w": config.SLIDE_W_EMU, "h": config.SLIDE_H_EMU},
+        "audiencias": [],
         "slides": [],
     }
+
+
+SLIDES_AUDIENCE_MAX_LENGTH = 60
+
+
+def _clean_slides_audiencias(value: Any, owner: str) -> List[str]:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list):
+        raise PresentationValidationError(
+            "Las audiencias de {} deben ser una lista.".format(owner)
+        )
+    result: List[str] = []
+    for raw in value:
+        tag = str(raw or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+        if tag and tag not in result:
+            result.append(tag)
+    return result
+
+
+def _element_audiencias(
+    element: Dict[str, Any], slide_tags: List[str]
+) -> List[str]:
+    if not isinstance(element, dict):
+        return []
+    if "audiencias" in element and element.get("audiencias") is not None:
+        return _clean_slides_audiencias(element.get("audiencias"), "elemento")
+    return list(slide_tags)
+
+
+def _slide_uses_audiences(slide: Dict[str, Any]) -> List[str]:
+    slide_tags = _clean_slides_audiencias(slide.get("tags"), "diapositiva")
+    elements = [
+        item for item in (slide.get("elementos") or []) if isinstance(item, dict)
+    ]
+    has_widgets = False
+    has_non_widget = False
+    result: List[str] = []
+
+    def add(values) -> None:
+        for tag in values:
+            if tag and tag not in result:
+                result.append(tag)
+
+    for element in elements:
+        tipo = str(element.get("tipo") or "").strip().lower()
+        if tipo == "widget":
+            has_widgets = True
+        else:
+            has_non_widget = True
+    if not has_widgets or has_non_widget:
+        add(slide_tags)
+    for element in elements:
+        if str(element.get("tipo") or "").strip().lower() != "widget":
+            continue
+        add(_element_audiencias(element, slide_tags))
+    return result
 
 
 def default_slides_estado() -> Dict[str, Any]:
@@ -946,6 +1004,10 @@ def _validate_slides_element(
         normalized["widget_id"] = widget_id
         normalized["widget_tipo"] = widget_tipo
         normalized["dataset"] = dataset
+        if "audiencias" in item and item.get("audiencias") is not None:
+            normalized["audiencias"] = _clean_slides_audiencias(
+                item.get("audiencias"), "elemento {}".format(element_id)
+            )
     return normalized
 
 
@@ -1034,6 +1096,8 @@ def validate_slides_deck(
             "Las diapositivas deben ser una lista."
         )
     widgets = widget_map if isinstance(widget_map, dict) else _slides_widget_map(folder)
+    catalog = _clean_slides_audiencias(payload.get("audiencias"), "deck")
+    catalog_set = set(catalog)
     seen_slides: set = set()
     seen_elements: set = set()
     normalized_slides = [
@@ -1042,17 +1106,179 @@ def validate_slides_deck(
         )
         for index, slide in enumerate(slides)
     ]
+    for slide in normalized_slides:
+        for tag in slide.get("tags") or []:
+            if tag not in catalog_set:
+                raise PresentationValidationError(
+                    "La diapositiva {} usa una audiencia desconocida: {}.".format(
+                        slide.get("id"), tag
+                    )
+                )
+        for element in slide.get("elementos") or []:
+            if not isinstance(element, dict) or "audiencias" not in element:
+                continue
+            for tag in element.get("audiencias") or []:
+                if tag not in catalog_set:
+                    raise PresentationValidationError(
+                        "El elemento {} usa una audiencia desconocida: {}.".format(
+                            element.get("id"), tag
+                        )
+                    )
     result = copy.deepcopy(payload)
     result["deck_id"] = str(payload.get("deck_id") or "main").strip() or "main"
     result["size"] = size
+    result["audiencias"] = catalog
     result["slides"] = normalized_slides
     result.pop("persisted", None)
     return result
 
 
-def load_slides_deck(folder=None) -> Dict[str, Any]:
+def _legacy_audience_values(raw: Any) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    result: List[str] = []
+    for item in raw:
+        tag = str(item or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+        if tag and tag not in result:
+            result.append(tag)
+    return result
+
+
+def _legacy_audience_sources(folder=None):
     folder_obj = storage.get_folder(folder=folder)
-    data = storage.read_json(folder_obj, slides_deck_path())
+    catalog: List[str] = []
+    widget_audiencias: Dict[str, List[str]] = {}
+
+    def add_tag(value: Any) -> None:
+        tag = str(value or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+        if tag and tag not in catalog:
+            catalog.append(tag)
+
+    dashboard = storage.read_json(folder_obj, dashboards.project_dashboard_path())
+    if isinstance(dashboard, dict):
+        for raw in dashboard.get("audiencias") or []:
+            add_tag(raw)
+        for page in dashboard.get("pages") or []:
+            if not isinstance(page, dict):
+                continue
+            for widget in page.get("widgets") or []:
+                if not isinstance(widget, dict):
+                    continue
+                values = _legacy_audience_values(widget.get("audiencias"))
+                if not values:
+                    continue
+                widget_id = str(widget.get("id") or "").strip()
+                if widget_id:
+                    widget_audiencias[widget_id] = values
+                for tag in values:
+                    add_tag(tag)
+    estado = storage.read_json(folder_obj, slides_estado_path())
+    versions = (
+        estado.get("versiones_autorizadas") if isinstance(estado, dict) else {}
+    )
+    if isinstance(versions, dict):
+        for key in versions.keys():
+            tag = str(key or "").strip()
+            if tag and tag != "general":
+                add_tag(tag)
+    correos = storage.read_json(folder_obj, config.CORREOS_POINTER)
+    if isinstance(correos, dict) and isinstance(correos.get("audiencias"), dict):
+        for key in correos.get("audiencias").keys():
+            tag = str(key or "").strip()
+            if tag and tag != "general":
+                add_tag(tag)
+    return catalog, widget_audiencias
+
+
+def ensure_legacy_audiences_migrated(
+    folder=None,
+) -> Optional[Dict[str, Any]]:
+    folder_obj = storage.get_folder(folder=folder)
+    raw = storage.read_json(folder_obj, slides_deck_path())
+    if isinstance(raw, dict) and isinstance(raw.get("slides"), list):
+        if "audiencias" in raw:
+            return raw
+        legacy_catalog, widget_audiencias = _legacy_audience_sources(folder)
+        migrated = copy.deepcopy(raw)
+        catalog: List[str] = []
+
+        def add_tag(value: Any) -> None:
+            tag = str(value or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+            if tag and tag not in catalog:
+                catalog.append(tag)
+
+        for tag in legacy_catalog:
+            add_tag(tag)
+        for slide in migrated.get("slides") or []:
+            if not isinstance(slide, dict):
+                continue
+            slide_tags = _legacy_audience_values(slide.get("tags"))
+            if isinstance(slide.get("tags"), list):
+                slide["tags"] = slide_tags
+            for tag in slide_tags:
+                add_tag(tag)
+            elements = slide.get("elementos")
+            if not isinstance(elements, list):
+                continue
+            for element in elements:
+                if not isinstance(element, dict):
+                    continue
+                tipo = str(element.get("tipo") or "").strip().lower()
+                if tipo != "widget":
+                    continue
+                existing = element.get("audiencias")
+                if isinstance(existing, list):
+                    existing_values = _legacy_audience_values(existing)
+                    element["audiencias"] = existing_values
+                    for tag in existing_values:
+                        add_tag(tag)
+                    continue
+                if existing is not None:
+                    element.pop("audiencias", None)
+                widget_id = str(element.get("widget_id") or "").strip()
+                legacy_values = widget_audiencias.get(widget_id) or []
+                if not legacy_values:
+                    continue
+                combined: List[str] = []
+                for tag in slide_tags + legacy_values:
+                    if tag and tag not in combined:
+                        combined.append(tag)
+                element["audiencias"] = combined
+                for tag in combined:
+                    add_tag(tag)
+        migrated["audiencias"] = catalog
+        with storage.LOCK:
+            storage.write_json(folder_obj, slides_deck_path(), migrated)
+        storage.append_audit(
+            folder_obj,
+            SLIDES_AUDIT_PATH,
+            "migrate_audiences",
+            detail="dashboard->slides:{}".format(len(catalog)),
+        )
+        return migrated
+    if isinstance(raw, dict):
+        return None
+    legacy_catalog, widget_audiencias = _legacy_audience_sources(folder)
+    if not legacy_catalog and not widget_audiencias:
+        return None
+    seed = default_slides_deck()
+    seed["audiencias"] = legacy_catalog
+    with storage.LOCK:
+        storage.write_json(folder_obj, slides_deck_path(), seed)
+    storage.append_audit(
+        folder_obj,
+        SLIDES_AUDIT_PATH,
+        "migrate_audiences",
+        detail="dashboard->slides:{}".format(len(legacy_catalog)),
+    )
+    return seed
+
+
+def load_slides_deck(folder=None) -> Dict[str, Any]:
+    data = ensure_legacy_audiences_migrated(folder=folder)
+    if data is None:
+        folder_obj = storage.get_folder(folder=folder)
+        data = storage.read_json(folder_obj, slides_deck_path())
     if isinstance(data, dict) and isinstance(data.get("slides"), list):
         for slide in data["slides"]:
             if not isinstance(slide, dict) or not isinstance(slide.get("elementos"), list):
@@ -1078,6 +1304,27 @@ def save_slides_deck(
     folder=None,
     widget_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
+    current = ensure_legacy_audiences_migrated(folder=folder)
+    if isinstance(payload, dict) and "audiencias" not in payload:
+        payload = copy.deepcopy(payload)
+        catalog: List[str] = []
+        if isinstance(current, dict):
+            catalog = list(current.get("audiencias") or [])
+        for slide in payload.get("slides") or []:
+            if not isinstance(slide, dict):
+                continue
+            for tag in _legacy_audience_values(slide.get("tags")):
+                if tag not in catalog:
+                    catalog.append(tag)
+            for element in slide.get("elementos") or []:
+                if not isinstance(element, dict):
+                    continue
+                if str(element.get("tipo") or "").strip().lower() != "widget":
+                    continue
+                for tag in _legacy_audience_values(element.get("audiencias")):
+                    if tag not in catalog:
+                        catalog.append(tag)
+        payload["audiencias"] = catalog
     normalized = validate_slides_deck(payload, folder=folder, widget_map=widget_map)
     folder_obj = storage.get_folder(folder=folder)
     previous = storage.read_json(folder_obj, slides_deck_path()) or {}
@@ -1218,52 +1465,75 @@ def read_slides_version(name: str, folder=None) -> bytes:
     return storage.read_bytes(folder_obj, slides_version_path(safe))
 
 
-def _widget_audiencias(widget: Optional[Dict[str, Any]]) -> List[str]:
-    raw = widget.get("audiencias") if isinstance(widget, dict) else None
-    if not isinstance(raw, list):
-        return []
-    result: List[str] = []
-    for item in raw:
-        tag = str(item or "").strip()[:60]
-        if tag and tag not in result:
-            result.append(tag)
-    return result
-
-
-def _slide_widget_ids(slide: Dict[str, Any]) -> List[str]:
-    result: List[str] = []
-    for element in slide.get("elementos") or []:
-        if not isinstance(element, dict):
-            continue
-        if str(element.get("tipo") or "").strip().lower() != "widget":
-            continue
-        widget_id = str(element.get("widget_id") or "").strip()
-        if widget_id and widget_id not in result:
-            result.append(widget_id)
-    return result
-
-
 def slides_tags(deck: Dict[str, Any], folder=None) -> List[str]:
-    widgets = _slides_widget_map(folder=folder)
     tags: List[str] = []
     for slide in deck.get("slides") or []:
         if not isinstance(slide, dict):
             continue
-        for tag in slide.get("tags") or []:
-            text = str(tag or "").strip()[:60]
-            if text and text not in tags:
-                tags.append(text)
-        for widget_id in _slide_widget_ids(slide):
-            for tag in _widget_audiencias(widgets.get(widget_id)):
-                if tag not in tags:
-                    tags.append(tag)
+        for tag in _slide_uses_audiences(slide):
+            if tag not in tags:
+                tags.append(tag)
     return tags
+
+
+def strip_audience_refs(deck: Dict[str, Any], tags) -> int:
+    removed = set()
+    for tag in tags or []:
+        text = str(tag or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+        if text:
+            removed.add(text)
+    if not removed or not isinstance(deck, dict):
+        return 0
+    changed = 0
+    for slide in deck.get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        raw = slide.get("tags")
+        if isinstance(raw, list):
+            next_tags: List[str] = []
+            for tag in raw:
+                text = str(tag or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+                if not text:
+                    continue
+                if text in removed:
+                    changed += 1
+                    continue
+                if text not in next_tags:
+                    next_tags.append(text)
+            if next_tags != raw:
+                slide["tags"] = next_tags
+        for element in slide.get("elementos") or []:
+            if not isinstance(element, dict):
+                continue
+            if str(element.get("tipo") or "").strip().lower() != "widget":
+                continue
+            if "audiencias" not in element or not isinstance(
+                element.get("audiencias"), list
+            ):
+                continue
+            raw_audiencias = element.get("audiencias")
+            next_audiencias: List[str] = []
+            for tag in raw_audiencias:
+                text = str(tag or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
+                if not text:
+                    continue
+                if text in removed:
+                    changed += 1
+                    continue
+                if text not in next_audiencias:
+                    next_audiencias.append(text)
+            if next_audiencias != raw_audiencias:
+                if next_audiencias:
+                    element["audiencias"] = next_audiencias
+                else:
+                    element.pop("audiencias", None)
+    return changed
 
 
 def remove_slide_tags(tags, user: Optional[str] = None, folder=None) -> int:
     removed = set()
     for tag in tags or []:
-        text = str(tag or "").strip()[:60]
+        text = str(tag or "").strip()[:SLIDES_AUDIENCE_MAX_LENGTH]
         if text:
             removed.add(text)
     if not removed:
@@ -1271,25 +1541,11 @@ def remove_slide_tags(tags, user: Optional[str] = None, folder=None) -> int:
     deck = load_slides_deck(folder=folder)
     if not deck.get("persisted"):
         return 0
-    changed = 0
-    for slide in deck.get("slides") or []:
-        if not isinstance(slide, dict):
-            continue
-        raw = slide.get("tags")
-        if not isinstance(raw, list):
-            continue
-        next_tags: List[str] = []
-        for tag in raw:
-            text = str(tag or "").strip()[:60]
-            if not text:
-                continue
-            if text in removed:
-                changed += 1
-                continue
-            if text not in next_tags:
-                next_tags.append(text)
-        if next_tags != raw:
-            slide["tags"] = next_tags
+    changed = strip_audience_refs(deck, removed)
+    catalog = _legacy_audience_values(deck.get("audiencias"))
+    next_catalog = [tag for tag in catalog if tag not in removed]
+    if next_catalog != catalog:
+        deck["audiencias"] = next_catalog
     if not changed:
         return 0
     save_slides_deck(deck, user=user, folder=folder)
@@ -2666,30 +2922,24 @@ def _slides_elements_for_audience(
     ]
     if selected is None:
         return True, elements
-    current = {
-        str(tag or "").strip()
-        for tag in (data.get("tags") or [])
-        if str(tag or "").strip()
-    }
-    if current.intersection(selected):
-        return True, elements
-    matching_widgets = set()
-    for element in elements:
-        if str(element.get("tipo") or "").strip().lower() != "widget":
+    slide_tags = _legacy_audience_values(data.get("tags"))
+    matching_positions: set = set()
+    has_non_widget = False
+    for position, element in enumerate(elements):
+        tipo = str(element.get("tipo") or "").strip().lower()
+        if tipo != "widget":
+            has_non_widget = True
             continue
-        widget_id = str(element.get("widget_id") or "").strip()
-        audiencias = set(_widget_audiencias(widgets.get(widget_id)))
+        audiencias = set(_element_audiencias(element, slide_tags))
         if audiencias.intersection(selected):
-            matching_widgets.add(widget_id)
-    if not matching_widgets:
-        return False, []
+            matching_positions.add(position)
+    if not matching_positions:
+        if not (has_non_widget and set(slide_tags).intersection(selected)):
+            return False, []
     visible: List[Dict[str, Any]] = []
-    for element in elements:
-        if str(element.get("tipo") or "").strip().lower() != "widget":
-            visible.append(element)
-            continue
-        widget_id = str(element.get("widget_id") or "").strip()
-        if widget_id in matching_widgets:
+    for position, element in enumerate(elements):
+        tipo = str(element.get("tipo") or "").strip().lower()
+        if tipo != "widget" or position in matching_positions:
             visible.append(element)
     return True, visible
 

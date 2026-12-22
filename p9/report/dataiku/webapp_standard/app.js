@@ -1266,32 +1266,6 @@ function isDataWidget(widget) {
   );
 }
 
-function isPublishableWidget(widget) {
-  return (
-    widget && ["chart", "kpi", "table"].indexOf(widget.tipo) >= 0
-  );
-}
-
-function widgetAudiencias(widget) {
-  if (!widget || !Array.isArray(widget.audiencias)) return [];
-  return widget.audiencias.filter((tag) => String(tag || "").trim());
-}
-
-function dashboardAudiencias() {
-  const raw = dashState.dashboard && dashState.dashboard.audiencias;
-  if (!Array.isArray(raw)) return [];
-  const result = [];
-  raw.forEach((tag) => {
-    const clean = String(tag || "").trim();
-    if (clean && result.indexOf(clean) < 0) result.push(clean);
-  });
-  return result;
-}
-
-function audienceCatalog() {
-  return dashboardAudiencias();
-}
-
 function uniqueWidgetId() {
   return (
     "w" +
@@ -2787,9 +2761,6 @@ async function saveDashboard(silent) {
       typeof window.SlidesStudio.refreshDashboard === "function"
     ) {
       window.SlidesStudio.refreshDashboard(dashState.dashboard);
-      if (typeof window.SlidesStudio.syncAudiencias === "function") {
-        window.SlidesStudio.syncAudiencias();
-      }
     }
     applyDashboardTheme();
     const studioSave = document.getElementById("studio-save");
@@ -4105,144 +4076,12 @@ function renderDashboardThemeSection(body) {
   body.appendChild(form);
 }
 
-function addDashboardAudience(tag) {
-  if (!dashState.dashboard) return "";
-  const clean = String(tag || "").trim().slice(0, 60);
-  if (!clean) return "";
-  if (!Array.isArray(dashState.dashboard.audiencias)) {
-    dashState.dashboard.audiencias = [];
-  }
-  if (dashState.dashboard.audiencias.indexOf(clean) < 0) {
-    dashState.dashboard.audiencias.push(clean);
-  }
-  return clean;
-}
-
-function dashboardAudienceUsage(tag) {
-  let count = 0;
-  const pages = (dashState.dashboard && dashState.dashboard.pages) || [];
-  pages.forEach((page) => {
-    (page.widgets || []).forEach((widget) => {
-      if (widgetAudiencias(widget).indexOf(tag) >= 0) count += 1;
-    });
-  });
-  return count;
-}
-
-function removeDashboardAudience(tag) {
-  if (!dashState.dashboard) return;
-  const clean = String(tag || "").trim();
-  if (!clean) return;
-  const pages = dashState.dashboard.pages || [];
-  dashState.dashboard.audiencias = dashboardAudiencias().filter(
-    (item) => item !== clean
-  );
-  pages.forEach((page) => {
-    (page.widgets || []).forEach((widget) => {
-      if (!Array.isArray(widget.audiencias)) return;
-      const next = widget.audiencias.filter(
-        (item) => String(item || "").trim() !== clean
-      );
-      if (next.length) widget.audiencias = next;
-      else delete widget.audiencias;
-    });
-  });
-}
-
-function deleteDashboardAudience(tag) {
-  if (!dashState.dashboard) return;
-  const clean = String(tag || "").trim();
-  if (!clean) return;
-  const usage = dashboardAudienceUsage(clean);
-  const detail = usage
-    ? `Se quitará de ${usage} widget${usage === 1 ? "" : "s"} y de los tags de diapositivas.`
-    : "Se quitará del catálogo global y de los tags de diapositivas.";
-  showModal({
-    title: "Eliminar audiencia global",
-    body: `¿Eliminar la audiencia "${clean}"? ${detail}`,
-    actions: [
-      { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
-      {
-        label: "Eliminar",
-        className: "btn--danger",
-        onClick: () => {
-          closeModal();
-          dashPushHistory();
-          removeDashboardAudience(clean);
-          markDirty();
-          renderStudioWidgets();
-          renderStudioInspector();
-        },
-      },
-    ],
-  });
-}
-
-function renderDashboardAudienceSection(body) {
-  if (!dashState.dashboard) return;
-  body.appendChild(el("div", "panel-title", "Audiencias globales"));
-  body.appendChild(
-    el(
-      "p",
-      "studio-hint",
-      "Se guardan con el dashboard y están disponibles en todas las hojas y diapositivas."
-    )
-  );
-  const catalog = dashboardAudiencias();
-  const host = el("div", "sl-tags");
-  if (!catalog.length) {
-    host.appendChild(
-      el("p", "studio-hint", "Aún no hay audiencias globales.")
-    );
-  }
-  catalog.forEach((tag) => {
-    const chip = el("span", "sl-tag is-active", tag);
-    const remove = el("button", null, "×");
-    remove.type = "button";
-    remove.title = "Eliminar audiencia global";
-    remove.addEventListener("click", () => deleteDashboardAudience(tag));
-    chip.appendChild(remove);
-    host.appendChild(chip);
-  });
-  body.appendChild(host);
-  const input = studioInput("", "text", () => {});
-  input.placeholder = "Nueva audiencia global (Enter)";
-  const addAudience = () => {
-    const clean = String(input.value || "").trim().slice(0, 60);
-    if (!clean) return;
-    if (dashboardAudiencias().indexOf(clean) >= 0) {
-      showError("La audiencia ya existe.");
-      return;
-    }
-    dashPushHistory();
-    addDashboardAudience(clean);
-    markDirty();
-    renderStudioInspector();
-  };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      addAudience();
-    }
-  });
-  body.appendChild(studioRow("Agregar audiencia global", input));
-  const addButton = el(
-    "button",
-    "btn btn--ghost btn--sm",
-    "Añadir audiencia global"
-  );
-  addButton.type = "button";
-  addButton.addEventListener("click", addAudience);
-  body.appendChild(addButton);
-}
-
 function renderStudioDashboardSettings(body) {
   const dashboard = dashState.dashboard;
   if (!dashboard) return;
 
   if (isEditor()) {
     renderDashboardThemeSection(body);
-    renderDashboardAudienceSection(body);
   }
 
   body.appendChild(el("div", "panel-title", "Filtros del dashboard"));
@@ -5043,14 +4882,12 @@ function renderStudioInspectorTabs(container, widget) {
     ["datos", "Datos"],
     ["diseno", "Diseño"],
     ["formato", "Formato"],
-    ["publicacion", "Publicación"],
   ];
   const enabledTabs = !widget
     ? []
     : fixedTabs
         .filter(([id]) => {
           if (id === "datos" || id === "formato") return isDataWidget(widget);
-          if (id === "publicacion") return isPublishableWidget(widget);
           return true;
         })
         .map(([id]) => id);
@@ -5089,92 +4926,6 @@ function renderStudioInspectorTabs(container, widget) {
   });
 }
 
-function renderInspectorPublicacion(body, widget) {
-  const page = activePage();
-  const pageName = (page && (page.titulo || page.id)) || "—";
-  body.appendChild(
-    el(
-      "p",
-      "studio-hint",
-      `Este widget vive en la hoja "${pageName}". Las diapositivas se construyen por hoja; la audiencia define en qué PPT aparece.`
-    )
-  );
-  const selected = widgetAudiencias(widget);
-  const catalog = audienceCatalog();
-  const toggles = el("div", "studio-audiencias");
-  if (!catalog.length) {
-    toggles.appendChild(
-      el(
-        "p",
-        "studio-hint",
-        "Aún no existen audiencias globales. Crea la primera abajo."
-      )
-    );
-  }
-  catalog.forEach((tag) => {
-    const active = selected.indexOf(tag) >= 0;
-    const chip = el(
-      "button",
-      "studio-audiencia" + (active ? " is-active" : ""),
-      tag
-    );
-    chip.type = "button";
-    chip.setAttribute("aria-pressed", String(active));
-    chip.addEventListener("click", () => {
-      editSelectedWidget((item) => {
-        const current = Array.isArray(item.audiencias)
-          ? item.audiencias.slice()
-          : [];
-        const index = current.indexOf(tag);
-        if (index >= 0) current.splice(index, 1);
-        else current.push(tag);
-        if (current.length) item.audiencias = current;
-        else delete item.audiencias;
-      });
-    });
-    toggles.appendChild(chip);
-  });
-  body.appendChild(studioRow("Audiencias", toggles));
-  const input = studioInput("", "text", () => {});
-  input.placeholder = "Nueva audiencia global (Enter)";
-  const addAudience = () => {
-    const clean = String(input.value || "").trim().slice(0, 60);
-    if (!clean) return;
-    const item = widgetById(dashState.selectedWidgetId);
-    if (!item) return;
-    dashPushHistory();
-    addDashboardAudience(clean);
-    const current = Array.isArray(item.audiencias)
-      ? item.audiencias.slice()
-      : [];
-    if (current.indexOf(clean) < 0) current.push(clean);
-    item.audiencias = current;
-    markDirty();
-    renderStudioWidgets();
-    renderStudioInspector();
-  };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      addAudience();
-    }
-  });
-  body.appendChild(studioRow("Agregar audiencia global", input));
-  const addButton = el(
-    "button",
-    "btn btn--ghost btn--sm",
-    "Crear audiencia global"
-  );
-  addButton.type = "button";
-  addButton.addEventListener("click", addAudience);
-  body.appendChild(addButton);
-  if (selected.length) {
-    body.appendChild(
-      el("p", "studio-hint", `Seleccionadas: ${selected.join(", ")}`)
-    );
-  }
-}
-
 function renderStudioInspector() {
   const tabsNode = document.getElementById("studio-inspector-tabs");
   const body = document.getElementById("studio-inspector-body");
@@ -5193,8 +4944,6 @@ function renderStudioInspector() {
     renderInspectorData(body, widget);
   } else if (dashState.inspectorTab === "diseno") {
     renderInspectorDesign(body, widget);
-  } else if (dashState.inspectorTab === "publicacion") {
-    renderInspectorPublicacion(body, widget);
   } else {
     renderInspectorFormat(body, widget);
   }
@@ -7408,46 +7157,97 @@ if (document.readyState === "loading") {
     );
   }
 
-  function widgetAudiencias(widget) {
-    if (!widget || !Array.isArray(widget.audiencias)) return [];
-    return widget.audiencias
-      .map((tag) => String(tag || "").trim())
-      .filter(Boolean);
-  }
-
-  function globalAudiencias() {
-    const raw = state.dashboard && state.dashboard.audiencias;
-    if (!Array.isArray(raw)) return [];
+  function cleanAudienceTags(values) {
     const result = [];
-    raw.forEach((tag) => {
-      const clean = String(tag || "").trim();
+    if (!Array.isArray(values)) return result;
+    values.forEach((raw) => {
+      const clean = String(raw || "").trim().slice(0, 60);
       if (clean && result.indexOf(clean) < 0) result.push(clean);
     });
     return result;
   }
 
-  function slideInheritedTags(slide) {
-    const tags = [];
-    ((slide && slide.elementos) || []).forEach((element) => {
-      if (!element || element.tipo !== "widget") return;
-      const widget = state.widgetMap[element.widget_id];
-      widgetAudiencias(widget).forEach((tag) => {
-        if (tags.indexOf(tag) < 0) tags.push(tag);
+  function deckCatalog() {
+    if (!state.deck) return [];
+    if (!Array.isArray(state.deck.audiencias)) state.deck.audiencias = [];
+    return state.deck.audiencias;
+  }
+
+  function globalAudiencias() {
+    return cleanAudienceTags(deckCatalog());
+  }
+
+  function isWidgetElement(element) {
+    return (
+      Boolean(element) &&
+      String(element.tipo || "").toLowerCase() === "widget"
+    );
+  }
+
+  function hasWidgetAudienceOverride(element) {
+    return (
+      isWidgetElement(element) &&
+      Object.prototype.hasOwnProperty.call(element, "audiencias") &&
+      Array.isArray(element.audiencias)
+    );
+  }
+
+  function slideBaseTags(slide) {
+    return cleanAudienceTags(slide && slide.tags);
+  }
+
+  function elementAudiencias(element, slide) {
+    if (!isWidgetElement(element)) return [];
+    if (hasWidgetAudienceOverride(element)) {
+      return cleanAudienceTags(element.audiencias);
+    }
+    return slideBaseTags(slide);
+  }
+
+  function slideAudiencias(slide) {
+    const elements = ((slide && slide.elementos) || []).filter(Boolean);
+    let hasWidgets = false;
+    let hasNonWidget = false;
+    elements.forEach((element) => {
+      if (isWidgetElement(element)) hasWidgets = true;
+      else hasNonWidget = true;
+    });
+    const tags =
+      !hasWidgets || hasNonWidget ? slideBaseTags(slide) : [];
+    elements.forEach((element) => {
+      if (!isWidgetElement(element)) return;
+      elementAudiencias(element, slide).forEach((tag) => {
+        if (tag && tags.indexOf(tag) < 0) tags.push(tag);
       });
     });
     return tags;
   }
 
-  function slideAudiencias(slide) {
-    const tags = [];
-    ((slide && slide.tags) || []).forEach((tag) => {
-      const clean = String(tag || "").trim();
-      if (clean && tags.indexOf(clean) < 0) tags.push(clean);
+  function stripAudienceFromSlides(tag) {
+    const clean = String(tag || "").trim();
+    if (!clean) return 0;
+    let changed = 0;
+    slides().forEach((slide) => {
+      if (Array.isArray(slide.tags)) {
+        const next = slide.tags.filter((item) => String(item || "").trim() !== clean);
+        if (next.length !== slide.tags.length) {
+          slide.tags = next;
+          changed += 1;
+        }
+      }
+      (slide.elementos || []).forEach((element) => {
+        if (!isWidgetElement(element) || !hasWidgetAudienceOverride(element)) return;
+        const next = element.audiencias.filter(
+          (item) => String(item || "").trim() !== clean
+        );
+        if (next.length !== element.audiencias.length) {
+          if (next.length) element.audiencias = next;
+          else delete element.audiencias;
+          changed += 1;
+        }
+      });
     });
-    slideInheritedTags(slide).forEach((tag) => {
-      if (tags.indexOf(tag) < 0) tags.push(tag);
-    });
-    return tags;
+    return changed;
   }
 
   function pageTitle(pageId) {
@@ -7470,16 +7270,6 @@ if (document.readyState === "loading") {
       }
     }
     return "";
-  }
-
-  function allTags() {
-    const seen = {};
-    slides().forEach((slide) => {
-      slideAudiencias(slide).forEach((tag) => {
-        seen[tag] = (seen[tag] || 0) + 1;
-      });
-    });
-    return seen;
   }
 
   function slideTitle(slide, index) {
@@ -7520,7 +7310,6 @@ if (document.readyState === "loading") {
   function render() {
     renderStatus();
     renderSlides();
-    renderTags();
     renderActions();
     renderStage();
     renderInspector();
@@ -7566,6 +7355,7 @@ if (document.readyState === "loading") {
     }
     set("sl-add-slide", !editor);
     set("sl-sync", !editor);
+    set("sl-audiences", !editor);
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.hidden = !editor;
     });
@@ -7661,6 +7451,12 @@ if (document.readyState === "loading") {
         item.appendChild(handle);
       }
       item.appendChild(node("span", "sl-slide-title", slideTitle(slide, index)));
+      const effectiveAudiencias = slideAudiencias(slide);
+      if (effectiveAudiencias.length) {
+        item.appendChild(
+          node("span", "sl-slide-tags", effectiveAudiencias.join(" · "))
+        );
+      }
       const selectSlide = () => {
         state.slideId = slide.id;
         state.elementId = null;
@@ -7675,49 +7471,6 @@ if (document.readyState === "loading") {
       });
       if (editable) bindSlideReorder(item, slide, index);
       host.appendChild(item);
-    });
-  }
-
-  function renderTags() {
-    const host = document.getElementById("sl-tags");
-    if (!host) return;
-    host.innerHTML = "";
-    const catalog = globalAudiencias();
-    if (!catalog.length) {
-      host.appendChild(
-        node(
-          "p",
-          "sl-empty",
-          "Sin audiencias globales. Créalas en el Studio del Dashboard."
-        )
-      );
-      return;
-    }
-    const tags = allTags();
-    const slide = currentSlide();
-    const manual = (slide && slide.tags) || [];
-    catalog.forEach((tag) => {
-      const active = manual.indexOf(tag) >= 0;
-      const count = tags[tag] || 0;
-      const chip = node(
-        "button",
-        "sl-tag" + (active ? " is-active" : ""),
-        count ? `${tag} (${count})` : tag
-      );
-      chip.type = "button";
-      chip.title = "Aplicar/quitar a la diapositiva actual";
-      chip.setAttribute("aria-pressed", String(active));
-      chip.addEventListener("click", () => {
-        const current = currentSlide();
-        if (!current || state.role !== "editor") return;
-        current.tags = current.tags || [];
-        const index = current.tags.indexOf(tag);
-        if (index >= 0) current.tags.splice(index, 1);
-        else current.tags.push(tag);
-        markDirty();
-        render();
-      });
-      host.appendChild(chip);
     });
   }
 
@@ -8262,8 +8015,115 @@ if (document.readyState === "loading") {
             : "Modo lectura."
         )
       );
+      if (isWidgetElement(element)) {
+        const audiencias = elementAudiencias(element, slide);
+        host.appendChild(node("div", "sl-panel-title", "Audiencias del widget"));
+        host.appendChild(
+          node(
+            "p",
+            "sl-empty",
+            hasWidgetAudienceOverride(element)
+              ? audiencias.length
+                ? `Personalizadas: ${audiencias.join(", ")}`
+                : "Personalizadas: sin audiencias."
+              : audiencias.length
+              ? `Hereda de la diapositiva: ${audiencias.join(", ")}`
+              : "Hereda de la diapositiva (sin audiencias)."
+          )
+        );
+      }
     }
     host.appendChild(node("p", "sl-empty", "Modo lectura."));
+  }
+
+  function renderWidgetAudienceControls(host, slide, element) {
+    if (!isWidgetElement(element)) return;
+    host.appendChild(node("div", "sl-panel-title", "Audiencias del widget"));
+    const catalog = globalAudiencias();
+    const override = hasWidgetAudienceOverride(element);
+    const effective = elementAudiencias(element, slide);
+    if (!override) {
+      host.appendChild(
+        node(
+          "p",
+          "sl-empty",
+          effective.length
+            ? `Hereda de la diapositiva: ${effective.join(", ")}.`
+            : "Hereda de la diapositiva (sin audiencias)."
+        )
+      );
+      if (effective.length) {
+        const inheritedHost = node("div", "sl-tags");
+        effective.forEach((tag) => {
+          const chip = node("span", "sl-tag is-inherited", tag);
+          chip.title = "Heredada de la diapositiva";
+          inheritedHost.appendChild(chip);
+        });
+        host.appendChild(inheritedHost);
+      }
+      const customize = node(
+        "button",
+        "btn btn--ghost btn--sm",
+        "Personalizar"
+      );
+      customize.type = "button";
+      customize.disabled = !catalog.length;
+      customize.title = catalog.length
+        ? "Definir audiencias propias para este widget"
+        : "Crea primero una audiencia con Administrar audiencias";
+      customize.addEventListener("click", () => {
+        element.audiencias = effective.slice();
+        markDirty();
+        render();
+      });
+      host.appendChild(customize);
+      return;
+    }
+    host.appendChild(node("p", "sl-empty", "Personalizadas para este widget."));
+    if (!catalog.length) {
+      host.appendChild(
+        node(
+          "p",
+          "sl-empty",
+          "Sin audiencias en el catálogo. Créalas con Administrar audiencias."
+        )
+      );
+    }
+    const toggles = node("div", "sl-tags");
+    catalog.forEach((tag) => {
+      const active = effective.indexOf(tag) >= 0;
+      const chip = node(
+        "button",
+        "sl-tag" + (active ? " is-active" : ""),
+        tag
+      );
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", String(active));
+      chip.title = "Aplicar/quitar a este widget";
+      chip.addEventListener("click", () => {
+        const current = cleanAudienceTags(element.audiencias);
+        const index = current.indexOf(tag);
+        if (index >= 0) current.splice(index, 1);
+        else current.push(tag);
+        element.audiencias = current;
+        markDirty();
+        render();
+      });
+      toggles.appendChild(chip);
+    });
+    host.appendChild(toggles);
+    const reset = node(
+      "button",
+      "btn btn--ghost btn--sm",
+      "Volver a heredar"
+    );
+    reset.type = "button";
+    reset.addEventListener("click", () => {
+      delete element.audiencias;
+      markDirty();
+      render();
+    });
+    host.appendChild(reset);
   }
 
   function clampElement(element) {
@@ -8428,20 +8288,16 @@ if (document.readyState === "loading") {
         })
       )
     );
-    const inherited = slideInheritedTags(slide);
-    if (inherited.length) {
-      host.appendChild(
-        node("div", "sl-panel-title", "Audiencias heredadas de widgets")
-      );
-      const inheritedHost = node("div", "sl-tags");
-      inherited.forEach((tag) => {
-        const chip = node("span", "sl-tag is-inherited", tag);
-        chip.title = "Heredada de los widgets de esta diapositiva";
-        inheritedHost.appendChild(chip);
-      });
-      host.appendChild(inheritedHost);
-    }
-    host.appendChild(node("div", "sl-panel-title", "Audiencias (tags)"));
+    host.appendChild(
+      node("div", "sl-panel-title", "Audiencias de la diapositiva (opcional)")
+    );
+    host.appendChild(
+      node(
+        "p",
+        "sl-empty",
+        "Los widgets de esta diapositiva heredan estas audiencias; puedes personalizar cada widget."
+      )
+    );
     const tagsHost = node("div", "sl-tags");
     const catalog = globalAudiencias();
     if (!catalog.length) {
@@ -8449,7 +8305,7 @@ if (document.readyState === "loading") {
         node(
           "p",
           "sl-empty",
-          "Sin audiencias globales. Créalas en el Studio del Dashboard."
+          "Sin audiencias. Créalas con Administrar audiencias."
         )
       );
     }
@@ -8462,6 +8318,7 @@ if (document.readyState === "loading") {
       );
       chip.type = "button";
       chip.setAttribute("aria-pressed", String(active));
+      chip.title = "Aplicar/quitar a la diapositiva completa";
       chip.addEventListener("click", () => {
         slide.tags = slide.tags || [];
         const index = slide.tags.indexOf(tag);
@@ -8503,6 +8360,7 @@ if (document.readyState === "loading") {
     const element = currentElement();
     if (element) {
       host.appendChild(node("div", "sl-panel-title", `Elemento · ${element.tipo}`));
+      renderWidgetAudienceControls(host, slide, element);
       host.appendChild(geometryControls(element));
       host.appendChild(typeControls(element));
       host.appendChild(cardStyleControls(element));
@@ -8873,14 +8731,130 @@ if (document.readyState === "loading") {
     render();
   }
 
-  function openWidgetPicker() {
-    const widgets = Object.keys(state.widgetMap)
-      .map((id) => state.widgetMap[id])
-      .filter((widget) => widgetAudiencias(widget).length > 0);
-    if (!widgets.length) {
-      showError(
-        "Ningún widget tiene audiencia. Defínela en el Studio (pestaña Publicación)."
+  function audienceUsageText(tag) {
+    let slideCount = 0;
+    let widgetCount = 0;
+    slides().forEach((slide) => {
+      if (slideAudiencias(slide).indexOf(tag) >= 0) slideCount += 1;
+      (slide.elementos || []).forEach((element) => {
+        if (!isWidgetElement(element)) return;
+        if (elementAudiencias(element, slide).indexOf(tag) >= 0) {
+          widgetCount += 1;
+        }
+      });
+    });
+    const parts = [];
+    if (slideCount) parts.push(`${slideCount} diapositiva(s)`);
+    if (widgetCount) parts.push(`${widgetCount} widget(s)`);
+    return parts.length
+      ? `Usada en ${parts.join(" y ")}.`
+      : "Sin uso en diapositivas.";
+  }
+
+  function deleteDeckAudience(tag) {
+    const clean = String(tag || "").trim();
+    if (!clean || state.role !== "editor" || !state.deck) return;
+    modal(
+      "Eliminar audiencia",
+      escapeHtml(
+        `¿Eliminar la audiencia "${clean}"? ${audienceUsageText(clean)} ` +
+          "Si está en uso en Envíos, no se podrá guardar hasta reasignar sus grupos."
+      ),
+      [
+        { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
+        {
+          label: "Eliminar",
+          className: "btn--danger",
+          onClick: () => {
+            closeModal();
+            state.deck.audiencias = globalAudiencias().filter(
+              (item) => item !== clean
+            );
+            stripAudienceFromSlides(clean);
+            markDirty();
+            render();
+            openAudiencesManager();
+          },
+        },
+      ]
+    );
+  }
+
+  function openAudiencesManager() {
+    if (state.role !== "editor" || !state.deck) return;
+    modal("Administrar audiencias", "", [
+      { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+    ]);
+    const body = document.getElementById("modal-body");
+    if (!body) return;
+    const renderManager = () => {
+      body.innerHTML = "";
+      body.appendChild(
+        node(
+          "p",
+          "sl-empty",
+          "Catálogo de audiencias de las diapositivas. Los grupos de Envíos usan este catálogo."
+        )
       );
+      const host = node("div", "sl-tags");
+      const catalog = globalAudiencias();
+      if (!catalog.length) {
+        host.appendChild(node("p", "sl-empty", "Aún no hay audiencias."));
+      }
+      catalog.forEach((tag) => {
+        const chip = node("span", "sl-tag is-active", tag);
+        chip.title = audienceUsageText(tag);
+        const remove = node("button", null, "×");
+        remove.type = "button";
+        remove.title = "Eliminar audiencia";
+        remove.addEventListener("click", () => deleteDeckAudience(tag));
+        chip.appendChild(remove);
+        host.appendChild(chip);
+      });
+      body.appendChild(node("div", "sl-panel-title", "Audiencias"));
+      body.appendChild(host);
+      body.appendChild(node("div", "sl-panel-title", "Agregar audiencia"));
+      const input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = "Nueva audiencia (Enter)";
+      const addAudience = () => {
+        const clean = String(input.value || "").trim().slice(0, 60);
+        if (!clean) return;
+        if (globalAudiencias().indexOf(clean) >= 0) {
+          showError("La audiencia ya existe.");
+          return;
+        }
+        deckCatalog().push(clean);
+        markDirty();
+        input.value = "";
+        renderManager();
+        render();
+      };
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          addAudience();
+        }
+      });
+      body.appendChild(input);
+      const addButton = node(
+        "button",
+        "btn btn--ghost btn--sm",
+        "Añadir audiencia"
+      );
+      addButton.type = "button";
+      addButton.addEventListener("click", addAudience);
+      body.appendChild(addButton);
+    };
+    renderManager();
+  }
+
+  function openWidgetPicker() {
+    const widgets = Object.keys(state.widgetMap).map(
+      (id) => state.widgetMap[id]
+    );
+    if (!widgets.length) {
+      showError("No hay widgets disponibles en el Dashboard.");
       return;
     }
     const grid = node("div", "sl-picker");
@@ -8891,7 +8865,6 @@ if (document.readyState === "loading") {
       const hoja = widgetPageTitle(widget.id);
       const details = [
         widget.tipo,
-        widgetAudiencias(widget).join(", "),
         hoja ? `Hoja: ${hoja}` : "",
       ].filter(Boolean);
       button.appendChild(node("span", null, details.join(" · ")));
@@ -9340,14 +9313,92 @@ if (document.readyState === "loading") {
     });
   }
 
-  function runTotalSync(theme) {
+  function collectTotalSyncAudiencePreservation() {
+    const allowed = {};
+    globalAudiencias().forEach((tag) => {
+      allowed[tag] = true;
+    });
+    const filterTags = (values) =>
+      cleanAudienceTags(values).filter((tag) => allowed[tag]);
+    const registry =
+      (state.deck &&
+        state.deck.sync &&
+        state.deck.sync.pages &&
+        typeof state.deck.sync.pages === "object"
+        ? state.deck.sync.pages
+        : {}) || {};
+    const linkedIds = {};
+    Object.keys(registry).forEach((pageId) => {
+      const entry = registry[pageId] || {};
+      if (entry.slide_id) linkedIds[entry.slide_id] = true;
+    });
+    const pageTags = {};
+    const overrides = {};
+    const linkedWidgets = {};
+    slides().forEach((slide) => {
+      if (!slide || !linkedIds[slide.id]) return;
+      if (slide.page_id) pageTags[slide.page_id] = filterTags(slide.tags);
+    });
+    slides().forEach((slide) => {
+      if (!slide || !linkedIds[slide.id]) return;
+      (slide.elementos || []).forEach((element) => {
+        if (!isWidgetElement(element)) return;
+        const widgetId = String(element.widget_id || "");
+        if (!widgetId) return;
+        linkedWidgets[widgetId] = true;
+        if (hasWidgetAudienceOverride(element)) {
+          overrides[widgetId] = filterTags(element.audiencias);
+        }
+      });
+    });
+    slides().forEach((slide) => {
+      if (!slide || linkedIds[slide.id] || !slide.page_id) return;
+      if (!Object.prototype.hasOwnProperty.call(pageTags, slide.page_id)) {
+        pageTags[slide.page_id] = filterTags(slide.tags);
+      }
+      (slide.elementos || []).forEach((element) => {
+        if (!isWidgetElement(element)) return;
+        const widgetId = String(element.widget_id || "");
+        if (!widgetId || linkedWidgets[widgetId]) return;
+        if (
+          !Object.prototype.hasOwnProperty.call(overrides, widgetId) &&
+          hasWidgetAudienceOverride(element)
+        ) {
+          overrides[widgetId] = filterTags(element.audiencias);
+        }
+      });
+    });
+    return { pageTags, overrides };
+  }
+
+  function runTotalSync(theme, preserveAudiences) {
     const pages = (state.dashboard && state.dashboard.pages) || [];
     const previousSlides = slides().slice();
+    const preserved =
+      preserveAudiences === false
+        ? { pageTags: {}, overrides: {} }
+        : collectTotalSyncAudiencePreservation();
     const nextSlides = [];
     const registry = { version: 1, pages: {} };
     let elements = 0;
     pages.forEach((page) => {
       const built = browserSlide(page, theme);
+      if (
+        Object.prototype.hasOwnProperty.call(preserved.pageTags, page.id)
+      ) {
+        built.slide.tags = preserved.pageTags[page.id].slice();
+      }
+      built.slide.elementos.forEach((element) => {
+        if (!isWidgetElement(element)) return;
+        const widgetId = String(element.widget_id || "");
+        if (
+          widgetId &&
+          Object.prototype.hasOwnProperty.call(preserved.overrides, widgetId)
+        ) {
+          element.audiencias = preserved.overrides[widgetId].slice();
+        }
+        built.entry.elements[element.id] = { hash: elementHash(element) };
+      });
       nextSlides.push(built.slide);
       registry.pages[page.id] = built.entry;
       elements += built.slide.elementos.length;
@@ -9360,15 +9411,24 @@ if (document.readyState === "loading") {
       createdSlides: nextSlides.length,
       removedSlides: previousSlides.length,
       elements,
+      preservedAudiences: preserveAudiences !== false,
+      preservedPageAudiences: Object.keys(preserved.pageTags).length,
+      preservedWidgetAudiences: Object.keys(preserved.overrides).length,
     };
   }
 
   function syncSummaryBody(mode, stats, changed) {
     if (mode === "total") {
+      const audienceNote =
+        stats.preservedAudiences !== false
+          ? "<p>Se conservaron el catálogo de audiencias, las audiencias de diapositivas y los overrides de widgets.</p>"
+          : "<p>Se eliminaron los tags de diapositivas y los overrides de widgets.</p>";
       return (
         `<p>Sincronización total aplicada: las diapositivas se reconstruyeron desde las hojas del dashboard.</p>` +
         `<p>Diapositivas creadas: ${stats.createdSlides} · anteriores reemplazadas: ${stats.removedSlides} · elementos generados: ${stats.elements}.</p>` +
-        "<p>Se eliminaron los elementos manuales, notas y tags de las diapositivas sincronizadas. Los cambios quedan pendientes de guardar.</p>"
+        "<p>Se eliminaron los elementos manuales y las notas de las diapositivas sincronizadas.</p>" +
+        audienceNote +
+        "<p>Los cambios quedan pendientes de guardar.</p>"
       );
     }
     if (!changed) {
@@ -9391,7 +9451,7 @@ if (document.readyState === "loading") {
     );
   }
 
-  async function syncFromSheets(mode) {
+  async function syncFromSheets(mode, preserveAudiences) {
     if (state.role !== "editor" || !state.deck) return;
     if (!state.dashboard) {
       showError("El dashboard no está disponible para sincronizar.");
@@ -9403,6 +9463,7 @@ if (document.readyState === "loading") {
     }
     state.widgetMap = widgetMapFromDashboard(state.dashboard);
     const syncMode = mode === "partial" ? "partial" : "total";
+    const keepTotalAudiences = preserveAudiences !== false;
     const theme = effectiveDashboardTheme(state.dashboard);
     const stats = {
       createdSlides: 0,
@@ -9417,10 +9478,11 @@ if (document.readyState === "loading") {
       omittedPages: 0,
       removedSlides: 0,
       elements: 0,
+      preservedAudiences: true,
     };
     let changed = false;
     if (syncMode === "total") {
-      Object.assign(stats, runTotalSync(theme));
+      Object.assign(stats, runTotalSync(theme, keepTotalAudiences));
       changed = true;
     } else {
       const beforeSlides = JSON.stringify(slides());
@@ -9463,7 +9525,7 @@ if (document.readyState === "loading") {
   function requestSync() {
     if (state.role !== "editor" || !state.deck) return;
     if (!hasSyncRegistry()) {
-      syncFromSheets("total");
+      syncFromSheets("total", true);
       return;
     }
     modal(
@@ -9471,23 +9533,28 @@ if (document.readyState === "loading") {
       "<p>Ya existe una sincronización previa. ¿Cómo quieres sincronizar?</p>" +
         "<ul>" +
         "<li><strong>Parcial (recomendada):</strong> conserva tus ediciones, elementos y diapositivas manuales, notas, tags y lo eliminado.</li>" +
-        "<li><strong>Total:</strong> reconstruye todas las diapositivas desde las hojas. Elimina elementos manuales, notas y tags de las diapositivas sincronizadas, y elimina diapositivas manuales o duplicadas.</li>" +
-        "</ul>",
+        "<li><strong>Total:</strong> reconstruye todas las diapositivas desde las hojas. Elimina elementos manuales, notas y diapositivas manuales o duplicadas.</li>" +
+        "</ul>" +
+        '<label class="sl-check"><input type="checkbox" id="sync-preserve-audiences" checked /> Conservar audiencias (recomendado): catálogo, tags de diapositivas y overrides de widgets</label>',
       [
         {
           label: "Parcial (recomendada)",
           className: "btn--danger",
           onClick: () => {
             closeModal();
-            syncFromSheets("partial");
+            syncFromSheets("partial", true);
           },
         },
         {
-          label: "Total (restablecer todo)",
+          label: "Total",
           className: "btn--ghost",
           onClick: () => {
+            const checkbox = document.getElementById(
+              "sync-preserve-audiences"
+            );
+            const preserve = !checkbox || checkbox.checked;
             closeModal();
-            syncFromSheets("total");
+            syncFromSheets("total", preserve);
           },
         },
         { label: "Cancelar", className: "btn--ghost", onClick: closeModal },
@@ -9527,6 +9594,9 @@ if (document.readyState === "loading") {
       showError("No se pudo reconstruir este elemento desde la hoja.");
       return false;
     }
+    if (hasWidgetAudienceOverride(existing)) {
+      fresh.audiencias = cleanAudienceTags(existing.audiencias);
+    }
     list[index] = fresh;
     const registry = ensureDeckSync();
     const entry = registry.pages[page.id] || Object.assign({}, slideSyncMeta(slide), {
@@ -9558,6 +9628,29 @@ if (document.readyState === "loading") {
     const widgets = widgetsForPage(page);
     const layout = slideLayoutForWidgets(widgets);
     const fresh = freshElementsForPage(page, layout, theme);
+    const previousOverrides = {};
+    (slide.elementos || []).forEach((element) => {
+      if (!isWidgetElement(element) || !hasWidgetAudienceOverride(element)) {
+        return;
+      }
+      const widgetId = String(element.widget_id || "");
+      if (
+        widgetId &&
+        !Object.prototype.hasOwnProperty.call(previousOverrides, widgetId)
+      ) {
+        previousOverrides[widgetId] = cleanAudienceTags(element.audiencias);
+      }
+    });
+    fresh.forEach((element) => {
+      if (!isWidgetElement(element)) return;
+      const widgetId = String(element.widget_id || "");
+      if (
+        widgetId &&
+        Object.prototype.hasOwnProperty.call(previousOverrides, widgetId)
+      ) {
+        element.audiencias = previousOverrides[widgetId].slice();
+      }
+    });
     const manual = (slide.elementos || []).filter(
       (item) => item && !item.origen_widget_id
     );
@@ -9619,6 +9712,7 @@ if (document.readyState === "loading") {
     const data = await api("/api/presentation");
     state.role = data.role || "viewer";
     state.deck = data.deck || { slides: [] };
+    if (!Array.isArray(state.deck.audiencias)) state.deck.audiencias = [];
     (state.deck.slides || []).forEach((slide) => {
       if (slide && Array.isArray(slide.elementos)) {
         slide.elementos = slide.elementos.filter(
@@ -9766,6 +9860,10 @@ if (document.readyState === "loading") {
     if (addSlideButton) addSlideButton.addEventListener("click", addSlide);
     const syncButton = document.getElementById("sl-sync");
     if (syncButton) syncButton.addEventListener("click", requestSync);
+    const audiencesButton = document.getElementById("sl-audiences");
+    if (audiencesButton) {
+      audiencesButton.addEventListener("click", openAudiencesManager);
+    }
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.addEventListener("click", () => addElement(button.dataset.slAdd));
     });
@@ -9851,9 +9949,8 @@ if (document.readyState === "loading") {
     },
     syncFromSheets: requestSync,
     syncAudiencias() {
-      const catalog = globalAudiencias();
       const allowed = {};
-      catalog.forEach((tag) => {
+      globalAudiencias().forEach((tag) => {
         allowed[tag] = true;
       });
       let removed = 0;
@@ -9866,6 +9963,18 @@ if (document.readyState === "loading") {
           removed += current.length - next.length;
           slide.tags = next;
         }
+        (slide.elementos || []).forEach((element) => {
+          if (!hasWidgetAudienceOverride(element)) return;
+          const previous = element.audiencias;
+          const filtered = cleanAudienceTags(previous).filter(
+            (tag) => allowed[tag]
+          );
+          if (filtered.length !== previous.length) {
+            removed += previous.length - filtered.length;
+            if (filtered.length) element.audiencias = filtered;
+            else delete element.audiencias;
+          }
+        });
       });
       if (removed > 0 && state.loaded) render();
       return removed;

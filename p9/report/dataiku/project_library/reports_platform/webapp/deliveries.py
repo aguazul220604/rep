@@ -403,29 +403,13 @@ def _catalog_audiencias(folder=None) -> List[str]:
             result.append(tag)
 
     try:
-        from . import dashboards
-
-        dashboard = dashboards.load_project_dashboard(folder=folder)
-    except Exception:
-        dashboard = {}
-    raw = dashboard.get("audiencias") if isinstance(dashboard, dict) else []
-    for item in raw or []:
-        add_tag(item)
-    try:
         deck = presentations.load_slides_deck(folder=folder)
+        for item in deck.get("audiencias") or []:
+            add_tag(item)
         for tag in presentations.slides_tags(deck, folder=folder):
             add_tag(tag)
     except Exception:
         pass
-    try:
-        estado = presentations.load_slides_estado(folder=folder)
-        versions = estado.get("versiones_autorizadas") or {}
-    except Exception:
-        versions = {}
-    if isinstance(versions, dict):
-        for tag in versions.keys():
-            if _text(tag) != GENERAL_AUDIENCE:
-                add_tag(tag)
     return result
 
 

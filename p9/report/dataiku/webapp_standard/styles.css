@@ -3566,6 +3566,12 @@ body.is-viewer.studio-open .page {
   color: var(--ink);
 }
 
+.sl-slide-tags {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  color: var(--ink-soft);
+}
+
 .sl-tags {
   display: flex;
   flex-wrap: wrap;

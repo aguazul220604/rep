@@ -210,7 +210,7 @@ def _datasets_catalog():
     return result
 
 
-def _audience_usage_map(dashboard, deck):
+def _audience_usage_map(deck):
     counts = {}
 
     def bump(tag, key):
@@ -220,53 +220,53 @@ def _audience_usage_map(dashboard, deck):
         entry = counts.setdefault(clean, {"widgets": 0, "slides": 0})
         entry[key] += 1
 
-    widgets_by_id = {}
-    for page in (dashboard or {}).get("pages") or []:
-        for widget in page.get("widgets") or []:
-            if not isinstance(widget, dict):
-                continue
-            widget_id = str(widget.get("id") or "").strip()
-            if widget_id:
-                widgets_by_id[widget_id] = widget
-            for tag in widget.get("audiencias") or []:
-                bump(tag, "widgets")
+    def clean_tags(values):
+        result = []
+        for value in values or []:
+            tag = str(value or "").strip()[:60]
+            if tag and tag not in result:
+                result.append(tag)
+        return result
+
     for slide in (deck or {}).get("slides") or []:
         if not isinstance(slide, dict):
             continue
-        tags = set()
-        for tag in slide.get("tags") or []:
-            tags.add(str(tag or "").strip())
+        slide_tags = clean_tags(slide.get("tags"))
+        try:
+            used = presentations._slide_uses_audiences(slide)
+        except Exception:
+            used = slide_tags
+        for tag in used:
+            bump(tag, "slides")
         for element in slide.get("elementos") or []:
             if not isinstance(element, dict):
                 continue
             if str(element.get("tipo") or "").strip().lower() != "widget":
                 continue
-            widget = widgets_by_id.get(str(element.get("widget_id") or "").strip())
-            for tag in (widget or {}).get("audiencias") or []:
-                tags.add(str(tag or "").strip())
-        tags.discard("")
-        for tag in tags:
-            bump(tag, "slides")
+            if "audiencias" in element and isinstance(
+                element.get("audiencias"), list
+            ):
+                effective = clean_tags(element.get("audiencias"))
+            else:
+                effective = slide_tags
+            for tag in effective:
+                bump(tag, "widgets")
     return counts
 
 
-def _audiences_catalog():
+def _audiences_catalog(folder=None):
     try:
-        dashboard = dashboards.load_project_dashboard()
-    except Exception:
-        dashboard = {}
-    try:
-        deck = presentations.load_slides_deck()
+        deck = presentations.load_slides_deck(folder=folder)
     except Exception:
         deck = {}
     tags = []
-    for tag in (dashboard or {}).get("audiencias") or []:
-        clean = str(tag or "").strip()
+    for tag in (deck or {}).get("audiencias") or []:
+        clean = str(tag or "").strip()[:60]
         if clean and clean not in tags:
             tags.append(clean)
     return {
         "catalogo": tags,
-        "uso": _audience_usage_map(dashboard, deck),
+        "uso": _audience_usage_map(deck),
     }
 
 
@@ -510,54 +510,10 @@ def register_api_routes(app) -> None:
         _, user = _current_role()
         try:
             datasets = _dataset_columns_map()
-            try:
-                previous = dashboards.load_project_dashboard()
-            except Exception:
-                previous = {}
-            previous_tags = {
-                str(tag or "").strip()
-                for tag in (previous.get("audiencias") or [])
-                if str(tag or "").strip()
-            }
-            if isinstance(payload.get("audiencias"), list):
-                intended_tags = {
-                    str(tag or "").strip()
-                    for tag in payload.get("audiencias") or []
-                    if str(tag or "").strip()
-                }
-            else:
-                intended_tags = set()
-                for page in payload.get("pages") or []:
-                    if not isinstance(page, dict):
-                        continue
-                    for widget in page.get("widgets") or []:
-                        if not isinstance(widget, dict):
-                            continue
-                        for tag in widget.get("audiencias") or []:
-                            clean = str(tag or "").strip()
-                            if clean:
-                                intended_tags.add(clean)
-            removed_candidates = previous_tags - intended_tags
-            for tag in sorted(removed_candidates):
-                usage = deliveries.audience_usage(tag)
-                if usage.get("grupos"):
-                    raise DashboardValidationError(
-                        "La audiencia '{}' está en uso en Envíos (grupos: {}). "
-                        "Reasígnala o elimina sus grupos antes de quitarla.".format(
-                            tag, ", ".join(usage["grupos"])
-                        )
-                    )
+            presentations.ensure_legacy_audiences_migrated()
             saved = dashboards.save_project_dashboard(
                 payload, user=user, datasets=datasets
             )
-            current_tags = {
-                str(tag or "").strip()
-                for tag in (saved.get("audiencias") or [])
-                if str(tag or "").strip()
-            }
-            removed = previous_tags - current_tags
-            if removed:
-                presentations.remove_slide_tags(removed, user=user)
             slides_sync_error = None
             try:
                 presentations.sync_slides_if_auto(
@@ -1358,6 +1314,33 @@ def register_api_routes(app) -> None:
         payload = request.get_json(silent=True) or {}
         _, user = _current_role()
         try:
+            previous = presentations.load_slides_deck()
+            previous_tags = {
+                str(tag or "").strip()[:60]
+                for tag in (previous.get("audiencias") or [])
+                if str(tag or "").strip()
+            }
+            if isinstance(payload, dict) and isinstance(
+                payload.get("audiencias"), list
+            ):
+                intended_tags = {
+                    str(tag or "").strip()[:60]
+                    for tag in payload.get("audiencias") or []
+                    if str(tag or "").strip()
+                }
+                removed = previous_tags - intended_tags
+                for tag in sorted(removed):
+                    usage = deliveries.audience_usage(tag)
+                    if usage.get("grupos"):
+                        raise PresentationValidationError(
+                            "La audiencia '{}' está en uso en Envíos "
+                            "(grupos: {}). Reasígnala o elimina sus grupos "
+                            "antes de quitarla.".format(
+                                tag, ", ".join(usage["grupos"])
+                            )
+                        )
+                if removed:
+                    presentations.strip_audience_refs(payload, removed)
             saved = presentations.save_slides_deck(payload, user=user)
             slides_sync_error = None
             try:

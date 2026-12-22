@@ -6895,6 +6895,7 @@ if (document.readyState === "loading") {
     snap: true,
     dirty: false,
     loaded: false,
+    busy: false,
     dragSlideId: null,
     renderToken: 0,
   };
@@ -7276,6 +7277,12 @@ if (document.readyState === "loading") {
     notifyStudioDirty();
   }
 
+  function setBusy(busy) {
+    state.busy = Boolean(busy);
+    renderStatus();
+    renderActions();
+  }
+
   /* ----------------------------------------------------------------- render */
   function render() {
     renderStatus();
@@ -7297,20 +7304,35 @@ if (document.readyState === "loading") {
     }
     if (estado.desactualizado) parts.push("Desactualizado");
     if (state.dirty) parts.push("Cambios sin guardar");
+    if (state.busy) parts.push("Generando…");
     target.textContent = parts.join(" · ");
   }
 
   function renderActions() {
     const editor = state.role === "editor";
+    const hasSlides = slides().length > 0;
+    const estado = state.estado || {};
+    const authorized =
+      Object.keys(estado.versiones_autorizadas || {}).length > 0;
+    const canDownload =
+      authorized && !estado.desactualizado && !state.dirty && !state.busy;
     const set = (id, hidden) => {
       const item = document.getElementById(id);
       if (item) item.hidden = hidden;
     };
-    set("sl-generate", !editor || !slides().length);
-    set("sl-authorize", !editor || !Object.keys(state.estado.versiones || {}).length);
-    set("sl-download", !editor || !Object.keys(
-      state.estado.versiones_autorizadas || state.estado.versiones || {}
-    ).length);
+    set("sl-authorize", !editor || !hasSlides);
+    const authorizeButton = document.getElementById("sl-authorize");
+    if (authorizeButton) authorizeButton.disabled = state.busy;
+    const downloadButton = document.getElementById("sl-download");
+    if (downloadButton) {
+      downloadButton.hidden = !editor;
+      downloadButton.disabled = !canDownload;
+      downloadButton.title = !authorized
+        ? "Primero autoriza la presentación."
+        : estado.desactualizado || state.dirty
+        ? "La presentación cambió. Vuelve a autorizarla para descargar."
+        : "Descargar presentación autorizada.";
+    }
     set("sl-add-slide", !editor);
     set("sl-sync", !editor);
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
@@ -8521,16 +8543,16 @@ if (document.readyState === "loading") {
 
   function layerControls(element) {
     const host = node("div", "sl-grid2");
-    host.appendChild(
-      row(
-        "Capa (z)",
-        input(element.z || 0, "number", (value) => {
-          element.z = Math.round(Number(value) || 0);
-          markDirty();
-          renderStage();
-        })
-      )
+    const zRow = row(
+      "Capa (z)",
+      input(element.z || 0, "number", (value) => {
+        element.z = Math.round(Number(value) || 0);
+        markDirty();
+        renderStage();
+      })
     );
+    zRow.classList.add("sl-grid-span");
+    host.appendChild(zRow);
     const front = node("button", "btn btn--ghost btn--sm", "Al frente");
     front.type = "button";
     front.addEventListener("click", () => {
@@ -8549,8 +8571,8 @@ if (document.readyState === "loading") {
       markDirty();
       renderStage();
     });
-    host.appendChild(front);
     host.appendChild(back);
+    host.appendChild(front);
     return host;
   }
 
@@ -9388,6 +9410,10 @@ if (document.readyState === "loading") {
 
   async function save(showFeedback) {
     if (state.role !== "editor" || !state.deck) return false;
+    const wasDirty = Boolean(state.dirty);
+    const hadAuthorized =
+      Object.keys((state.estado && state.estado.versiones_autorizadas) || {})
+        .length > 0;
     const payload = JSON.parse(JSON.stringify(state.deck));
     delete payload.persisted;
     try {
@@ -9398,6 +9424,11 @@ if (document.readyState === "loading") {
       });
       state.deck = data.deck;
       state.dirty = false;
+      if (wasDirty && hadAuthorized) {
+        state.estado = Object.assign({}, state.estado || {}, {
+          desactualizado: true,
+        });
+      }
       notifyStudioDirty();
       render();
       if (showFeedback) {
@@ -9412,31 +9443,35 @@ if (document.readyState === "loading") {
     }
   }
 
-  async function generate() {
-    if (state.role !== "editor") return;
-    if (state.dirty && !(await save(false))) return;
+  async function generateSlides() {
+    if (state.role !== "editor") return null;
     if (!slides().length) {
       showError("Agrega al menos una diapositiva.");
-      return;
+      return null;
     }
+    if (state.dirty && !(await save(false))) return null;
+    const data = await api("/api/presentation/generate", {
+      method: "POST",
+    });
+    state.estado = data.estado || state.estado;
+    render();
+    return data;
+  }
+
+  async function authorize() {
+    if (state.role !== "editor" || state.busy) return;
+    setBusy(true);
     try {
-      const data = await api("/api/presentation/generate", {
+      const generated = await generateSlides();
+      if (!generated) return;
+      const data = await api("/api/presentation/authorize", {
         method: "POST",
       });
       state.estado = data.estado || state.estado;
       render();
-      const versions = data.versiones || {};
-      const rows = Object.keys(versions)
-        .map(
-          (key) =>
-            `<li><strong>${escapeHtml(key)}</strong>: ${escapeHtml(
-              versions[key]
-            )}</li>`
-        )
-        .join("");
       modal(
-        "Presentación generada",
-        `<p>Se generaron ${Object.keys(versions).length} archivo(s):</p><ul>${rows}</ul>`,
+        "Presentación autorizada",
+        "La presentación quedó generada y autorizada. Ya puedes descargarla.",
         [
           {
             label: "Descargar",
@@ -9446,73 +9481,61 @@ if (document.readyState === "loading") {
               download();
             },
           },
-          {
-            label: "Autorizar",
-            className: "btn--danger",
-            onClick: () => {
-              closeModal();
-              authorize();
-            },
-          },
-          { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+          { label: "Cerrar", className: "btn--danger", onClick: closeModal },
         ]
       );
     } catch (error) {
       showError(error.message);
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function authorize() {
-    if (state.role !== "editor") return;
+  async function download() {
+    if (state.role !== "editor" || state.busy) return;
     try {
-      const data = await api("/api/presentation/authorize", {
-        method: "POST",
-      });
-      state.estado = data.estado || state.estado;
+      const data = await api("/api/presentation/versions");
+      state.estado = data.estado || state.estado || {};
       render();
-      modal("Presentación autorizada", "La versión generada quedó autorizada.", [
-        { label: "Cerrar", className: "btn--danger", onClick: closeModal },
+      const estado = state.estado || {};
+      const map = estado.versiones_autorizadas || {};
+      const keys = Object.keys(map);
+      if (!keys.length) {
+        showError("Primero autoriza la presentación para poder descargarla.");
+        return;
+      }
+      if (estado.desactualizado || state.dirty) {
+        showError(
+          "La presentación cambió. Vuelve a autorizarla antes de descargar."
+        );
+        return;
+      }
+      const grid = node("div", "sl-picker");
+      keys.forEach((key) => {
+        const button = node("button", "sl-picker-item");
+        button.type = "button";
+        button.appendChild(node("strong", null, key));
+        button.appendChild(node("span", null, map[key]));
+        button.addEventListener("click", () => {
+          window.open(
+            backendUrl(
+              "/api/presentation/download/" + encodeURIComponent(map[key])
+            ),
+            "_blank"
+          );
+        });
+        grid.appendChild(button);
+      });
+      modal("Descargar presentación", "", [
+        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
       ]);
+      const body = document.getElementById("modal-body");
+      if (body) {
+        body.innerHTML = "";
+        body.appendChild(grid);
+      }
     } catch (error) {
       showError(error.message);
-    }
-  }
-
-  function download() {
-    const estado = state.estado || {};
-    const map =
-      estado.versiones_autorizadas &&
-      Object.keys(estado.versiones_autorizadas).length
-        ? estado.versiones_autorizadas
-        : estado.versiones || {};
-    const keys = Object.keys(map);
-    if (!keys.length) {
-      showError("Genera la presentación antes de descargar.");
-      return;
-    }
-    const grid = node("div", "sl-picker");
-    keys.forEach((key) => {
-      const button = node("button", "sl-picker-item");
-      button.type = "button";
-      button.appendChild(node("strong", null, key));
-      button.appendChild(node("span", null, map[key]));
-      button.addEventListener("click", () => {
-        window.open(
-          backendUrl(
-            "/api/presentation/download/" + encodeURIComponent(map[key])
-          ),
-          "_blank"
-        );
-      });
-      grid.appendChild(button);
-    });
-    modal("Descargar presentación", "", [
-      { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
-    ]);
-    const body = document.getElementById("modal-body");
-    if (body) {
-      body.innerHTML = "";
-      body.appendChild(grid);
     }
   }
 
@@ -9525,8 +9548,6 @@ if (document.readyState === "loading") {
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.addEventListener("click", () => addElement(button.dataset.slAdd));
     });
-    const generateButton = document.getElementById("sl-generate");
-    if (generateButton) generateButton.addEventListener("click", generate);
     const authorizeButton = document.getElementById("sl-authorize");
     if (authorizeButton) authorizeButton.addEventListener("click", authorize);
     const downloadButton = document.getElementById("sl-download");
@@ -9584,6 +9605,7 @@ if (document.readyState === "loading") {
       state.slideId = null;
       state.elementId = null;
       state.dirty = false;
+      state.busy = false;
       state.dragSlideId = null;
       notifyStudioDirty();
     },

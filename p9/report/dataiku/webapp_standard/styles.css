@@ -3533,6 +3533,10 @@ body.is-viewer.studio-open .page {
   gap: var(--s2);
 }
 
+.sl-grid2 .sl-grid-span {
+  grid-column: 1 / -1;
+}
+
 .sl-inspector .btn {
   width: 100%;
 }

@@ -1423,6 +1423,21 @@
 
         <main class="page">
           <section class="view view--dashboard" id="view-dashboard" hidden>
+            <div class="automation-bar" id="automation-bar" hidden>
+              <span
+                class="automation-status"
+                id="automation-status"
+                hidden
+              ></span>
+              <button
+                class="btn btn--ghost btn--pill"
+                id="btn-automation-authorize"
+                type="button"
+                hidden
+              >
+                Autorizar automatización
+              </button>
+            </div>
             <section class="report-manager" id="report-manager" hidden>
               <div class="report-manager-head">
                 <div>
@@ -1434,19 +1449,6 @@
                   </p>
                 </div>
                 <div class="carga-actions">
-                  <span
-                    class="automation-status"
-                    id="automation-status"
-                    hidden
-                  ></span>
-                  <button
-                    class="btn btn--ghost btn--pill"
-                    id="btn-automation-authorize"
-                    type="button"
-                    hidden
-                  >
-                    Autorizar automatización
-                  </button>
                   <button
                     class="btn btn--pill"
                     id="btn-execute-all"

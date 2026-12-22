@@ -69,6 +69,7 @@
   --s12: 48px;
   --s16: 64px;
   --header-h: 84px;
+  --page-max-width: 2400px;
   --radius: 0px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --t-state: 0.14s;
@@ -421,11 +422,11 @@ body:not(.is-editor) #view-slides {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  max-width: none;
-  margin: 0;
+  max-width: var(--page-max-width);
+  margin: 0 auto;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: var(--s8) max(var(--s8), calc((100% - 1440px) / 2)) var(--s16);
+  padding: var(--s8) var(--s8) var(--s16);
 }
 
 .page-description {
@@ -531,31 +532,56 @@ body:not(.is-editor) #view-slides {
   flex-wrap: wrap;
 }
 
+.automation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s3);
+  flex-wrap: wrap;
+  margin-bottom: var(--s3);
+}
+
+.automation-bar[hidden] {
+  display: none;
+}
+
 .automation-status {
   display: inline-flex;
   align-items: center;
-  padding: var(--s2) var(--s3);
-  border: 1px solid var(--rule-strong);
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  gap: var(--s2);
   color: var(--ink-mid);
-  background: var(--paper-raised);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  letter-spacing: 0.02em;
 }
 
 .automation-status[hidden] {
   display: none;
 }
 
+.automation-status::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
 .automation-status.is-authorized {
   color: var(--ok-deep);
-  border-color: var(--ok);
+}
+
+.automation-status.is-authorized::before {
+  background: var(--ok);
 }
 
 .automation-status.is-warning {
   color: var(--warn-deep);
-  border-color: var(--warn);
+}
+
+.automation-status.is-warning::before {
+  background: var(--warn);
 }
 
 .automation-meta {
@@ -2185,24 +2211,6 @@ body.deck-presenting .deck-rotate {
   grid-column: 1 / -1;
 }
 
-.envios-field--group-name input {
-  background: var(--c-azul-grisaceo-claro);
-  color: var(--c-azul-oscuro);
-  border-color: var(--c-azul-grisaceo-oscuro);
-  font-weight: 700;
-}
-
-.envios-field--group-name input:hover {
-  background: var(--c-azul-grisaceo-claro);
-  border-color: var(--c-azul-oscuro);
-}
-
-.envios-field--group-name input:focus {
-  background: var(--c-azul-grisaceo-claro);
-  color: var(--c-azul-oscuro);
-  border-color: var(--signal);
-}
-
 .envios-field input,
 .envios-field select,
 .envios-field textarea {
@@ -2239,6 +2247,23 @@ body.deck-presenting .deck-rotate {
 .envios-field textarea {
   min-height: 52px;
   resize: vertical;
+}
+
+.envios-field.envios-field--group-name input {
+  background: var(--c-azul-grisaceo-claro);
+  color: var(--c-azul-oscuro);
+  border-color: var(--c-azul-grisaceo-oscuro);
+  caret-color: var(--c-azul-oscuro);
+  font-weight: 700;
+}
+
+.envios-field.envios-field--group-name input:hover,
+.envios-field.envios-field--group-name input:focus {
+  outline: none;
+  background: color-mix(in srgb, var(--signal-wash) 45%, var(--paper-raised));
+  color: var(--ink);
+  border-color: var(--signal);
+  caret-color: var(--ink);
 }
 
 .envios-groups {

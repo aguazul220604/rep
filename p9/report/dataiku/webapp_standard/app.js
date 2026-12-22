@@ -272,9 +272,9 @@ async function loadSections() {
 }
 
 const AUTOMATION_LABELS = {
-  no_autorizada: "Automatización no autorizada",
-  autorizada: "Automatización autorizada",
-  requiere_atencion: "Automatización requiere atención",
+  no_autorizada: "Automatización desactivada · diapositivas y envíos en pausa",
+  autorizada: "Automatización activa",
+  requiere_atencion: "Automatización con pendientes por revisar",
 };
 
 async function loadAutomationStatus() {
@@ -292,15 +292,18 @@ async function loadAutomationStatus() {
 }
 
 function renderAutomation() {
+  const bar = document.getElementById("automation-bar");
   const badge = document.getElementById("automation-status");
   const button = document.getElementById("btn-automation-authorize");
-  if (!badge && !button) return;
+  if (!bar && !badge && !button) return;
   const data = state.automation;
   if (!isEditor() || !data) {
+    if (bar) bar.hidden = true;
     if (badge) badge.hidden = true;
     if (button) button.hidden = true;
     return;
   }
+  if (bar) bar.hidden = false;
   const stateId =
     data.state || (data.autorizado ? "autorizada" : "no_autorizada");
   if (badge) {

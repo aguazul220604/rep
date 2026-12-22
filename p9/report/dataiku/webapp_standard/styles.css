@@ -2156,9 +2156,13 @@ body.deck-presenting .deck-rotate {
 
 .envios-group {
   background: var(--paper-inset);
-  border: 1px solid var(--rule);
+  border: 1px solid var(--signal);
   border-radius: 0;
   padding: var(--s3);
+}
+
+.envios-group.is-invalid {
+  box-shadow: inset 3px 0 0 var(--warn);
 }
 
 .envios-group-head {
@@ -2229,6 +2233,119 @@ body.deck-presenting .deck-rotate {
   color: var(--ink-soft);
   font-family: var(--font-mono);
   font-size: var(--t-label);
+}
+
+.envios-hint--warn {
+  color: var(--warn-deep);
+}
+
+.envios-attachments {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--rule);
+}
+
+.envios-attachments-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.envios-attachment-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+}
+
+.envios-attachment-toggle,
+.envios-attachment-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s1) var(--s2);
+}
+
+.envios-attachment-toggle .envios-field-label,
+.envios-attachment-option .envios-field-label {
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: var(--t-small);
+  color: var(--ink);
+}
+
+.envios-attachment-toggle input[type="checkbox"],
+.envios-attachment-option input[type="checkbox"] {
+  grid-column: 1;
+  grid-row: 1;
+  margin: 0;
+}
+
+.envios-attachment-toggle .envios-field-label,
+.envios-attachment-option .envios-field-label {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.envios-attachment-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.envios-attachment-desc {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+}
+
+.envios-attachment-options > .envios-field {
+  padding-top: var(--s2);
+  border-top: 1px solid var(--rule-light);
+}
+
+.envios-attachments-summary {
+  margin: 0;
+  color: var(--ok-deep);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+}
+
+.envios-error {
+  margin: 0;
+  color: var(--warn-deep);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+
+.envios-badge {
+  width: fit-content;
+  margin: 0;
+  padding: var(--s1) var(--s2);
+  border: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+}
+
+.envios-badge--ok {
+  color: var(--ok-deep);
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--rule));
+  background: color-mix(in srgb, var(--ok) 12%, var(--paper-raised));
+}
+
+.envios-badge--warn {
+  color: var(--warn-deep);
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--rule));
+  background: color-mix(in srgb, var(--warn) 12%, var(--paper-raised));
 }
 
 /* -------------------------------------------------------------- Responsive */
@@ -3383,6 +3500,11 @@ body.is-viewer.studio-open .page {
   font-family: var(--font-mono);
   font-size: var(--t-label);
   color: var(--ink-mid);
+}
+
+.sl-auto-publish {
+  cursor: pointer;
+  padding: 0 4px;
 }
 
 .sl-zoom {

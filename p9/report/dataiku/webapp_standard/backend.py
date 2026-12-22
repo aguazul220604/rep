@@ -29,6 +29,14 @@ Rutas:
     GET  /api/deck/versions        -> versiones del deck (editor)
     POST /api/deck/versions        -> subir version PPT editada (editor)
     POST /api/deck/authorize       -> autorizar version (editor)
+    GET  /api/presentation         -> presentacion, config y estado (editor)
+    POST /api/presentation         -> guardar presentacion (editor)
+    GET  /api/presentation/config  -> config de publicacion automatica (editor)
+    POST /api/presentation/config  -> guardar publicacion automatica (editor)
+    POST /api/presentation/generate -> generar versiones de la presentacion (editor)
+    POST /api/presentation/authorize -> autorizar presentacion (editor)
+    GET  /api/presentation/versions -> versiones de la presentacion (editor)
+    GET  /api/presentation/download/<name> -> descargar PPT (editor)
     GET  /api/correos              -> config de envios (editor)
     POST /api/correos              -> guardar config de envios (editor)
     GET  /api/export/<tipo>        -> generar PPT/Excel (editor)
@@ -537,9 +545,20 @@ def register_api_routes(app) -> None:
             removed = previous_tags - current_tags
             if removed:
                 presentations.remove_slide_tags(removed, user=user)
+            slides_sync_error = None
+            try:
+                presentations.sync_slides_if_auto(
+                    user=str(user or "auto"),
+                    reason="dashboard_save",
+                )
+            except Exception as exc:
+                slides_sync_error = str(exc)
         except Exception as exc:
             return _handle_error(exc)
-        return jsonify({"ok": True, "dashboard": saved})
+        payload_out = {"ok": True, "dashboard": saved}
+        if slides_sync_error:
+            payload_out["slides_sync_error"] = slides_sync_error
+        return jsonify(payload_out)
 
     @app.post("/api/dashboard/charts")
     def project_dashboard_charts():
@@ -1255,22 +1274,70 @@ def register_api_routes(app) -> None:
     @app.get("/api/presentation")
     @require_editor
     def get_slides():
-        role, _ = _current_role()
+        role, user = _current_role()
+        slides_sync_error = None
         try:
+            try:
+                presentations.sync_slides_if_auto(
+                    user=str(user or "auto"), reason="open"
+                )
+            except Exception as exc:
+                slides_sync_error = str(exc)
             deck = presentations.load_slides_deck()
             estado = presentations.load_slides_estado()
             dashboard = dashboards.load_project_dashboard()
+            config = presentations.slides_deck_config(
+                str(deck.get("deck_id") or "main")
+            )
         except Exception as exc:
             return _handle_error(exc)
-        return jsonify(
-            {
-                "ok": True,
-                "role": role,
-                "deck": deck,
-                "estado": estado,
-                "dashboard": dashboard,
-            }
-        )
+        payload = {
+            "ok": True,
+            "role": role,
+            "deck": deck,
+            "estado": estado,
+            "dashboard": dashboard,
+            "config": config,
+        }
+        if slides_sync_error:
+            payload["slides_sync_error"] = slides_sync_error
+        return jsonify(payload)
+
+    @app.get("/api/presentation/config")
+    @require_editor
+    def get_slides_config():
+        try:
+            deck_id = presentations.current_slides_deck_id()
+            config = presentations.slides_deck_config(deck_id)
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, "config": config})
+
+    @app.post("/api/presentation/config")
+    @require_editor
+    def save_slides_config():
+        payload = request.get_json(silent=True) or {}
+        _, user = _current_role()
+        try:
+            deck_id = presentations.current_slides_deck_id()
+            config = presentations.save_slides_deck_config(
+                deck_id, payload, user=user
+            )
+            slides_sync_error = None
+            if config.get("auto_publicar"):
+                try:
+                    presentations.sync_slides_if_auto(
+                        user=str(user or "auto"), reason="config_enable"
+                    )
+                except Exception as exc:
+                    slides_sync_error = str(exc)
+            estado = presentations.load_slides_estado()
+        except Exception as exc:
+            return _handle_error(exc)
+        result = {"ok": True, "config": config, "estado": estado}
+        if slides_sync_error:
+            result["slides_sync_error"] = slides_sync_error
+        return jsonify(result)
 
     @app.post("/api/presentation")
     @require_editor
@@ -1279,9 +1346,28 @@ def register_api_routes(app) -> None:
         _, user = _current_role()
         try:
             saved = presentations.save_slides_deck(payload, user=user)
+            slides_sync_error = None
+            try:
+                presentations.sync_slides_if_auto(
+                    user=str(user or "auto"), reason="slides_save"
+                )
+            except Exception as exc:
+                slides_sync_error = str(exc)
+            estado = presentations.load_slides_estado()
+            config = presentations.slides_deck_config(
+                str(saved.get("deck_id") or "main")
+            )
         except Exception as exc:
             return _handle_error(exc)
-        return jsonify({"ok": True, "deck": saved})
+        result = {
+            "ok": True,
+            "deck": saved,
+            "estado": estado,
+            "config": config,
+        }
+        if slides_sync_error:
+            result["slides_sync_error"] = slides_sync_error
+        return jsonify(result)
 
     @app.post("/api/presentation/generate")
     @require_editor
@@ -1347,37 +1433,52 @@ def register_api_routes(app) -> None:
     @app.get("/api/correos")
     @require_editor
     def get_correos():
+        slides_sync_error = None
         try:
+            _, user = _current_role()
+            try:
+                presentations.sync_slides_if_auto(
+                    user=str(user or "auto"), reason="envios_open"
+                )
+            except Exception as exc:
+                slides_sync_error = str(exc)
             slides_estado = presentations.load_slides_estado()
             autorizados = slides_estado.get("versiones_autorizadas") or {}
             tags = [
                 tag for tag in autorizados.keys() if tag != "general"
             ]
+            deck_id = presentations.current_slides_deck_id()
+            presentacion_config = presentations.slides_deck_config(deck_id)
             correos = deliveries.load_correos()
             catalogo = _audiences_catalog()
             seleccion = (
                 (correos.get("global") or {}).get("canal_correo") or ""
             )
             canal = deliveries.mail_channel_status(seleccion)
-            return jsonify(
-                {
-                    "ok": True,
-                    "correos": correos,
-                    "secciones": panel.load_sections(),
-                    "scenarios": deliveries.list_scenarios(),
-                    "artefactos": deliveries.artifact_labels(),
-                    "estado": slides_estado,
-                    "autorizados": autorizados,
-                    "tags": sorted(tags),
-                    "catalogo": catalogo["catalogo"],
-                    "uso": catalogo["uso"],
-                    "ultimas_ejecuciones": deliveries.recent_activity(limit=10),
-                    "canales_correo": canal["canales"],
-                    "canal_correo_override": canal["override"],
-                    "canal_correo_resuelto": canal["resuelto"],
-                    "canal_correo_error": canal["error"],
-                }
-            )
+            viewer = deliveries.viewer_url_status()
+            result = {
+                "ok": True,
+                "correos": correos,
+                "viewer_url": viewer["url"],
+                "viewer_url_error": viewer["error"],
+                "secciones": panel.load_sections(),
+                "scenarios": deliveries.list_scenarios(),
+                "artefactos": deliveries.artifact_labels(),
+                "estado": slides_estado,
+                "autorizados": autorizados,
+                "tags": sorted(tags),
+                "presentacion_config": presentacion_config,
+                "catalogo": catalogo["catalogo"],
+                "uso": catalogo["uso"],
+                "ultimas_ejecuciones": deliveries.recent_activity(limit=10),
+                "canales_correo": canal["canales"],
+                "canal_correo_override": canal["override"],
+                "canal_correo_resuelto": canal["resuelto"],
+                "canal_correo_error": canal["error"],
+            }
+            if slides_sync_error:
+                result["slides_sync_error"] = slides_sync_error
+            return jsonify(result)
         except Exception as exc:
             return _handle_error(exc)
 
@@ -1397,7 +1498,12 @@ def register_api_routes(app) -> None:
     def export_artifact(tipo):
         rid = request.args.get("rid") or None
         tag = request.args.get("tag") or None
+        _, user = _current_role()
         try:
+            if tipo in ("ppt_general", "ppt_tag"):
+                presentations.sync_slides_if_auto(
+                    user=str(user or "auto"), reason="export"
+                )
             if tipo == "ppt_general":
                 estado = presentations.load_slides_estado()
                 versions = estado.get("versiones_autorizadas") or {}

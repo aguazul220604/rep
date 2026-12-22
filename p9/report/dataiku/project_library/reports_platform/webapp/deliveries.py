@@ -8,6 +8,7 @@ import os
 import re
 from html import escape
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
 from .. import config, storage
 from . import presentations
@@ -165,11 +166,26 @@ def _as_artifacts(value: Any) -> List[str]:
     return result
 
 
+def viewer_url_status() -> Dict[str, str]:
+    url = _text(getattr(config, "VIEWER_URL", ""))
+    if not url:
+        return {
+            "url": "",
+            "error": "El enlace al visor no está configurado en el backend (VIEWER_URL).",
+        }
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return {
+            "url": "",
+            "error": "VIEWER_URL debe ser una URL absoluta http(s) válida.",
+        }
+    return {"url": url, "error": ""}
+
+
 def _default_global() -> Dict[str, Any]:
     return {
         "remitente": "",
         "canal_correo": "",
-        "link_viewer": "",
         "updated_by": None,
         "updated_at": None,
     }
@@ -214,7 +230,6 @@ def _normalize_global(raw: Any) -> Dict[str, Any]:
     normalized = _default_global()
     normalized["remitente"] = _text(source.get("remitente"))
     normalized["canal_correo"] = _text(source.get("canal_correo"))
-    normalized["link_viewer"] = _text(source.get("link_viewer"))
     normalized["updated_by"] = source.get("updated_by")
     normalized["updated_at"] = source.get("updated_at")
     return normalized
@@ -239,8 +254,6 @@ def _normalize_group(
     if legacy_ppt_seccion and audiencia == "general" and seccion != "consolidado":
         audiencia = seccion
     adjuntos = _as_artifacts(raw_adjuntos)
-    if not adjuntos:
-        adjuntos = ["excel_consolidado"]
     group_id = _text(source.get("id")) or "g{}".format(index + 1)
     base_id = group_id
     suffix = 2
@@ -502,6 +515,13 @@ def _mimetype(filename: str) -> str:
     return MIME_TYPES.get(extension, "application/octet-stream")
 
 
+def _group_uses_ppt(group: Dict[str, Any]) -> bool:
+    return any(
+        tipo in ("ppt_general", "ppt_tag")
+        for tipo in (group.get("adjuntos") or [])
+    )
+
+
 def _authorized_slides(folder=None) -> Dict[str, str]:
     estado = presentations.load_slides_estado(folder=folder)
     if estado.get("desactualizado"):
@@ -599,7 +619,7 @@ def _artifact_bytes(
     raise DeliveryValidationError("Artefacto desconocido: {}".format(tipo))
 
 
-def _body(glob: Dict[str, Any], group: Dict[str, Any], attachments: List[str]) -> str:
+def _body(viewer_url: str, group: Dict[str, Any], attachments: List[str]) -> str:
     greeting = group.get("nombre") or DEFAULT_SUBJECT
     parts = [
         "<p>{}</p>".format(escape(str(greeting))),
@@ -618,11 +638,10 @@ def _body(glob: Dict[str, Any], group: Dict[str, Any], attachments: List[str]) -
             ),
         ]
     )
-    link = glob.get("link_viewer")
-    if group.get("link_viewer") and link:
+    if group.get("link_viewer") and viewer_url:
         parts.append(
             '<p><a href="{0}">Ver el reporte en el panel</a></p>'.format(
-                escape(str(link), quote=True)
+                escape(str(viewer_url), quote=True)
             )
         )
     return "<html><body>{}</body></html>".format("".join(parts))
@@ -772,6 +791,7 @@ def send(
         else load_correos(folder=folder)
     )
     glob = data.get("global") or {}
+    viewer_url = viewer_url_status()["url"]
     groups = _select_groups(data, scenario, grupo_id)
     folder_obj = storage.get_folder(folder=folder)
     if not groups:
@@ -789,6 +809,16 @@ def send(
             "message": "sin_destinatarios",
         }
 
+    sync_error = None
+    if any(_group_uses_ppt(group) for group in groups):
+        try:
+            presentations.sync_slides_if_auto(
+                user=user or "scenario_auto",
+                reason="send",
+                folder=folder,
+            )
+        except Exception as exc:  # noqa: BLE001
+            sync_error = str(exc)
     deck = None
     results: List[Dict[str, Any]] = []
     for group in groups:
@@ -805,6 +835,28 @@ def send(
                 user=user,
                 detail="sin_destinatarios",
                 grupo=label,
+            )
+            continue
+        if sync_error and _group_uses_ppt(group):
+            motivo = "No se pudo preparar la presentación automática: {}".format(
+                sync_error
+            )
+            results.append(
+                {
+                    "grupo": label,
+                    "status": "error",
+                    "motivo": motivo,
+                    "omitidos": [{"tipo": "ppt", "motivo": motivo}],
+                    "audiencia": group.get("audiencia"),
+                }
+            )
+            storage.append_audit(
+                folder_obj,
+                AUDIT_PATH,
+                "send_error",
+                user=user,
+                grupo=label,
+                detail=motivo,
             )
             continue
 
@@ -889,7 +941,7 @@ def send(
             "to": destinations["to"],
             "cc": destinations["cc"],
             "asunto": group.get("asunto") or DEFAULT_SUBJECT,
-            "body": _body(glob, group, [item[0] for item in attachments]),
+            "body": _body(viewer_url, group, [item[0] for item in attachments]),
             "attachments": attachments,
         }
         try:

@@ -717,6 +717,10 @@ def slides_estado_path() -> str:
     return config.SLIDES_ESTADO_POINTER
 
 
+def slides_config_path() -> str:
+    return config.SLIDES_CONFIG_POINTER
+
+
 def slides_version_path(name: str) -> str:
     return "{}/{}".format(config.SLIDES_VERSIONS_DIR, os.path.basename(str(name)))
 
@@ -744,7 +748,92 @@ def default_slides_estado() -> Dict[str, Any]:
         "authorized_by": None,
         "authorized_at": None,
         "desactualizado": False,
+        "auto_reason": None,
     }
+
+
+def _normalize_slides_deck_config(value: Any) -> Dict[str, Any]:
+    item = value if isinstance(value, dict) else {}
+    auto = item.get("auto_publicar")
+    if not isinstance(auto, bool):
+        auto = bool(config.SLIDES_AUTO_PUBLISH_DEFAULT)
+    return {
+        "auto_publicar": auto,
+        "updated_by": item.get("updated_by"),
+        "updated_at": item.get("updated_at"),
+    }
+
+
+def load_slides_config(folder=None) -> Dict[str, Any]:
+    folder_obj = storage.get_folder(folder=folder)
+    raw = storage.read_json(folder_obj, slides_config_path())
+    result: Dict[str, Any] = {
+        "version": config.SLIDES_CONFIG_VERSION,
+        "decks": {},
+    }
+    if not isinstance(raw, dict):
+        return result
+    decks = raw.get("decks")
+    if not isinstance(decks, dict):
+        return result
+    for deck_id, value in decks.items():
+        clean = str(deck_id or "").strip()
+        if not clean or not isinstance(value, dict):
+            continue
+        result["decks"][clean] = _normalize_slides_deck_config(value)
+    return result
+
+
+def slides_deck_config(
+    deck_id: str = "main", folder=None
+) -> Dict[str, Any]:
+    clean = str(deck_id or "main").strip() or "main"
+    data = load_slides_config(folder=folder)
+    entry = _normalize_slides_deck_config(data["decks"].get(clean))
+    result = {"deck_id": clean}
+    result.update(entry)
+    return result
+
+
+def current_slides_deck_id(folder=None) -> str:
+    deck = load_slides_deck(folder=folder)
+    return str(deck.get("deck_id") or "main").strip() or "main"
+
+
+def save_slides_deck_config(
+    deck_id: str,
+    payload: Any,
+    user: Optional[str] = None,
+    folder=None,
+) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise PresentationValidationError(
+            "La configuración de la presentación debe ser un objeto."
+        )
+    auto = payload.get("auto_publicar")
+    if not isinstance(auto, bool):
+        raise PresentationValidationError(
+            "'auto_publicar' debe ser verdadero o falso."
+        )
+    clean = str(deck_id or "main").strip() or "main"
+    folder_obj = storage.get_folder(folder=folder)
+    with storage.LOCK:
+        data = load_slides_config(folder=folder)
+        data["version"] = config.SLIDES_CONFIG_VERSION
+        data["decks"][clean] = {
+            "auto_publicar": auto,
+            "updated_by": user,
+            "updated_at": storage.now(),
+        }
+        storage.write_json(folder_obj, slides_config_path(), data)
+    storage.append_audit(
+        folder_obj,
+        SLIDES_AUDIT_PATH,
+        "slides_config",
+        user=user,
+        detail="{}:auto_publicar={}".format(clean, "true" if auto else "false"),
+    )
+    return slides_deck_config(clean, folder=folder)
 
 
 def _slides_widget_map(folder=None) -> Dict[str, Dict[str, Any]]:
@@ -1238,6 +1327,7 @@ def generate_slides(user: Optional[str] = None, folder=None) -> Dict[str, Any]:
             "authorized_by": None,
             "authorized_at": None,
             "desactualizado": False,
+            "auto_reason": None,
         }
     )
     save_slides_estado(estado, folder=folder)
@@ -1272,6 +1362,7 @@ def authorize_slides(user: Optional[str] = None, folder=None) -> Dict[str, Any]:
             "version_autorizada": versions.get("general"),
             "authorized_by": user,
             "authorized_at": storage.now(),
+            "auto_reason": None,
         }
     )
     save_slides_estado(estado, folder=folder)
@@ -1284,6 +1375,150 @@ def authorize_slides(user: Optional[str] = None, folder=None) -> Dict[str, Any]:
     )
     return estado
 
+
+def _auto_slides_actor(user: Optional[str]) -> str:
+    clean = str(user or "").strip()
+    return "auto:{}".format(clean) if clean else "auto"
+
+
+def _ensure_slides_datasets_ready(
+    deck: Dict[str, Any], folder=None
+) -> None:
+    for rid in _slides_dataset_ids(deck, folder=folder):
+        try:
+            analytics.terminal_version(rid, folder=folder)
+        except Exception as exc:
+            raise PresentationValidationError(
+                "El reporte {} no tiene datos listos para generar la "
+                "presentación.".format(rid)
+            ) from exc
+
+
+def sync_slides_if_auto(
+    user: Optional[str] = None,
+    reason: str = "",
+    folder=None,
+) -> Dict[str, Any]:
+    """Genera y autoriza la presentación si el deck tiene publicación automática."""
+    folder_obj = storage.get_folder(folder=folder)
+    with storage.LOCK:
+        deck = load_slides_deck(folder=folder)
+        deck_id = str(deck.get("deck_id") or "main").strip() or "main"
+        conf = slides_deck_config(deck_id, folder=folder)
+        if not conf.get("auto_publicar"):
+            return {"action": "disabled", "deck_id": deck_id}
+        if not (deck.get("slides") or []):
+            return {
+                "action": "no_slides",
+                "deck_id": deck_id,
+                "estado": load_slides_estado(folder=folder),
+            }
+        try:
+            _ensure_slides_datasets_ready(deck, folder=folder)
+            normalized = validate_slides_deck(deck, folder=folder)
+            current_hash = slides_source_hash(normalized, folder=folder)
+            estado = load_slides_estado(folder=folder)
+            authorized = (
+                estado.get("versiones_autorizadas")
+                if isinstance(estado.get("versiones_autorizadas"), dict)
+                else {}
+            )
+            labels = {"general"} | set(
+                slides_tags(normalized, folder=folder)
+            )
+            current = (
+                estado.get("hash") == current_hash
+                and not estado.get("desactualizado")
+                and bool(authorized)
+                and all(
+                    authorized.get(label)
+                    and storage.exists(
+                        folder_obj,
+                        slides_version_path(authorized[label]),
+                    )
+                    for label in labels
+                )
+            )
+            if current:
+                return {
+                    "action": "noop",
+                    "deck_id": deck_id,
+                    "estado": estado,
+                }
+            general = build_slides_pptx(
+                normalized, tags=None, folder=folder
+            )
+            general_name = _save_slides_version(
+                general, "general", folder=folder
+            )
+            versions: Dict[str, str] = {"general": general_name}
+            sizes: Dict[str, int] = {"general": len(general)}
+            for tag in sorted(labels - {"general"}):
+                data = build_slides_pptx(
+                    normalized, tags={tag}, folder=folder
+                )
+                versions[tag] = _save_slides_version(
+                    data, tag, folder=folder
+                )
+                sizes[tag] = len(data)
+            stamp = storage.now()
+            actor = _auto_slides_actor(user)
+            estado = load_slides_estado(folder=folder)
+            estado.update(
+                {
+                    "estado": "autorizado",
+                    "version_actual": general_name,
+                    "versiones": dict(versions),
+                    "version_autorizada": general_name,
+                    "versiones_autorizadas": dict(versions),
+                    "hash": current_hash,
+                    "generated_at": stamp,
+                    "authorized_by": actor,
+                    "authorized_at": stamp,
+                    "desactualizado": False,
+                    "auto_reason": reason or None,
+                }
+            )
+            save_slides_estado(estado, folder=folder)
+            storage.append_audit(
+                folder_obj,
+                SLIDES_AUDIT_PATH,
+                "slides_auto_generate",
+                user=user or "auto",
+                detail=general_name,
+                reason=reason or "",
+            )
+            storage.append_audit(
+                folder_obj,
+                SLIDES_AUDIT_PATH,
+                "slides_auto_authorize",
+                user=user or "auto",
+                detail=",".join(sorted(versions.keys())),
+                reason=reason or "",
+            )
+            return {
+                "action": "generated",
+                "deck_id": deck_id,
+                "estado": estado,
+                "versiones": versions,
+                "sizes": sizes,
+            }
+        except Exception as exc:
+            storage.append_audit(
+                folder_obj,
+                SLIDES_AUDIT_PATH,
+                "slides_auto_error",
+                user=user or "auto",
+                detail=str(exc),
+                reason=reason or "",
+            )
+            if isinstance(exc, PresentationValidationError):
+                raise
+            raise PresentationValidationError(
+                "No se pudo generar la presentación automática: {}".format(
+                    exc
+                )
+            ) from exc
 
 
 DEFAULT_FONT = "Segoe UI"

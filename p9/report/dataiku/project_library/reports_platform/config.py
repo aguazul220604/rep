@@ -15,13 +15,17 @@ from typing import Any, Dict, List
 PANEL_FOLDER_ID = "panel_flujos"
 PANEL_SECTIONS_POINTER = "/panel_secciones.json"
 CORREOS_POINTER = "/correos.json"
+VIEWER_URL = ""
 CALCULADOS_POINTER = "/campos_calculados.json"
 PROJECT_DASHBOARD_POINTER = "/dashboard.json"
 SLIDES_DIR = "/slides"
 SLIDES_DECK_POINTER = "/slides/deck.json"
 SLIDES_ESTADO_POINTER = "/slides/estado.json"
+SLIDES_CONFIG_POINTER = "/slides/config.json"
 SLIDES_VERSIONS_DIR = "/slides/versiones"
 SLIDES_VERSION = 3
+SLIDES_CONFIG_VERSION = 1
+SLIDES_AUTO_PUBLISH_DEFAULT = False
 PRESENTACION_DIR = "/presentacion"
 PRESENTACION_ASSETS = "/presentacion/assets"
 PRESENTACION_VERSIONS = "/presentacion/versiones"

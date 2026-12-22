@@ -59,9 +59,13 @@ const enviosState = {
   artefactos: {},
   estado: {},
   autorizados: {},
+  presentacionConfig: {},
+  presentacionSyncError: "",
   catalogo: [],
   ultimas: [],
   canalCorreo: {canales: null, override: "", resuelto: "", error: ""},
+  viewerUrl: "",
+  viewerUrlError: "",
   dirty: false,
   saving: false,
   sending: false,
@@ -6002,13 +6006,111 @@ function enviosPptAudienceTags(group) {
   return tags;
 }
 
+function enviosPptSelection(group) {
+  const adjuntos = (group && group.adjuntos) || [];
+  if (adjuntos.includes("ppt_general")) {
+    return {enabled: true, mode: "general", tag: "general"};
+  }
+  if (adjuntos.includes("ppt_tag")) {
+    const raw = String((group && group.audiencia) || "general").trim();
+    const tag = raw || "general";
+    if (tag === "general") {
+      return {enabled: true, mode: "general", tag: "general"};
+    }
+    return {enabled: true, mode: "tag", tag};
+  }
+  return {enabled: false, mode: "", tag: ""};
+}
+
+function enviosSetAttachments(group, mutate) {
+  const selected = new Set(group.adjuntos || []);
+  mutate(selected);
+  const allowed = [
+    "ppt_general",
+    "ppt_tag",
+    "excel_seccion",
+    "excel_consolidado",
+  ];
+  group.adjuntos = allowed.filter((key) => selected.has(key));
+}
+
+function enviosSetPpt(group, value) {
+  enviosSetAttachments(group, (selected) => {
+    selected.delete("ppt_general");
+    selected.delete("ppt_tag");
+    if (value === "general") {
+      selected.add("ppt_general");
+      group.audiencia = "general";
+    } else if (String(value).indexOf("ppt_tag:") === 0) {
+      const tag = String(value).slice("ppt_tag:".length).trim() || "general";
+      if (tag === "general") {
+        selected.add("ppt_general");
+        group.audiencia = "general";
+      } else {
+        selected.add("ppt_tag");
+        group.audiencia = tag;
+      }
+    } else {
+      group.audiencia = "general";
+    }
+  });
+}
+
+function enviosSetAttachment(group, key, enabled) {
+  enviosSetAttachments(group, (selected) => {
+    if (enabled) selected.add(key);
+    else selected.delete(key);
+  });
+}
+
+function enviosGroupHasAttachments(group) {
+  const adjuntos = (group && group.adjuntos) || [];
+  return adjuntos.some(
+    (tipo) =>
+      tipo === "ppt_general" ||
+      tipo === "ppt_tag" ||
+      tipo === "excel_seccion" ||
+      tipo === "excel_consolidado"
+  );
+}
+
+function enviosGroupValidationError(group) {
+  if (!enviosGroupHasAttachments(group)) {
+    const label = (group && (group.nombre || group.id)) || "Grupo";
+    return `El grupo '${label}' no tiene adjuntos seleccionados.`;
+  }
+  return "";
+}
+
+function enviosSectionLabel(seccionId) {
+  const found = (enviosState.secciones || []).find(
+    (item) => item.seccion_id === seccionId
+  );
+  return (found && (found.nombre || found.seccion_id)) || seccionId || "reporte";
+}
+
+function enviosAttachmentLabels(group) {
+  const labels = [];
+  const ppt = enviosPptSelection(group);
+  if (ppt.enabled) {
+    labels.push(
+      ppt.mode === "general" ? "PPT general" : `PPT ${ppt.tag}`
+    );
+  }
+  const adjuntos = (group && group.adjuntos) || [];
+  if (adjuntos.includes("excel_seccion")) {
+    labels.push(
+      `Excel por reporte (${enviosSectionLabel(group.seccion_id)})`
+    );
+  }
+  if (adjuntos.includes("excel_consolidado")) {
+    labels.push("Excel consolidado");
+  }
+  return labels;
+}
+
 function enviosAdjuntosLabel(group) {
-  return (group.adjuntos || [])
-    .map((tipo) => {
-      if (tipo === "ppt_tag") return `PPT ${group.audiencia || "general"}`;
-      return (enviosState.artefactos && enviosState.artefactos[tipo]) || tipo;
-    })
-    .join(", ");
+  return enviosAttachmentLabels(group).join(", ");
 }
 
 async function openEnvios() {
@@ -6022,6 +6124,8 @@ async function openEnvios() {
   enviosState.artefactos = data.artefactos || {};
   enviosState.estado = data.estado || {};
   enviosState.autorizados = data.autorizados || {};
+  enviosState.presentacionConfig = data.presentacion_config || {};
+  enviosState.presentacionSyncError = data.slides_sync_error || "";
   enviosState.catalogo = data.catalogo || [];
   enviosState.ultimas = data.ultimas_ejecuciones || [];
   enviosState.canalCorreo = {
@@ -6032,10 +6136,15 @@ async function openEnvios() {
     resuelto: data.canal_correo_resuelto || "",
     error: data.canal_correo_error || "",
   };
+  enviosState.viewerUrl = data.viewer_url || "";
+  enviosState.viewerUrlError = data.viewer_url_error || "";
   enviosState.dirty = false;
   enviosState.saving = false;
   enviosState.sending = false;
   renderEnvios();
+  if (enviosState.presentacionSyncError) {
+    showError(enviosState.presentacionSyncError);
+  }
 }
 
 function enviosMarkDirty() {
@@ -6052,14 +6161,26 @@ function enviosSetStatus() {
   const keys = Object.keys(autorizados);
   const canal = enviosState.canalCorreo || {};
   const parts = [];
+  const autoPublish = Boolean(
+    (enviosState.presentacionConfig || {}).auto_publicar
+  );
   if (enviosState.dirty) parts.push("Cambios sin guardar");
+  if (autoPublish) parts.push("Publicación automática activa");
   if (keys.length) {
     parts.push(`PPT autorizado: ${keys.join(", ")}`);
   } else {
     parts.push("Sin PPT autorizado");
   }
-  if (estado.desactualizado) parts.push("Presentación desactualizada");
+  if (estado.desactualizado) {
+    parts.push(
+      autoPublish ? "Se regenerará al enviar" : "Presentación desactualizada"
+    );
+  }
+  if (enviosState.presentacionSyncError) {
+    parts.push("Error al generar presentación automática");
+  }
   if (canal.error) parts.push("Canal de correo DSS pendiente");
+  if (enviosState.viewerUrlError) parts.push("Enlace al visor no configurado");
   if (enviosState.ultimas && enviosState.ultimas.length) {
     const last = enviosState.ultimas[0] || {};
     const stamp = last.ts ? String(last.ts) : "";
@@ -6233,13 +6354,11 @@ function renderEnviosGlobal() {
     }
   }
 
-  const link = enviosField("Enlace al visor", "url", glob.link_viewer);
-  link.input.disabled = !editor;
-  link.input.addEventListener("input", () => {
-    glob.link_viewer = link.input.value.trim();
-    enviosMarkDirty();
-  });
-  container.appendChild(link.wrapper);
+  if (enviosState.viewerUrlError) {
+    container.appendChild(
+      el("p", "envios-hint envios-hint--warn", enviosState.viewerUrlError)
+    );
+  }
 }
 
 function renderEnviosGroups() {
@@ -6282,8 +6401,17 @@ function renderEnviosGroup(group, index, editor) {
   });
   flags.appendChild(active.wrapper);
 
-  const linkFlag = enviosField("Incluir link", "checkbox", group.link_viewer);
-  linkFlag.input.disabled = !editor;
+  const hasViewerUrl = Boolean(enviosState.viewerUrl);
+  const linkFlag = enviosField(
+    "Incluir enlace al visor",
+    "checkbox",
+    Boolean(group.link_viewer) && hasViewerUrl
+  );
+  linkFlag.input.disabled = !editor || !hasViewerUrl;
+  linkFlag.input.title = hasViewerUrl
+    ? "Agrega el enlace configurado del visor al cuerpo del correo."
+    : enviosState.viewerUrlError ||
+      "El enlace al visor no está configurado en el backend.";
   linkFlag.input.addEventListener("change", () => {
     group.link_viewer = linkFlag.input.checked;
     enviosMarkDirty();
@@ -6322,9 +6450,6 @@ function renderEnviosGroup(group, index, editor) {
   });
   grid.appendChild(scenario.wrapper);
 
-  const audienciaTag = group.audiencia || "general";
-  if (group.audiencia !== audienciaTag) group.audiencia = audienciaTag;
-
   const subject = enviosField("Asunto", "text", group.asunto);
   subject.input.disabled = !editor;
   subject.input.addEventListener("input", () => {
@@ -6357,57 +6482,6 @@ function renderEnviosGroup(group, index, editor) {
   });
 
   const adjuntos = group.adjuntos || [];
-  let pptValue = "";
-  if (adjuntos.includes("ppt_general")) pptValue = "ppt_general";
-  else if (adjuntos.includes("ppt_tag")) {
-    pptValue =
-      audienciaTag === "general" ? "ppt_general" : `ppt_tag:${audienciaTag}`;
-  }
-  const pptOptions = [
-    { value: "", label: "(ninguno)" },
-    { value: "ppt_general", label: "PPT general" },
-  ].concat(
-    enviosPptAudienceTags(group).map((tag) => ({
-      value: `ppt_tag:${tag}`,
-      label: `PPT ${tag}`,
-    }))
-  );
-  const ppt = enviosSelect("PPT", pptOptions, pptValue);
-  ppt.select.disabled = !editor;
-  ppt.select.addEventListener("change", () => {
-    const value = ppt.select.value;
-    const selected = new Set(group.adjuntos || []);
-    selected.delete("ppt_general");
-    selected.delete("ppt_tag");
-    if (value === "ppt_general") {
-      selected.add("ppt_general");
-      group.audiencia = "general";
-    } else if (value.indexOf("ppt_tag:") === 0) {
-      selected.add("ppt_tag");
-      group.audiencia = value.slice("ppt_tag:".length) || "general";
-    } else {
-      group.audiencia = "general";
-    }
-    group.adjuntos = Array.from(selected);
-    enviosMarkDirty();
-    renderEnviosGroups();
-  });
-  grid.appendChild(ppt.wrapper);
-
-  if (pptValue) {
-    const versionTag = pptValue === "ppt_general" ? "general" : audienciaTag;
-    const authorized = enviosState.autorizados[versionTag];
-    grid.appendChild(
-      el(
-        "p",
-        "envios-hint",
-        authorized
-          ? `Versión autorizada (${versionTag}): ${authorized}`
-          : `Sin versión autorizada para '${versionTag}'.`
-      )
-    );
-  }
-
   const sectionOptions = enviosState.secciones.map((item) => ({
     value: item.seccion_id,
     label: item.nombre || item.seccion_id,
@@ -6415,49 +6489,168 @@ function renderEnviosGroup(group, index, editor) {
   if (!sectionOptions.length) {
     sectionOptions.push({ value: "", label: "Sin reportes" });
   }
-  const currentSection =
-    group.seccion_id && group.seccion_id !== "consolidado"
-      ? group.seccion_id
-      : sectionOptions[0].value;
-  if (group.seccion_id !== currentSection) {
-    group.seccion_id = currentSection;
-  }
-  const section = enviosSelect(
-    "Reporte Excel",
-    sectionOptions,
-    currentSection
-  );
-  section.select.disabled = !editor;
-  section.select.addEventListener("change", () => {
-    group.seccion_id = section.select.value;
-    enviosMarkDirty();
-  });
-  grid.appendChild(section.wrapper);
+  const hasSections = enviosState.secciones.length > 0;
 
-  const excel = el("div", "envios-field envios-field--wide");
-  excel.appendChild(el("span", "envios-field-label", "Excel"));
-  const excelList = el("div", "envios-artifacts");
-  [
-    ["excel_seccion", "Excel por reporte"],
-    ["excel_consolidado", "Excel consolidado"],
-  ].forEach(([key, label]) => {
-    const option = enviosField(
-      label,
-      "checkbox",
-      (group.adjuntos || []).includes(key)
-    );
-    option.input.disabled = !editor;
-    option.input.addEventListener("change", () => {
-      const selected = new Set(group.adjuntos || []);
-      if (option.input.checked) selected.add(key);
-      else selected.delete(key);
-      group.adjuntos = Array.from(selected);
-      enviosMarkDirty();
-    });
-    excelList.appendChild(option.wrapper);
+  const attachments = el("div", "envios-attachments envios-field--wide");
+  const attHead = el("div", "envios-attachments-head");
+  attHead.appendChild(el("span", "envios-field-label", "Adjuntos"));
+  attachments.appendChild(attHead);
+
+  const ppt = enviosPptSelection(group);
+  const pptCard = el("div", "envios-attachment-group");
+  const pptToggle = enviosField(
+    "Incluir presentación (PPT)",
+    "checkbox",
+    ppt.enabled
+  );
+  pptToggle.wrapper.classList.add("envios-attachment-toggle");
+  pptToggle.input.disabled = !editor;
+  pptToggle.input.addEventListener("change", () => {
+    enviosSetPpt(group, pptToggle.input.checked ? "general" : "");
+    enviosMarkDirty();
+    renderEnviosGroups();
   });
-  excel.appendChild(excelList);
-  grid.appendChild(excel);
+  pptCard.appendChild(pptToggle.wrapper);
+
+  if (ppt.enabled) {
+    const pptOptions = [
+      {value: "general", label: "PPT general"},
+    ].concat(
+      enviosPptAudienceTags(group).map((tag) => ({
+        value: `ppt_tag:${tag}`,
+        label: `PPT ${tag}`,
+      }))
+    );
+    const currentPpt =
+      ppt.mode === "general" ? "general" : `ppt_tag:${ppt.tag}`;
+    const variant = enviosSelect("Variante", pptOptions, currentPpt);
+    variant.select.disabled = !editor;
+    variant.select.addEventListener("change", () => {
+      enviosSetPpt(group, variant.select.value);
+      enviosMarkDirty();
+      renderEnviosGroups();
+    });
+    pptCard.appendChild(variant.wrapper);
+
+    const versionTag = ppt.mode === "general" ? "general" : ppt.tag;
+    const authorized = enviosState.autorizados[versionTag];
+    pptCard.appendChild(
+      el(
+        "p",
+        authorized
+          ? "envios-badge envios-badge--ok"
+          : "envios-badge envios-badge--warn",
+        authorized
+          ? `Versión autorizada: ${authorized}`
+          : `Sin versión autorizada para '${versionTag}'.`
+      )
+    );
+  }
+  attachments.appendChild(pptCard);
+
+  const excelCard = el("div", "envios-attachment-group");
+  excelCard.appendChild(el("span", "envios-field-label", "Excel"));
+  const excelOptions = el("div", "envios-attachment-options");
+
+  const excelConsolidado = enviosField(
+    "Excel consolidado",
+    "checkbox",
+    adjuntos.includes("excel_consolidado")
+  );
+  excelConsolidado.wrapper.classList.add("envios-attachment-option");
+  excelConsolidado.input.disabled = !editor;
+  excelConsolidado.input.addEventListener("change", () => {
+    enviosSetAttachment(
+      group,
+      "excel_consolidado",
+      excelConsolidado.input.checked
+    );
+    enviosMarkDirty();
+    renderEnviosGroups();
+  });
+  excelConsolidado.wrapper.appendChild(
+    el("span", "envios-attachment-desc", "Un libro con todos los reportes.")
+  );
+  excelOptions.appendChild(excelConsolidado.wrapper);
+
+  const excelSeccion = enviosField(
+    "Excel por reporte",
+    "checkbox",
+    adjuntos.includes("excel_seccion")
+  );
+  excelSeccion.wrapper.classList.add("envios-attachment-option");
+  excelSeccion.input.disabled = !editor || !hasSections;
+  excelSeccion.input.addEventListener("change", () => {
+    enviosSetAttachment(
+      group,
+      "excel_seccion",
+      excelSeccion.input.checked
+    );
+    if (excelSeccion.input.checked) {
+      const firstSection = sectionOptions[0].value;
+      if (!group.seccion_id || group.seccion_id === "consolidado") {
+        group.seccion_id = firstSection;
+      }
+    }
+    enviosMarkDirty();
+    renderEnviosGroups();
+  });
+  excelSeccion.wrapper.appendChild(
+    el(
+      "span",
+      "envios-attachment-desc",
+      hasSections
+        ? "Solo el reporte seleccionado."
+        : "No hay reportes disponibles."
+    )
+  );
+  excelOptions.appendChild(excelSeccion.wrapper);
+
+  if (adjuntos.includes("excel_seccion")) {
+    const currentSection =
+      group.seccion_id && group.seccion_id !== "consolidado"
+        ? group.seccion_id
+        : sectionOptions[0].value;
+    if (group.seccion_id !== currentSection) {
+      group.seccion_id = currentSection;
+    }
+    const section = enviosSelect(
+      "Reporte para Excel por reporte",
+      sectionOptions,
+      currentSection
+    );
+    section.select.disabled = !editor || !hasSections;
+    section.select.addEventListener("change", () => {
+      group.seccion_id = section.select.value;
+      enviosMarkDirty();
+      renderEnviosGroups();
+    });
+    excelOptions.appendChild(section.wrapper);
+  }
+  excelCard.appendChild(excelOptions);
+  attachments.appendChild(excelCard);
+
+  const attachmentLabels = enviosAttachmentLabels(group);
+  attachments.appendChild(
+    el(
+      "p",
+      attachmentLabels.length
+        ? "envios-attachments-summary"
+        : "envios-error",
+      attachmentLabels.length
+        ? `Se adjuntará: ${attachmentLabels.join(" · ")}`
+        : "Selecciona al menos un adjunto."
+    )
+  );
+  attachments.appendChild(
+    el(
+      "p",
+      "envios-hint",
+      "Máximo 20 MB por grupo; si se excede no se envía."
+    )
+  );
+  grid.appendChild(attachments);
+  card.classList.toggle("is-invalid", !attachmentLabels.length);
 
   card.appendChild(grid);
 
@@ -6515,6 +6708,13 @@ function enviosBusy(busy) {
 
 async function saveEnvios(silent) {
   if (!isEditor() || !enviosState.correos || enviosState.saving) return false;
+  const invalid = (enviosState.correos.grupos || [])
+    .map(enviosGroupValidationError)
+    .find(Boolean);
+  if (invalid) {
+    showError(invalid);
+    return false;
+  }
   enviosBusy(true);
   try {
     const data = await api("/api/correos", {
@@ -6607,6 +6807,13 @@ async function doSendEnvios(scope) {
     try {
       const refreshed = await api("/api/correos");
       enviosState.ultimas = refreshed.ultimas_ejecuciones || enviosState.ultimas;
+      enviosState.estado = refreshed.estado || enviosState.estado;
+      enviosState.autorizados =
+        refreshed.autorizados || enviosState.autorizados;
+      enviosState.presentacionConfig =
+        refreshed.presentacion_config || enviosState.presentacionConfig;
+      enviosState.presentacionSyncError =
+        refreshed.slides_sync_error || "";
       enviosSetStatus();
     } catch (err) {
       // La actividad se refresca la proxima vez que se abra Envios.
@@ -6632,7 +6839,14 @@ async function sendEnvios() {
     showError("Activa al menos un grupo antes de enviar.");
     return;
   }
-  if (enviosState.estado.desactualizado && enviosHasPpt(groups)) {
+  const autoPublish = Boolean(
+    (enviosState.presentacionConfig || {}).auto_publicar
+  );
+  if (
+    !autoPublish &&
+    enviosState.estado.desactualizado &&
+    enviosHasPpt(groups)
+  ) {
     showError(
       "La presentación está desactualizada. Regenérala y autorízala antes de enviar grupos con PPT."
     );
@@ -6886,6 +7100,7 @@ if (document.readyState === "loading") {
     role: "viewer",
     deck: null,
     estado: {},
+    config: {},
     dashboard: null,
     widgetMap: {},
     slideId: null,
@@ -6896,6 +7111,7 @@ if (document.readyState === "loading") {
     dirty: false,
     loaded: false,
     busy: false,
+    syncError: "",
     dragSlideId: null,
     renderToken: 0,
   };
@@ -7302,7 +7518,11 @@ if (document.readyState === "loading") {
     if (estado.version_autorizada) {
       parts.push(`Autorizada: ${estado.version_autorizada}`);
     }
+    if (state.config && state.config.auto_publicar) {
+      parts.push("Publicación automática activa");
+    }
     if (estado.desactualizado) parts.push("Desactualizado");
+    if (state.syncError) parts.push("Error de generación automática");
     if (state.dirty) parts.push("Cambios sin guardar");
     if (state.busy) parts.push("Generando…");
     target.textContent = parts.join(" · ");
@@ -7320,6 +7540,12 @@ if (document.readyState === "loading") {
       const item = document.getElementById(id);
       if (item) item.hidden = hidden;
     };
+    set("sl-auto-publish-wrap", !editor);
+    const autoToggle = document.getElementById("sl-auto-publish");
+    if (autoToggle) {
+      autoToggle.checked = Boolean(state.config && state.config.auto_publicar);
+      autoToggle.disabled = state.busy || state.dirty;
+    }
     set("sl-authorize", !editor || !hasSlides);
     const authorizeButton = document.getElementById("sl-authorize");
     if (authorizeButton) authorizeButton.disabled = state.busy;
@@ -9396,6 +9622,8 @@ if (document.readyState === "loading") {
       }
     });
     state.estado = data.estado || {};
+    state.config = data.config || {};
+    state.syncError = data.slides_sync_error || "";
     state.dashboard = data.dashboard || { pages: [] };
     state.widgetMap = widgetMapFromDashboard(state.dashboard);
     const removed = pruneOrphanWidgetElements();
@@ -9405,6 +9633,7 @@ if (document.readyState === "loading") {
     state.zoom = 1;
     state.loaded = true;
     render();
+    if (state.syncError) showError(state.syncError);
     notifyStudioDirty();
   }
 
@@ -9424,15 +9653,23 @@ if (document.readyState === "loading") {
       });
       state.deck = data.deck;
       state.dirty = false;
-      if (wasDirty && hadAuthorized) {
+      if (data.estado && typeof data.estado === "object") {
+        state.estado = data.estado;
+      } else if (wasDirty && hadAuthorized) {
         state.estado = Object.assign({}, state.estado || {}, {
           desactualizado: true,
         });
       }
+      if (data.config) state.config = data.config;
+      state.syncError = data.slides_sync_error || "";
       notifyStudioDirty();
       render();
+      if (state.syncError && !showFeedback) showError(state.syncError);
       if (showFeedback) {
-        modal("Cambios guardados", "La presentación se guardó correctamente.", [
+        const body = state.syncError
+          ? `La presentación se guardó, pero no se pudo publicar automáticamente: ${state.syncError}`
+          : "La presentación se guardó correctamente.";
+        modal("Cambios guardados", body, [
           { label: "Cerrar", className: "btn--danger", onClick: closeModal },
         ]);
       }
@@ -9539,8 +9776,39 @@ if (document.readyState === "loading") {
     }
   }
 
+  async function setAutoPublish(enabled) {
+    if (state.role !== "editor" || state.busy) return;
+    state.busy = true;
+    state.syncError = "";
+    render();
+    try {
+      const data = await api("/api/presentation/config", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({auto_publicar: Boolean(enabled)}),
+      });
+      state.config = data.config || state.config || {};
+      state.estado = data.estado || state.estado || {};
+      state.syncError = data.slides_sync_error || "";
+      if (state.syncError) showError(state.syncError);
+    } catch (error) {
+      state.syncError =
+        error.message || "No se pudo guardar la publicación automática.";
+      showError(state.syncError);
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
   /* ------------------------------------------------------------------- bind */
   function bind() {
+    const autoToggle = document.getElementById("sl-auto-publish");
+    if (autoToggle) {
+      autoToggle.addEventListener("change", () => {
+        setAutoPublish(autoToggle.checked);
+      });
+    }
     const addSlideButton = document.getElementById("sl-add-slide");
     if (addSlideButton) addSlideButton.addEventListener("click", addSlide);
     const syncButton = document.getElementById("sl-sync");
@@ -9600,12 +9868,14 @@ if (document.readyState === "loading") {
       state.loaded = false;
       state.deck = null;
       state.estado = {};
+      state.config = {};
       state.dashboard = null;
       state.widgetMap = {};
       state.slideId = null;
       state.elementId = null;
       state.dirty = false;
       state.busy = false;
+      state.syncError = "";
       state.dragSlideId = null;
       notifyStudioDirty();
     },

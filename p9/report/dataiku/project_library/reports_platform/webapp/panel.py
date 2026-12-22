@@ -861,6 +861,22 @@ def refresh_status(rid: str, folder=None, datasets=None) -> Dict[str, Any]:
             cleanup_gate_datasets(rid, folder=folder, datasets=datasets)
         except Exception:
             pass
+        try:
+            from . import presentations
+
+            run_data = estado.get("run")
+            requested_by = (
+                run_data.get("requested_by")
+                if isinstance(run_data, dict)
+                else None
+            )
+            presentations.sync_slides_if_auto(
+                user=str(requested_by or "auto"),
+                reason="dataset_done",
+                folder=folder,
+            )
+        except Exception:
+            pass
         return estado
 
     return estado

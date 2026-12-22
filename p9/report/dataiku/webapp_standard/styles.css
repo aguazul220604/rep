@@ -986,6 +986,11 @@ body:not(.is-editor) #view-slides {
   max-width: 860px;
 }
 
+.modal.modal--automation {
+  width: min(960px, calc(100vw - 48px));
+  max-width: 960px;
+}
+
 .process-line {
   display: flex;
   align-items: center;

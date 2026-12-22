@@ -386,6 +386,7 @@ async function openAutomationModal() {
     body,
     html: true,
     actions,
+    className: "modal--automation",
   });
 }
 

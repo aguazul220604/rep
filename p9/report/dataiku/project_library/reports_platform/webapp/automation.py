@@ -624,18 +624,26 @@ def scenario_status(folder=None) -> Dict[str, Any]:
                 for sid, nombre in specs
             ],
         }
+    from . import deliveries
+
     items: List[Dict[str, Any]] = []
     for sid, nombre in specs:
         entry: Dict[str, Any] = {
             "id": sid,
+            "project_id": None,
             "nombre": nombre,
             "active": None,
             "triggers": None,
             "active_triggers": None,
             "error": None,
         }
+        actual_id, scenario = deliveries.resolve_project_scenario(project, sid)
+        entry["project_id"] = actual_id or None
+        if scenario is None:
+            entry["error"] = "no se encontró el scenario '{}'".format(sid)
+            items.append(entry)
+            continue
         try:
-            scenario = project.get_scenario(sid)
             settings = scenario.get_settings()
             active = getattr(settings, "active", None)
             entry["active"] = active if isinstance(active, bool) else None
@@ -672,11 +680,7 @@ def _check_scenarios(scenarios: Dict[str, Any]) -> List[Dict[str, Any]]:
     for entry in items:
         nombre = entry.get("nombre") or entry.get("id")
         if entry.get("error"):
-            problems.append(
-                "{}: no se pudo verificar ({})".format(
-                    nombre, entry["error"]
-                )
-            )
+            problems.append("{}: {}".format(nombre, entry["error"]))
         elif entry.get("active") is False:
             problems.append("{}: inactivo".format(nombre))
         elif not entry.get("active_triggers"):

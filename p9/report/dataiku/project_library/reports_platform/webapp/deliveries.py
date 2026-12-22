@@ -93,6 +93,69 @@ def list_scenarios() -> List[Dict[str, Any]]:
     ]
 
 
+def _scenario_id_of(item: Any) -> str:
+    if isinstance(item, dict):
+        return _text(item.get("id") or item.get("name"))
+    return _text(getattr(item, "id", "") or getattr(item, "name", ""))
+
+
+def _list_project_scenario_ids(project) -> List[str]:
+    lister = getattr(project, "list_scenarios", None)
+    if not callable(lister):
+        return []
+    try:
+        items = lister(as_type="listitems")
+    except TypeError:
+        try:
+            items = lister()
+        except Exception:
+            return []
+    except Exception:
+        return []
+    ids: List[str] = []
+    for item in items or []:
+        scenario_id = _scenario_id_of(item)
+        if scenario_id and scenario_id not in ids:
+            ids.append(scenario_id)
+    return ids
+
+
+def resolve_project_scenario(project, scenario_id: Any):
+    expected = _text(scenario_id)
+    if not expected or project is None:
+        return "", None
+    ids = _list_project_scenario_ids(project)
+    lookup = {}
+    for item in ids:
+        lookup.setdefault(item.lower(), item)
+    candidates: List[str] = []
+    actual = lookup.get(expected.lower())
+    if actual:
+        candidates.append(actual)
+    for candidate in (expected, expected.upper()):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+    for candidate in candidates:
+        try:
+            scenario = project.get_scenario(candidate)
+        except Exception:
+            continue
+        resolved = _scenario_id_of(scenario) or candidate
+        return resolved, scenario
+    return "", None
+
+
+def _canonical_scenario_id(value: Any) -> str:
+    raw = _text(value)
+    if not raw:
+        return ""
+    low = raw.lower()
+    for item in SCENARIOS:
+        if str(item["id"]).lower() == low:
+            return str(item["id"])
+    return raw
+
+
 def artifact_labels() -> Dict[str, str]:
     return dict(ARTIFACT_LABELS)
 
@@ -239,7 +302,9 @@ def _normalize_group(
     raw: Any, index: int, section_ids: List[str], used_ids: set
 ) -> Dict[str, Any]:
     source = raw if isinstance(raw, dict) else {}
-    scenario = _text(source.get("scenario"), SCENARIOS[0]["id"])
+    scenario = _canonical_scenario_id(
+        _text(source.get("scenario"), SCENARIOS[0]["id"])
+    ) or SCENARIOS[0]["id"]
     seccion = _text(source.get("seccion_id"), "consolidado")
     if seccion != "consolidado" and seccion not in section_ids:
         seccion = "consolidado"
@@ -497,7 +562,12 @@ def _select_groups(
         if isinstance(group, dict) and group.get("activo")
     ]
     if scenario:
-        groups = [group for group in groups if group.get("scenario") == scenario]
+        target = _text(scenario).lower()
+        groups = [
+            group
+            for group in groups
+            if _text(group.get("scenario")).lower() == target
+        ]
     if grupo_id:
         groups = [group for group in groups if group.get("id") == grupo_id]
     return groups

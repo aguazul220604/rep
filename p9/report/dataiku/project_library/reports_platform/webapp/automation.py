@@ -237,7 +237,8 @@ def _check_dashboard(folder=None) -> List[Dict[str, Any]]:
             )
         ]
     try:
-        dashboards.validate_project_dashboard(dashboard)
+        datasets = dashboards.project_dataset_columns(folder=folder)
+        dashboards.validate_project_dashboard(dashboard, datasets)
     except Exception as exc:
         return [
             _item(

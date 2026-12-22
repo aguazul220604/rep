@@ -15,6 +15,10 @@ from typing import Any, Dict, List
 PANEL_FOLDER_ID = "panel_flujos"
 PANEL_SECTIONS_POINTER = "/panel_secciones.json"
 CORREOS_POINTER = "/correos.json"
+AUTOMATION_VERSION = 1
+AUTOMATION_CONFIG_POINTER = "/automatizacion/config.json"
+AUTOMATION_AUDIT_PATH = "/automatizacion/audit.jsonl"
+AUTOMATION_ALERTS_PATH = "/automatizacion/alertas.jsonl"
 VIEWER_URL = ""
 CALCULADOS_POINTER = "/campos_calculados.json"
 PROJECT_DASHBOARD_POINTER = "/dashboard.json"

@@ -875,8 +875,19 @@ def refresh_status(rid: str, folder=None, datasets=None) -> Dict[str, Any]:
                 reason="dataset_done",
                 folder=folder,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from . import automation
+
+                automation.record_alert(
+                    "diapositivas",
+                    "Error al generar presentación automática: {}".format(exc),
+                    user=str(requested_by or "auto"),
+                    reason="dataset_done",
+                    folder=folder,
+                )
+            except Exception:
+                pass
         return estado
 
     return estado

@@ -1434,6 +1434,19 @@
                   </p>
                 </div>
                 <div class="carga-actions">
+                  <span
+                    class="automation-status"
+                    id="automation-status"
+                    hidden
+                  ></span>
+                  <button
+                    class="btn btn--ghost btn--pill"
+                    id="btn-automation-authorize"
+                    type="button"
+                    hidden
+                  >
+                    Autorizar automatización
+                  </button>
                   <button
                     class="btn btn--pill"
                     id="btn-execute-all"
@@ -1629,23 +1642,12 @@
               <span class="sl-status" id="sl-status"></span>
             </div>
             <div class="sl-actions">
-              <label
-                class="sl-check sl-auto-publish"
-                id="sl-auto-publish-wrap"
-                title="Genera y autoriza la presentación automáticamente al actualizar datos, dashboard o diapositivas."
-              >
-                <input type="checkbox" id="sl-auto-publish" />
-                Publicación automática
-              </label>
-              <button class="btn btn--danger btn--sm" id="sl-authorize" type="button">
-                Autorizar
-              </button>
               <button
                 class="btn btn--ghost btn--sm"
                 id="sl-download"
                 type="button"
                 disabled
-                title="Primero autoriza la presentación."
+                title="Descarga la presentación autorizada."
               >
                 Descargar
               </button>

@@ -4,6 +4,8 @@ const state = {
   role: "viewer",
   secciones: [],
   gate: { datasets: [], secciones: {}, error: null },
+  automation: null,
+  automationBusy: false,
   busy: false,
   view: "dashboard",
   viewRid: null,
@@ -267,6 +269,154 @@ async function loadSections() {
   renderGrid();
   updateFooterButton();
   watchProcessingSections();
+  loadAutomationStatus();
+}
+
+const AUTOMATION_LABELS = {
+  no_autorizada: "Automatización no autorizada",
+  autorizada: "Automatización autorizada",
+  requiere_atencion: "Automatización requiere atención",
+};
+
+async function loadAutomationStatus() {
+  if (!isEditor()) {
+    renderAutomation();
+    return;
+  }
+  try {
+    const data = await api("/api/automation/status");
+    state.automation = data;
+  } catch (error) {
+    // El estado de automatizacion no bloquea la gestion de reportes.
+  }
+  renderAutomation();
+}
+
+function renderAutomation() {
+  const badge = document.getElementById("automation-status");
+  const button = document.getElementById("btn-automation-authorize");
+  if (!badge && !button) return;
+  const data = state.automation;
+  if (!isEditor() || !data) {
+    if (badge) badge.hidden = true;
+    if (button) button.hidden = true;
+    return;
+  }
+  const stateId =
+    data.state || (data.autorizado ? "autorizada" : "no_autorizada");
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = AUTOMATION_LABELS[stateId] || stateId;
+    badge.classList.toggle("is-authorized", stateId === "autorizada");
+    badge.classList.toggle("is-warning", stateId !== "autorizada");
+  }
+  if (button) {
+    button.hidden = false;
+    button.textContent = data.autorizado
+      ? "Revisar automatización"
+      : "Autorizar automatización";
+    button.disabled = Boolean(state.automationBusy);
+  }
+}
+
+async function openAutomationModal() {
+  if (!isEditor()) return;
+  await loadAutomationStatus();
+  const data = state.automation || {};
+  const checks = data.checks || [];
+  const alerts = data.alerts || [];
+  const statusLabels = { ok: "OK", warn: "Aviso", error: "Bloqueante" };
+  const checksHtml = checks
+    .map((item) => {
+      const status = item.status || "warn";
+      const label = `${item.area ? item.area + " · " : ""}${
+        item.label || ""
+      } [${statusLabels[status] || status}]`;
+      return `<li class="is-${escapeAttr(status)}"><span class="automation-check-label">${escapeAttr(
+        label
+      )}</span><span class="automation-check-detail">${escapeAttr(
+        item.detail || ""
+      )}</span></li>`;
+    })
+    .join("");
+  const alertsHtml = alerts.length
+    ? `<p class="automation-meta">Alertas recientes</p><ul class="automation-alerts">${alerts
+        .map(
+          (alert) =>
+            `<li>${escapeAttr(
+              [alert.area, alert.message].filter(Boolean).join(": ")
+            )}</li>`
+        )
+        .join("")}</ul>`
+    : "";
+  const meta = data.autorizado
+    ? `<p class="automation-meta">Autorizada por ${escapeAttr(
+        data.autorizado_por || "-"
+      )} el ${escapeAttr(data.autorizado_at || "-")}. ${
+        data.autorizado
+          ? "Al revocar se desactiva la publicación automática; el auto-proceso de datasets continúa."
+          : ""
+      }</p>`
+    : `<p class="automation-meta">Al autorizar se activa la publicación automática de diapositivas y los envíos programados.</p>`;
+  const body = `${meta}<ul class="automation-checklist">${
+    checksHtml ||
+    '<li><span class="automation-check-detail">Sin verificaciones.</span></li>'
+  }</ul>${alertsHtml}`;
+  const actions = data.autorizado
+    ? [
+        {
+          label: "Revocar automatización",
+          className: "btn--danger",
+          onClick: () => setAutomationAuthorized(false),
+        },
+        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+      ]
+    : [
+        { label: "Cerrar", className: "btn--ghost", onClick: closeModal },
+        {
+          label: "Autorizar automatización",
+          className: "btn--danger",
+          onClick: () => setAutomationAuthorized(true),
+        },
+      ];
+  showModal({
+    title: "Automatización de reportes",
+    body,
+    html: true,
+    actions,
+  });
+}
+
+async function setAutomationAuthorized(enabled) {
+  if (!isEditor() || state.automationBusy) return;
+  state.automationBusy = true;
+  renderAutomation();
+  try {
+    const data = await api("/api/automation/authorize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ authorized: Boolean(enabled) }),
+    });
+    state.automation = data.automation || state.automation;
+    const syncError = data.slides_sync_error || "";
+    renderAutomation();
+    showModal({
+      title: enabled ? "Automatización autorizada" : "Automatización revocada",
+      body: enabled
+        ? syncError
+          ? `La automatización quedó autorizada, pero no se pudo publicar automáticamente la presentación: ${syncError}`
+          : "La automatización quedó autorizada. Las diapositivas y los envíos programados se actualizarán automáticamente."
+        : "La automatización quedó revocada. El auto-proceso de datasets continúa activo; las diapositivas y envíos programados quedan en pausa.",
+      actions: [
+        { label: "Cerrar", className: "btn--danger", onClick: closeModal },
+      ],
+    });
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    state.automationBusy = false;
+    renderAutomation();
+  }
 }
 
 function watchProcessingSections() {
@@ -2628,6 +2778,7 @@ async function saveDashboard(silent) {
     });
     dashState.dashboard = data.dashboard;
     dashState.dirty = false;
+    loadAutomationStatus();
     if (
       window.SlidesStudio &&
       typeof window.SlidesStudio.refreshDashboard === "function"
@@ -6725,6 +6876,7 @@ async function saveEnvios(silent) {
     enviosState.correos = data.correos || enviosState.correos;
     enviosState.dirty = false;
     renderEnvios();
+    loadAutomationStatus();
     if (!silent) {
       showModal({
         title: "Configuración guardada",
@@ -6928,6 +7080,14 @@ function bindShell() {
   document.getElementById("btn-execute-all").addEventListener("click", onExecuteAll);
   const resetAllButton = document.getElementById("btn-reset-all");
   if (resetAllButton) resetAllButton.addEventListener("click", onResetAll);
+  const automationButton = document.getElementById(
+    "btn-automation-authorize"
+  );
+  if (automationButton) {
+    automationButton.addEventListener("click", () => {
+      openAutomationModal().catch((error) => showError(error.message));
+    });
+  }
   const openDashboardButton = document.getElementById("btn-open-dashboard");
   if (openDashboardButton) {
     openDashboardButton.addEventListener("click", () => {
@@ -7072,6 +7232,7 @@ async function initPanel() {
       return;
     }
     bindEnviosShell();
+    loadAutomationStatus();
     await openDashboard();
   } catch (error) {
     showError(error.message);
@@ -7532,31 +7693,19 @@ if (document.readyState === "loading") {
     const editor = state.role === "editor";
     const hasSlides = slides().length > 0;
     const estado = state.estado || {};
-    const authorized =
-      Object.keys(estado.versiones_autorizadas || {}).length > 0;
-    const canDownload =
-      authorized && !estado.desactualizado && !state.dirty && !state.busy;
+    const canDownload = editor && hasSlides && !state.busy;
     const set = (id, hidden) => {
       const item = document.getElementById(id);
       if (item) item.hidden = hidden;
     };
-    set("sl-auto-publish-wrap", !editor);
-    const autoToggle = document.getElementById("sl-auto-publish");
-    if (autoToggle) {
-      autoToggle.checked = Boolean(state.config && state.config.auto_publicar);
-      autoToggle.disabled = state.busy || state.dirty;
-    }
-    set("sl-authorize", !editor || !hasSlides);
-    const authorizeButton = document.getElementById("sl-authorize");
-    if (authorizeButton) authorizeButton.disabled = state.busy;
     const downloadButton = document.getElementById("sl-download");
     if (downloadButton) {
       downloadButton.hidden = !editor;
       downloadButton.disabled = !canDownload;
-      downloadButton.title = !authorized
-        ? "Primero autoriza la presentación."
+      downloadButton.title = !hasSlides
+        ? "Agrega al menos una diapositiva para descargar."
         : estado.desactualizado || state.dirty
-        ? "La presentación cambió. Vuelve a autorizarla para descargar."
+        ? "Guarda los cambios y descarga la presentación."
         : "Descargar presentación autorizada.";
     }
     set("sl-add-slide", !editor);
@@ -9664,6 +9813,7 @@ if (document.readyState === "loading") {
       state.syncError = data.slides_sync_error || "";
       notifyStudioDirty();
       render();
+      loadAutomationStatus();
       if (state.syncError && !showFeedback) showError(state.syncError);
       if (showFeedback) {
         const body = state.syncError
@@ -9695,56 +9845,31 @@ if (document.readyState === "loading") {
     return data;
   }
 
-  async function authorize() {
+  async function download() {
     if (state.role !== "editor" || state.busy) return;
     setBusy(true);
     try {
-      const generated = await generateSlides();
-      if (!generated) return;
-      const data = await api("/api/presentation/authorize", {
-        method: "POST",
-      });
-      state.estado = data.estado || state.estado;
-      render();
-      modal(
-        "Presentación autorizada",
-        "La presentación quedó generada y autorizada. Ya puedes descargarla.",
-        [
-          {
-            label: "Descargar",
-            className: "btn--ghost",
-            onClick: () => {
-              closeModal();
-              download();
-            },
-          },
-          { label: "Cerrar", className: "btn--danger", onClick: closeModal },
-        ]
-      );
-    } catch (error) {
-      showError(error.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function download() {
-    if (state.role !== "editor" || state.busy) return;
-    try {
-      const data = await api("/api/presentation/versions");
+      if (state.dirty && !(await save(false))) return;
+      let data = await api("/api/presentation/versions");
       state.estado = data.estado || state.estado || {};
-      render();
-      const estado = state.estado || {};
-      const map = estado.versiones_autorizadas || {};
-      const keys = Object.keys(map);
-      if (!keys.length) {
-        showError("Primero autoriza la presentación para poder descargarla.");
-        return;
+      let estado = state.estado || {};
+      let map = estado.versiones_autorizadas || {};
+      let keys = Object.keys(map);
+      if (!keys.length || estado.desactualizado) {
+        const generated = await generateSlides();
+        if (!generated) return;
+        const authorized = await api("/api/presentation/authorize", {
+          method: "POST",
+        });
+        state.estado = authorized.estado || state.estado || {};
+        estado = state.estado;
+        map = estado.versiones_autorizadas || {};
+        keys = Object.keys(map);
       }
-      if (estado.desactualizado || state.dirty) {
-        showError(
-          "La presentación cambió. Vuelve a autorizarla antes de descargar."
-        );
+      render();
+      loadAutomationStatus();
+      if (!keys.length) {
+        showError("No hay versiones autorizadas para descargar.");
         return;
       }
       const grid = node("div", "sl-picker");
@@ -9773,42 +9898,14 @@ if (document.readyState === "loading") {
       }
     } catch (error) {
       showError(error.message);
-    }
-  }
-
-  async function setAutoPublish(enabled) {
-    if (state.role !== "editor" || state.busy) return;
-    state.busy = true;
-    state.syncError = "";
-    render();
-    try {
-      const data = await api("/api/presentation/config", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({auto_publicar: Boolean(enabled)}),
-      });
-      state.config = data.config || state.config || {};
-      state.estado = data.estado || state.estado || {};
-      state.syncError = data.slides_sync_error || "";
-      if (state.syncError) showError(state.syncError);
-    } catch (error) {
-      state.syncError =
-        error.message || "No se pudo guardar la publicación automática.";
-      showError(state.syncError);
     } finally {
-      state.busy = false;
+      setBusy(false);
       render();
     }
   }
 
   /* ------------------------------------------------------------------- bind */
   function bind() {
-    const autoToggle = document.getElementById("sl-auto-publish");
-    if (autoToggle) {
-      autoToggle.addEventListener("change", () => {
-        setAutoPublish(autoToggle.checked);
-      });
-    }
     const addSlideButton = document.getElementById("sl-add-slide");
     if (addSlideButton) addSlideButton.addEventListener("click", addSlide);
     const syncButton = document.getElementById("sl-sync");
@@ -9816,8 +9913,6 @@ if (document.readyState === "loading") {
     document.querySelectorAll("[data-sl-add]").forEach((button) => {
       button.addEventListener("click", () => addElement(button.dataset.slAdd));
     });
-    const authorizeButton = document.getElementById("sl-authorize");
-    if (authorizeButton) authorizeButton.addEventListener("click", authorize);
     const downloadButton = document.getElementById("sl-download");
     if (downloadButton) downloadButton.addEventListener("click", download);
     const snap = document.getElementById("sl-snap");

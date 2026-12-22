@@ -784,6 +784,7 @@ def send(
     user: Optional[str] = None,
     folder=None,
     mailer: Optional[Callable[[Dict[str, Any]], None]] = None,
+    automatic: bool = False,
 ) -> Dict[str, Any]:
     data = (
         normalize_correos(payload, folder=folder)
@@ -794,6 +795,27 @@ def send(
     viewer_url = viewer_url_status()["url"]
     groups = _select_groups(data, scenario, grupo_id)
     folder_obj = storage.get_folder(folder=folder)
+    scheduled = bool(automatic) or str(user or "") in (
+        "scenario",
+        "scenario_auto",
+    )
+    if scenario and scheduled:
+        from . import automation
+
+        if not automation.is_authorized(folder=folder):
+            storage.append_audit(
+                folder_obj,
+                AUDIT_PATH,
+                "skip",
+                user=user,
+                detail="automatizacion_no_autorizada",
+                scenario=scenario,
+            )
+            return {
+                "ok": True,
+                "results": [],
+                "message": "automatizacion_no_autorizada",
+            }
     if not groups:
         storage.append_audit(
             folder_obj,

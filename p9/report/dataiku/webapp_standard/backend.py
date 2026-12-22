@@ -37,6 +37,8 @@ Rutas:
     POST /api/presentation/authorize -> autorizar presentacion (editor)
     GET  /api/presentation/versions -> versiones de la presentacion (editor)
     GET  /api/presentation/download/<name> -> descargar PPT (editor)
+    GET  /api/automation/status    -> estado de automatizacion (editor)
+    POST /api/automation/authorize -> autorizar/revocar automatizacion (editor)
     GET  /api/correos              -> config de envios (editor)
     POST /api/correos              -> guardar config de envios (editor)
     GET  /api/export/<tipo>        -> generar PPT/Excel (editor)
@@ -65,6 +67,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from reports_platform import config, storage
 from reports_platform.webapp import (
     analytics,
+    automation,
     charts,
     dashboards,
     deliveries,
@@ -132,6 +135,16 @@ def _handle_error(exc: Exception):
     if isinstance(exc, TerminalAmbiguousError):
         return (
             jsonify({"error": str(exc), "candidates": exc.candidates}),
+            409,
+        )
+    if isinstance(exc, automation.AutomationValidationError):
+        return (
+            jsonify(
+                {
+                    "error": str(exc),
+                    "blockers": list(getattr(exc, "blockers", []) or []),
+                }
+            ),
             409,
         )
     if isinstance(exc, panel.SectionBusyError):
@@ -1587,6 +1600,39 @@ def register_api_routes(app) -> None:
         except Exception as exc:
             return _handle_error(exc)
         return jsonify(result)
+
+    @app.get("/api/automation/status")
+    @require_editor
+    def get_automation_status():
+        try:
+            result = automation.status()
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify({"ok": True, **result})
+
+    @app.post("/api/automation/authorize")
+    @require_editor
+    def set_automation_authorization():
+        payload = request.get_json(silent=True) or {}
+        authorized = payload.get("authorized")
+        if not isinstance(authorized, bool):
+            return _error("'authorized' debe ser verdadero o falso.")
+        _, user = _current_role()
+        try:
+            result = (
+                automation.authorize(user=user)
+                if authorized
+                else automation.revoke(user=user)
+            )
+        except Exception as exc:
+            return _handle_error(exc)
+        return jsonify(
+            {
+                "ok": True,
+                "automation": result.get("status"),
+                "slides_sync_error": result.get("slides_sync_error"),
+            }
+        )
 
     @app.get("/api/status/<rid>")
     @require_editor

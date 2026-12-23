@@ -6,12 +6,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from html import escape
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from .. import config, storage
-from . import presentations
+from . import mail_template, presentations
 
 AUDIT_PATH = "/envios/audit.jsonl"
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -673,32 +672,15 @@ def _artifact_bytes(
     raise DeliveryValidationError("Artefacto desconocido: {}".format(tipo))
 
 
-def _body(viewer_url: str, group: Dict[str, Any], attachments: List[str]) -> str:
-    greeting = group.get("nombre") or DEFAULT_SUBJECT
-    parts = [
-        "<p>{}</p>".format(escape(str(greeting))),
-    ]
-    cuerpo = _text(group.get("cuerpo"))
-    if cuerpo:
-        escaped = escape(cuerpo).replace("\r\n", "\n").replace("\n", "<br>")
-        parts.append("<p>{}</p>".format(escaped))
-    parts.extend(
-        [
-            "<p>Se adjunta la siguiente información:</p>",
-            "<ul>{}</ul>".format(
-                "".join(
-                    "<li>{}</li>".format(escape(name)) for name in attachments
-                )
-            ),
-        ]
+def _body(
+    viewer_url: str, group: Dict[str, Any], attachments: List[List[Any]]
+) -> str:
+    return mail_template.render(
+        title=_text(group.get("asunto")) or DEFAULT_SUBJECT,
+        message=_text(group.get("cuerpo")),
+        attachments=[(item[0], len(item[1])) for item in attachments],
+        viewer_url=viewer_url if group.get("link_viewer") else "",
     )
-    if group.get("link_viewer") and viewer_url:
-        parts.append(
-            '<p><a href="{0}">Ver el reporte en el panel</a></p>'.format(
-                escape(str(viewer_url), quote=True)
-            )
-        )
-    return "<html><body>{}</body></html>".format("".join(parts))
 
 
 def _channel_id(item: Any) -> str:
@@ -1017,7 +999,7 @@ def send(
             "to": destinations["to"],
             "cc": destinations["cc"],
             "asunto": group.get("asunto") or DEFAULT_SUBJECT,
-            "body": _body(viewer_url, group, [item[0] for item in attachments]),
+            "body": _body(viewer_url, group, attachments),
             "attachments": attachments,
         }
         try:

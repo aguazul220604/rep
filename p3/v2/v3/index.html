@@ -1431,7 +1431,7 @@
           <div>
             <h1 class="wordmark">
               Banamex<span class="wordmark-sub"
-                >Gestión y automatización de la eliminación de bundles
+                >Gestión y automatización del respaldo y la eliminación de bundles
                 (backups) de Dataiku en S3</span
               >
             </h1>
@@ -1466,42 +1466,47 @@
           <div class="guide-heading">
             <h2 class="slip-title" id="guide-title">Guía de uso</h2>
             <p class="guide-subtitle">
-              Resumen del proceso de gestión y autorización de la eliminación
-              de bundles (backups) de proyectos Dataiku almacenados en S3
+              Los respaldos se suben a S3 y se depuran de forma automática. Esta
+              página permite revisar cada ciclo y conservar los bundles que se
+              necesiten.
             </p>
           </div>
           <p class="slip-ref">Funcionamiento</p>
         </header>
         <div class="guide-grid">
           <section class="state-block">
-            <h3 class="field-label">1 · Versionamiento</h3>
+            <h3 class="field-label">1 · Respaldo automático</h3>
             <p class="state-sub">
-              Bundles (backups) de S3 con antigüedad mayor al criterio vigente
-              (<span id="guide-criterio">&gt; 6 meses</span>), agrupados por
-              proyecto. La versión más reciente se marca
-              <strong>Conservar</strong>; las anteriores,
-              <strong>Eliminar</strong>. La selección se ajusta por fila o
-              mediante la casilla del encabezado.
+              El scenario RESPALDO sube a S3 los bundles de los proyectos que
+              cambiaron desde su último respaldo. En <strong>Respaldos y
+              reportes</strong> se consulta qué se respaldó y cuándo, y se puede
+              lanzar un respaldo al momento.
             </p>
           </section>
           <section class="state-block">
-            <h3 class="field-label">2 · Histórico</h3>
+            <h3 class="field-label">2 · Aviso</h3>
             <p class="state-sub">
-              Metadatos de los bundles conservados (ruta, proyecto, fechas y
-              tamaño). Al autorizar, los bundles marcados como
-              <strong>Conservar</strong> se registran aquí y se preservan en S3
-              ante futuras limpiezas; los marcados como
-              <strong>Eliminar</strong> se retiran.
+              <span id="guide-ciclo">Aviso cada 3 meses, el primer martes</span>
+              se envía un correo con los bundles que se eliminarán: los de más de
+              <span id="guide-criterio">&gt; 6 meses</span> de antigüedad. La
+              última versión de cada proyecto nunca se elimina.
             </p>
           </section>
           <section class="state-block">
-            <h3 class="field-label">3 · Autorizar</h3>
+            <h3 class="field-label">3 · Conservar</h3>
             <p class="state-sub">
-              Elimina de S3 los bundles marcados como <strong>Eliminar</strong> y
-              actualiza el histórico: los marcados como
-              <strong>Conservar</strong> se registran y los marcados como
-              <strong>Eliminar</strong> se retiran. Se genera la descarga de un
-              archivo CSV como evidencia.
+              Durante la ventana (<span id="guide-ventana">1 día hábil</span>),
+              marque <strong>Conservar</strong> en los bundles que deban
+              preservarse. Quedan protegidos en todos los ciclos hasta que se
+              liberen.
+            </p>
+          </section>
+          <section class="state-block">
+            <h3 class="field-label">4 · Depuración automática</h3>
+            <p class="state-sub">
+              Al vencer la ventana, el scenario AVISO_DEPURACION elimina los
+              bundles marcados <strong>Se eliminará</strong> y deja un reporte. Si
+              no se realiza ninguna acción, la depuración procede.
             </p>
           </section>
         </div>
@@ -1516,31 +1521,27 @@
         style="margin-top: var(--s8)"
       >
         <header class="slip-head">
-          <h2 class="slip-title" id="actions-title">Resumen y autorización</h2>
+          <h2 class="slip-title" id="actions-title">Resumen del ciclo</h2>
           <p class="slip-ref">auditoría</p>
         </header>
         <div class="slip-grid">
           <div class="amount-box">
-            <span class="field-label">Espacio total ocupado</span>
-            <p class="amount" aria-label="Espacio total ocupado">
-              <span id="stat-total">0.00 MB</span>
+            <span class="field-label">Bundles en la lista</span>
+            <p class="amount" aria-label="Bundles en la lista">
+              <span id="stat-total">—</span>
             </p>
             <div class="amount-foot">
               <div class="date-box">
-                <span class="field-label">Espacio por liberar</span>
-                <span id="stat-liberar">0.00 MB</span>
+                <span class="field-label">Se eliminarán</span>
+                <span id="stat-liberar">—</span>
               </div>
               <div class="date-box">
-                <span class="field-label">Espacio resultante</span>
-                <span id="stat-resultante">0.00 MB</span>
+                <span class="field-label">Conservados (total)</span>
+                <span id="stat-resultante">—</span>
               </div>
             </div>
-            <p class="amount-words" id="stat-periodo">
-              Periodo de ejecución: Fecha
-            </p>
-            <p class="amount-words" id="stat-criterio">
-              Antigüedad de los versionamientos: &gt; meses
-            </p>
+            <p class="amount-words" id="stat-periodo">—</p>
+            <p class="amount-words" id="stat-criterio"></p>
           </div>
           <div>
             <span class="field-label">Acciones</span>
@@ -1561,12 +1562,15 @@
                 Descargar consulta global
               </button>
               <button
-                class="btn btn-danger"
-                id="btn-authorize"
+                class="btn btn-secondary"
+                id="btn-last-report"
                 type="button"
-                onclick="triggerAuthorize()"
+                onclick="triggerLastReport()"
               >
-                Autorizar eliminación
+                Reporte de la última depuración
+              </button>
+              <button class="btn btn-secondary" id="btn-refresh" type="button">
+                Actualizar
               </button>
             </div>
             <p class="guard-note" id="authorize-guard" hidden></p>
@@ -1575,18 +1579,10 @@
               id="action-result"
               aria-live="polite"
             ></p>
-            <div
-              class="stamp-slot"
-              id="stamp-slot"
-              style="margin-top: var(--s4)"
-            >
-              <p class="state-word">Sin autorización certificada</p>
-              <p class="state-sub">La autorización genera la descarga del reporte en formato CSV.</p>
-            </div>
           </div>
         </div>
         <footer class="slip-foot">
-          <span>La autorización elimina en S3 los bundles marcados para eliminar y actualiza el histórico</span>
+          <span>La eliminación la ejecuta el scenario AVISO_DEPURACION al vencer la ventana; esta página no borra</span>
           <span>BN-A</span>
         </footer>
       </article>
@@ -1596,10 +1592,10 @@
           <summary class="recent-summary">
             <span class="recent-summary-main">
               <span class="slip-title" id="recent-title">
-                Bundles próximos al periodo de limpieza
+                Bundles protegidos
               </span>
               <span class="recent-summary-sub">
-                Ventana de 0 a 6 meses · únicamente consulta
+                Última versión, conservados y recientes · únicamente consulta
               </span>
             </span>
             <span class="recent-summary-meta" id="recent-count">—</span>
@@ -1616,16 +1612,14 @@
               </button>
             </div>
             <p class="recent-note">
-              Bundles (backups) que aún no alcanzan la antigüedad mínima para
-              eliminarse. En esta sección son únicamente de consulta: no cuentan
-              con estatus, no se modifican y no se incluyen en las métricas ni
-              en el proceso de autorización.
+              Bundles que hoy no pueden eliminarse: la última versión de cada
+              proyecto, los marcados como Conservar y los que aún no alcanzan la
+              antigüedad mínima.
             </p>
             <p class="recent-note">
-              La columna «Días restantes» indica los días que faltan para entrar
-              al periodo de limpieza; al cumplirse, el bundle aparecerá en
-              Versionamiento, donde podrá marcarse como Conservar o Eliminar. El
-              botón permite ordenar por proyecto o por proximidad.
+              «Días para entrar a la regla» indica cuánto falta para que un bundle
+              reciente cumpla la antigüedad; a partir de entonces aparecerá en el
+              siguiente aviso, salvo que sea la última versión de su proyecto.
             </p>
             <div id="recent-content"></div>
           </div>
@@ -1642,11 +1636,11 @@
       "
     >
       <p class="masthead-sub" style="margin: 0">
-        Gestión y automatización de la eliminación de bundles (backups) de
+        Gestión y automatización del respaldo y la eliminación de bundles (backups) de
         Dataiku en S3
       </p>
       <p class="masthead-meta">
-        Bundles con antigüedad mayor a 6 meses · dataset histórico
+        Respaldo y depuración automáticos · estado compartido en S3
       </p>
     </footer>
 
@@ -1666,28 +1660,19 @@
         <div class="confirm-head">
           <span class="confirm-mark" aria-hidden="true">!</span>
           <div>
-            <p class="confirm-kicker">Autorización</p>
+            <p class="confirm-kicker">Confirmación</p>
             <h2 class="confirm-title" id="confirm-modal-title">
               Confirmar acción
             </h2>
           </div>
         </div>
         <p class="confirm-text" id="confirm-modal-text">Se solicita confirmación para continuar.</p>
-        <div class="confirm-field">
-          <label class="field-label" for="authorize-format"
-            >Formato del reporte</label
-          >
-          <select class="confirm-select" id="authorize-format">
-            <option value="xlsx" selected>Excel (.xlsx)</option>
-            <option value="csv">CSV (.csv)</option>
-          </select>
-        </div>
         <div class="confirm-actions">
           <button class="btn btn-secondary" type="button" data-modal-cancel>
             Cancelar
           </button>
           <button class="btn btn-danger" type="button" data-modal-confirm>
-            Autorizar eliminación
+            Confirmar
           </button>
         </div>
       </div>

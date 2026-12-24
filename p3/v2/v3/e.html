@@ -22,8 +22,8 @@
      DSS static folder that serves the two brand fonts (the same
      /public/vendor/ the webapp uses; leave it empty and the brand faces
      fall back to system stacks — nothing breaks).
-     This notice uses no DSS run variables: the copy is fixed and the only
-     thing to set is the destination link in §9.
+     The copy is filled from the lc_* variables that the AVISO_DEPURACION
+     Python step publishes; the same file serves the notice and the result.
      Ref: doc.dataiku.com/dss/latest/scenarios/reporters.html -> Mail.
 
      EMAIL RULES OF THE WORLD — different from the webapp, on purpose:
@@ -89,6 +89,18 @@
      Strip those quotes here so the URL is a valid href. `!""` keeps the
      template from failing if the variable is ever missing. -->
 <#assign webappUrl = (webapp_url!"")?replace('"', '')?trim>
+<#-- Variables que publica el paso Python de AVISO_DEPURACION (sin comillas). -->
+<#function lcv name><#return ((.vars[name])!"")?string?replace('"', '')?trim></#function>
+<#assign lcAccion = lcv("lc_accion")>
+<#assign lcPlazo = lcv("lc_plazo")>
+<#assign lcBundles = lcv("lc_total_bundles")>
+<#assign lcProyectos = lcv("lc_total_proyectos")>
+<#assign lcMb = lcv("lc_total_mb")>
+<#assign lcServidor = lcv("lc_servidor")>
+<#assign lcEliminados = lcv("lc_eliminados")>
+<#assign lcConservados = lcv("lc_conservados")>
+<#assign lcErrores = lcv("lc_errores")>
+<#assign lcDry = lcv("lc_dry_run") == "true">
 
 <html lang="es">
 <head>
@@ -1571,8 +1583,8 @@
     <div style="height:20px; font-size:20px; line-height:20px;">&nbsp;</div>
 
     <!-- — §6 · NOTICE — the message the dispatch exists to deliver —————————
-         Fixed copy for the bundle-deletion notice. No run variables: the
-         only action is the CTA button in §9.
+         Copy for the notice (lc_accion = aviso) and the result
+         (lc_accion = depuracion), filled from the lc_* scenario variables.
          ————————————————————————————————————————————————————————————— -->
     <div style="font-family:${fMono}; font-size:10px; font-weight:700; letter-spacing:1.6px; color:${cAzulClaro};">GESTIÓN DE ELIMINACIÓN DE BUNDLES</div>
     <div style="height:10px; font-size:10px; line-height:10px;">&nbsp;</div>
@@ -1582,7 +1594,14 @@
 
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid ${cRule};">
       <tr><td style="border-left:3px solid ${cAzulDig}; background-color:${cPaperIn}; padding:12px 16px; font-family:${fDisplay}; font-size:14px; line-height:1.7; color:${cAzul};">
-        Por medio del presente correo se le notifica sobre la próxima gestión de eliminación de <strong>bundles Dataiku con backup en S3</strong>.
+        <#if lcAccion == "depuracion">
+        Se completó la depuración automática de <strong>bundles Dataiku con backup en S3</strong><#if lcServidor?has_content> del servidor <strong>${lcServidor?html}</strong></#if>:
+        <strong>${lcEliminados?html}</strong> eliminados, <strong>${lcConservados?html}</strong> conservados<#if lcErrores?has_content && lcErrores != "0">, <strong>${lcErrores?html}</strong> con error</#if>. El reporte está disponible en la aplicación.
+        <#else>
+        Por medio del presente correo se le notifica sobre la próxima gestión de eliminación de <strong>bundles Dataiku con backup en S3</strong><#if lcServidor?has_content> del servidor <strong>${lcServidor?html}</strong></#if>.
+        <#if lcPlazo?has_content><br><br>Se eliminarán <strong>${lcBundles?html} bundles</strong> de <strong>${lcProyectos?html} proyectos</strong><#if lcMb?has_content && lcMb != "0.0"> (${lcMb?html} MB)</#if> el <strong>${lcPlazo?html} a las 09:00</strong>. Si alguno debe conservarse, márquelo como <strong>Conservar</strong> en la aplicación antes de esa fecha. Si no se realiza ninguna acción, la eliminación procede.</#if>
+        </#if>
+        <#if lcDry><br><br><em>Ejecución en modo simulación: no se eliminará ningún bundle.</em></#if>
       </td></tr>
     </table>
 

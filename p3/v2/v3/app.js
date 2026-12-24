@@ -1,8 +1,14 @@
 const API = {
-  scan: "/scan-bundles",
-  historical: "/get-historical",
-  authorize: "/authorize-cleanup",
+  status: "/status",
+  bundles: "/bundles",
+  conserved: "/conserved",
+  conserve: "/conserve",
+  release: "/release",
   globalReport: "/global-report",
+  lastReport: "/last-report",
+  backups: "/backups",
+  backupStatus: "/backup/status",
+  backupRun: "/backup/run",
 };
 
 function apiUrl(path) {
@@ -55,9 +61,6 @@ function escAttr(value) {
   return escHtml(value).replace(/'/g, "&#39;");
 }
 
-const STATUS_LABELS = { Conservado: "Conservar", Descartado: "Eliminar" };
-const statusLabel = (estado) =>
-  STATUS_LABELS[estado] || STATUS_LABELS.Conservado;
 
 function showError(message, allowRetry = false) {
   const box = $("#app-alert");
@@ -174,336 +177,184 @@ function tickClock() {
    STATE
    ===================================================================== */
 window.AppState = {
-  periodoEjecucion: "Sep 2026",
-  criterioAntiguedad: "> 6 meses",
-  scanBundles: [],
-  historicBundles: [],
-  server: {
-    hostname: "—",
-    environment: "—",
-    flow: "NEW",
-    known: true,
-    can_authorize: true,
-    folder: "S3_Bundle_Backup_Path",
-    shared_pool: false,
-    authorize_block_reason: "",
-    last_scan: "",
-  },
-  recentBundles: [],
-  recentSort: "project",
-  currentSection: "CLEANUP",
+  section: "CICLO",
   isLoading: false,
   busy: false,
-  preloaderText: "Consulta en curso de S3 y del dataset histórico…",
+  server: { known: true, can_edit: true, nickname: "—", environment: "—" },
+  settings: {},
+  cycle: {},
+  backups: { projects: [], months: [], runs: [], block_reason: "" },
+  backupJob: { active: false, progress: {}, message: "" },
+  backupSort: "project",
+  conservedCount: 0,
+  mode: "preview",
+  deadline: "",
+  bundles: [],
+  recent: [],
+  conserved: [],
+  scanTs: "",
+  recentSort: "project",
 
   async init() {
+    await this.loadAll();
+  },
+
+  async loadAll({ refresh = false } = {}) {
     this.isLoading = true;
-    this.preloaderText = "Consulta en curso de S3 y del dataset histórico…";
-    this.renderPreloader();
-    await this.fetchScanBundles();
-  },
-
-  renderPreloader() {
-    const node = document.getElementById("preloader");
-    if (!node) return;
-    const visible = Boolean(this.isLoading);
-    if (visible) {
-      const txt = document.getElementById("preloader-text");
-      if (txt) txt.textContent = this.preloaderText;
-    }
-    node.hidden = !visible;
-  },
-
-  getBundleSize(b) {
-    const v = b.size ?? b.size_mb;
-    return parseFloat(v) || 0;
-  },
-
-  getUnionBundles() {
-    const map = new Map();
-    for (const b of this.scanBundles || []) {
-      if (b && b.s3_path) map.set(b.s3_path, b);
-    }
-    for (const b of this.historicBundles || []) {
-      if (b && b.s3_path && !map.has(b.s3_path)) map.set(b.s3_path, b);
-    }
-    return [...map.values()];
-  },
-
-  getCutoffQuery({ refresh = false } = {}) {
-    const params = new URLSearchParams();
-    try {
-      const current = new URLSearchParams(window.location.search || "");
-      const raw = current.get("cutoff_days");
-      if (raw !== null && raw !== "" && !Number.isNaN(Number(raw))) {
-        params.set("cutoff_days", raw);
-      }
-    } catch (_) {}
-    if (refresh) params.set("refresh", "1");
-    const query = params.toString();
-    return query ? `?${query}` : "";
-  },
-
-  async fetchScanBundles({ refresh = false } = {}) {
-    this.isLoading = true;
-    this.preloaderText = "Consulta en curso de S3 y del dataset histórico…";
     hideError();
-    this.renderPreloader();
-    this.renderCurrentView();
-    renderRecentSection();
+    renderPreloader("Consultando el ciclo y el pool de S3…");
+    renderAll();
     try {
-      const url = apiUrl(API.scan + this.getCutoffQuery({ refresh }));
-      const response = await fetchWithTimeout(url, {}, 90000);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      if (data.status === "success") {
-        this.scanBundles = data.bundles || [];
-        this.recentBundles = data.recent_bundles || [];
-        if (data.server) this.server = data.server;
-        this.periodoEjecucion = data.periodo_ejecucion || this.periodoEjecucion;
-        this.criterioAntiguedad =
-          data.criterio_antiguedad || this.criterioAntiguedad;
-        if (Array.isArray(data.warnings) && data.warnings.length > 0) {
-          showWarning(data.warnings.join(" · "));
-        }
-        try {
-          console.log(
-            `[scan-bundles] host=${this.server.hostname} env=${this.server.environment} flow=${this.server.flow} total=${this.scanBundles.length} cutoff_days=${data.cutoff_days ?? "n/a"}`,
-          );
-        } catch (_) {}
-      } else {
-        showError(
-          "No fue posible obtener el versionamiento: respuesta no válida del servicio.",
-        );
-      }
+      const [status, bundles] = await Promise.all([
+        getJson(API.status),
+        getJson(API.bundles + (refresh ? "?refresh=1" : "")),
+      ]);
+      this.server = status.server || this.server;
+      this.settings = status.settings || {};
+      this.cycle = status.cycle || {};
+      this.conservedCount = status.conserved_count || 0;
+      this.mode = bundles.mode;
+      this.deadline = bundles.deadline || "";
+      this.bundles = bundles.bundles || [];
+      this.recent = bundles.recent || [];
+      this.scanTs = bundles.scan_ts || "";
+      if (this.section === "CONSERVADOS") await this.loadConserved();
+      if (this.section === "RESPALDOS") await this.loadBackups();
     } catch (error) {
-      console.error("Error al obtener /scan-bundles:", error);
-      if (isAbortError(error)) {
-        showError(
-          "El escaneo de S3 excedió el tiempo de espera. Se solicita reintentar; el siguiente intento puede utilizar la caché.",
-          true,
-        );
-      } else {
-        showError(
-          "No fue posible cargar el versionamiento (S3). Se requiere verificar la conexión.",
-          true,
-        );
-      }
+      console.error(error);
+      showError(
+        isAbortError(error)
+          ? "La consulta de S3 excedió el tiempo de espera. Se solicita reintentar."
+          : `No fue posible cargar la información: ${error.message || error}`,
+        true,
+      );
     } finally {
       this.isLoading = false;
-      this.renderPreloader();
-      this.renderMetrics();
-      this.renderCurrentView();
-      renderRecentSection();
+      renderPreloader();
+      renderAll();
     }
   },
 
-  async fetchHistoricBundles() {
-    this.isLoading = true;
-    this.preloaderText = "Consultando el histórico de bundles…";
-    hideError();
-    this.renderPreloader();
-    this.renderCurrentView();
-    try {
-      const url = apiUrl(API.historical);
-      const response = await fetchWithTimeout(url, {}, 60000);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      if (data.status === "success") {
-        this.historicBundles = data.bundles || [];
-        if (data.server) this.server = { ...this.server, ...data.server };
-      } else {
-        showError(
-          "No fue posible obtener el histórico: respuesta no válida del servicio.",
-        );
-      }
-    } catch (error) {
-      console.error("Error al obtener /get-historical:", error);
-      if (isAbortError(error)) {
-        showError(
-          "El histórico excedió 60 segundos de espera. Se solicita reintentar.",
-          true,
-        );
-      } else {
-        showError(
-          "No fue posible cargar el histórico. Se requiere verificar la conexión y reintentar.",
-          true,
-        );
-      }
-    } finally {
-      this.isLoading = false;
-      this.renderPreloader();
-      this.renderMetrics();
-      this.renderCurrentView();
-    }
+  async loadConserved() {
+    const data = await getJson(API.conserved);
+    this.conserved = data.bundles || [];
+  },
+
+  async loadBackups({ refresh = false } = {}) {
+    this.backups = await getJson(API.backups + (refresh ? "?refresh=1" : ""));
+    // Retoma el avance si alguien más ya lanzó un respaldo.
+    if (!this.backupJob.active) resumeBackupJob();
   },
 
   async switchSection(section) {
-    this.currentSection = section;
+    this.section = section;
     syncHash();
-    if (section === "HISTORIC" && this.historicBundles.length === 0) {
-      await this.fetchHistoricBundles();
-    } else {
-      this.renderMetrics();
-      this.renderCurrentView();
+    if (section === "CONSERVADOS") {
+      try {
+        this.isLoading = true;
+        renderAll();
+        await this.loadConserved();
+      } catch (error) {
+        showError(`No fue posible cargar los conservados: ${error.message || error}`);
+      } finally {
+        this.isLoading = false;
+      }
     }
+    if (section === "RESPALDOS") {
+      try {
+        this.isLoading = true;
+        renderAll();
+        await this.loadBackups();
+      } catch (error) {
+        showError(`No fue posible cargar los respaldos: ${error.message || error}`);
+      } finally {
+        this.isLoading = false;
+      }
+    }
+    renderAll();
   },
 
-  get activeBundles() {
-    return this.currentSection === "CLEANUP"
-      ? this.scanBundles
-      : this.historicBundles;
-  },
-
-  // MÉTRICAS GLOBALES
-  getMetrics() {
-    const all = this.getUnionBundles();
-    const totalMB = all.reduce((acc, b) => acc + this.getBundleSize(b), 0);
-    const espacioALiberar = all
-      .filter((b) => b.estado === "Descartado")
-      .reduce((acc, b) => acc + this.getBundleSize(b), 0);
-    const espacioResultante = Math.max(0, totalMB - espacioALiberar);
-    return {
-      total: Number(totalMB).toFixed(2),
-      aLiberar: Number(espacioALiberar).toFixed(2),
-      resultante: Number(espacioResultante).toFixed(2),
-    };
-  },
-
-  toggleStatus(s3_path) {
-    if (!s3_path) return;
-    const normalizePath = (path) => (path || "").trim().replace(/\/+$/, "");
-    const targetPath = normalizePath(s3_path);
-    const scanItem = (this.scanBundles || []).find(
-      (b) => normalizePath(b.s3_path) === targetPath,
-    );
-    const historicItem = (this.historicBundles || []).find(
-      (b) => normalizePath(b.s3_path) === targetPath,
-    );
-    const currentStatus = (scanItem || historicItem)?.estado || "Conservado";
-    const newStatus =
-      currentStatus === "Conservado" ? "Descartado" : "Conservado";
-    if (scanItem) scanItem.estado = newStatus;
-    if (historicItem) historicItem.estado = newStatus;
-    this.renderMetrics();
-    this.renderCurrentView();
-  },
-
-  setAllActive(estado) {
-    if (estado !== "Conservado" && estado !== "Descartado") return;
-    const items = this.activeBundles || [];
-    if (items.length === 0) return;
-    for (const b of items) b.estado = estado;
-    this.renderMetrics();
-    this.renderCurrentView();
+  get canEdit() {
+    return this.server.known !== false && this.server.can_edit !== false;
   },
 };
+
+async function getJson(path, timeoutMs = 90000) {
+  const response = await fetchWithTimeout(apiUrl(path), {}, timeoutMs);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.status !== "success") {
+    throw new Error(data.message || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+async function postJson(path, body) {
+  const response = await fetchWithTimeout(
+    apiUrl(path),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    60000,
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.status !== "success") {
+    throw new Error(data.message || `HTTP ${response.status}`);
+  }
+  return data;
+}
 
 /* =====================================================================
    RENDER
    ===================================================================== */
-window.AppState.renderMetrics = function () {
-  const m = this.getMetrics();
+function renderPreloader(text) {
+  const node = $("#preloader");
+  if (!node) return;
+  const visible = Boolean(window.AppState.isLoading);
+  if (visible && text) {
+    const txt = $("#preloader-text");
+    if (txt) txt.textContent = text;
+  }
+  node.hidden = !visible;
+}
+
+function renderAll() {
+  renderHeaderStats();
+  renderMain();
+  renderSummary();
+  renderRecentSection();
+}
+
+const REGLA_LABELS = {
+  primer_dia_habil: "primer día hábil",
+  primer_lunes: "primer lunes",
+  primer_martes: "primer martes",
+  primer_miercoles: "primer miércoles",
+  primer_jueves: "primer jueves",
+  primer_viernes: "primer viernes",
+};
+
+function cycleDescription(s) {
+  const meses = Number(s.ciclo_meses) || 0;
+  const cada = meses === 1 ? "cada mes" : `cada ${meses} meses`;
+  const regla = REGLA_LABELS[s.aviso_regla] || s.aviso_regla || "—";
+  return `Aviso ${cada}, el ${regla}`;
+}
+
+function renderHeaderStats() {
+  const s = window.AppState.settings || {};
   const set = (id, v) => {
     const n = document.getElementById(id);
     if (n) n.textContent = v;
   };
-  set("stat-total", `${m.total} MB`);
-  set("stat-liberar", `${m.aLiberar} MB`);
-  set("stat-resultante", `${m.resultante} MB`);
-  set("stat-periodo", `Periodo de ejecución: ${this.periodoEjecucion}`);
-  set(
-    "stat-criterio",
-    `Antigüedad de los versionamientos: ${this.criterioAntiguedad}`,
-  );
-  set("stat-periodo-top", this.periodoEjecucion);
-  set("stat-criterio-top", this.criterioAntiguedad);
-  set("meta-asof", `Al ${this.periodoEjecucion}`);
-  set("guide-criterio", this.criterioAntiguedad);
-  renderScopeGuard();
-};
-
-function renderScopeGuard() {
-  const server = window.AppState.server || {};
-  const canAuthorize =
-    server.can_authorize !== false && server.known !== false;
-  const btn = document.getElementById("btn-authorize");
-  const note = document.getElementById("authorize-guard");
-  if (btn) {
-    btn.disabled = !canAuthorize || Boolean(window.AppState.busy);
-    btn.setAttribute("aria-disabled", String(!canAuthorize));
-    if (canAuthorize) {
-      btn.removeAttribute("title");
-    } else {
-      btn.title =
-        server.authorize_block_reason ||
-        "Autorización no disponible para este servidor.";
-    }
-  }
-  if (!note) return;
-  if (!canAuthorize) {
-    note.hidden = false;
-    note.textContent =
-      server.authorize_block_reason ||
-      "La autorización está deshabilitada para este servidor.";
-  } else if (server.shared_pool) {
-    note.hidden = false;
-    note.textContent = `Alcance: pool compartido PROD/COB · Folder ${
-      server.folder || "S3_Bundle_Backup_Path"
-    } · raíz dataiku`;
-  } else {
-    note.hidden = true;
-    note.textContent = "";
-  }
-}
-window.renderScopeGuard = renderScopeGuard;
-
-window.AppState.renderCurrentView = function () {
-  const host = document.getElementById("main-content-container");
-  if (!host) return;
-  if (this.isLoading) {
-    host.innerHTML = `<article class="slip" aria-label="Consulta en curso">
-      <header class="slip-head"><h2 class="slip-title">Consulta en curso</h2><p class="slip-ref">S3 · histórico</p></header>
-      <div class="skeleton is-tall"></div><div class="skeleton"></div><div class="skeleton is-short"></div>
-      <footer class="slip-foot"><span>Consulta de S3 y del dataset histórico</span><span>…</span></footer>
-    </article>`;
-    return;
-  }
-  const bundles = this.activeBundles;
-  if (this.currentSection === "HISTORIC") {
-    host.innerHTML = renderHistorico(bundles);
-  } else {
-    host.innerHTML = renderVersionamiento(bundles);
-  }
-  syncSelectAll();
-};
-
-function syncSelectAll() {
-  const check = document.querySelector(
-    "#main-content-container .select-all-check",
-  );
-  if (!check) return;
-  const items = window.AppState.activeBundles || [];
-  if (items.length === 0) {
-    check.disabled = true;
-    check.checked = false;
-    check.indeterminate = false;
-    check.setAttribute("aria-label", "Sin bundles disponibles para selección");
-    check.title = "Sin bundles disponibles para selección";
-    return;
-  }
-  const descartados = items.filter(
-    (b) => (b.estado || "Conservado") === "Descartado",
-  ).length;
-  const allDesc = descartados === items.length;
-  check.disabled = false;
-  check.checked = allDesc;
-  check.indeterminate = descartados > 0 && !allDesc;
-  const label = allDesc
-    ? "Conservar todos"
-    : "Eliminar todos";
-  check.setAttribute("aria-label", label);
-  check.title = label;
+  const dias = Number(s.retencion_dias) || 180;
+  const criterio = dias % 30 === 0 ? `> ${dias / 30} meses` : `> ${dias} días`;
+  set("stat-periodo-top", s.proximo_aviso ? `Próximo aviso: ${s.proximo_aviso}` : "—");
+  set("stat-criterio-top", criterio);
+  set("guide-criterio", criterio);
+  set("guide-ciclo", cycleDescription(s));
+  set("guide-ventana", `${s.ventana_dias_habiles || 1} día(s) hábil(es)`);
 }
 
 function renderContextHeader() {
@@ -512,25 +363,33 @@ function renderContextHeader() {
     ? `<span class="context-sep" aria-hidden="true">·</span>
     <span class="context-item"><span class="context-label">Alcance</span><strong>PROD/COB compartido</strong></span>`
     : "";
+  const dry = window.AppState.settings?.dry_run
+    ? `<span class="context-sep" aria-hidden="true">·</span>
+    <span class="context-item"><span class="context-label">Modo</span><strong>Simulación</strong></span>`
+    : "";
   return `<div class="context-bar">
     <span class="context-item"><span class="context-label">Ambiente</span><strong>${escHtml(s.environment || "—")}</strong></span>
     <span class="context-sep" aria-hidden="true">·</span>
     <span class="context-item"><span class="context-label">Servidor</span><strong>${escHtml(s.nickname || s.hostname || "—")}</strong></span>
     <span class="context-sep" aria-hidden="true">·</span>
-    <span class="context-item"><span class="context-label">Folder</span><strong>${escHtml(s.folder || "—")}</strong></span>${scopeItem}
+    <span class="context-item"><span class="context-label">Folder</span><strong>${escHtml(s.folder || "—")}</strong></span>${scopeItem}${dry}
   </div>`;
 }
 
-function statusBtnHtml(b) {
-  const estado = b.estado || "Conservado";
-  const cls = estado.toLowerCase();
-  const icon = estado === "Descartado" ? "✖" : "✔";
-  const label = statusLabel(estado);
-  return `<button class="status-toggle-btn ${cls}" type="button" data-s3-path="${escAttr(b.s3_path)}" aria-label="${escAttr(label)} ${escAttr(b.filename || b.s3_path)}"><span class="icon" aria-hidden="true">${icon}</span><span>${escHtml(label)}</span></button>`;
-}
-
-function emptyBlock(text) {
-  return `<div class="state-block"><p class="state-word">Sin registros</p><p class="state-sub">${escHtml(text)}</p></div>`;
+function renderTabs() {
+  const tabs = [
+    ["CICLO", "Ciclo de depuración"],
+    ["CONSERVADOS", `Conservados (${window.AppState.conservedCount})`],
+    ["RESPALDOS", "Respaldos y reportes"],
+  ];
+  return `<div class="view-tabs" role="tablist">${tabs
+    .map(
+      ([id, label]) =>
+        `<button class="viewnav-tab" type="button" role="tab" aria-selected="${
+          window.AppState.section === id
+        }" data-section="${id}">${escHtml(label)}</button>`,
+    )
+    .join("")}</div>`;
 }
 
 function slipOpen(title, ref) {
@@ -539,194 +398,338 @@ function slipOpen(title, ref) {
 function slipClose(left, right) {
   return `<footer class="slip-foot"><span>${escHtml(left)}</span><span>${escHtml(right)}</span></footer></article>`;
 }
-
-function formatBundleDate(value) {
-  const text = String(value ?? "").trim();
-  if (!text) return "—";
-  if (["nan", "nat", "none", "null"].includes(text.toLowerCase())) return "—";
-  return text;
+function emptyBlock(word, text) {
+  return `<div class="state-block"><p class="state-word">${escHtml(word)}</p><p class="state-sub">${escHtml(text)}</p></div>`;
 }
-
-function formatBundleSize(value) {
+function fmtSize(value) {
   const size = Number(value);
-  if (!Number.isFinite(size) || size <= 0) return "—";
-  return `${size.toFixed(2)} MB`;
+  return Number.isFinite(size) && size > 0 ? `${size.toFixed(2)} MB` : "—";
+}
+function fmtText(value) {
+  const text = String(value ?? "").trim();
+  return text && !["nan", "nat", "none", "null"].includes(text.toLowerCase()) ? text : "—";
 }
 
-function renderProjectTable(items, emptyMessage, ariaLabel, options = {}) {
-  const list = Array.isArray(items) ? items : [];
-  const showCleanupPeriod = Boolean(options.showCleanupPeriod);
-  const columnCount = showCleanupPeriod ? 6 : 5;
-  let rows = "";
-  if (list.length === 0) {
-    rows = `<tr><td colspan="${columnCount}">${escHtml(emptyMessage)}</td></tr>`;
-  } else {
-    // Agrupa por proyecto conservando el orden de llegada para que cada
-    // proyecto ocupe una sola celda (rowspan) con sus versiones debajo.
-    const groups = new Map();
-    for (const b of list) {
-      const key = b.proyecto || "—";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(b);
-    }
-    rows = [...groups.entries()]
-      .map(([proyecto, versions]) =>
-        versions
-          .map((b, idx) => {
-            const projectCell =
-              idx === 0
-                ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}</td>`
-                : "";
-            const rowClass = idx === 0 ? ' class="project-start"' : "";
-            const cleanupCell = showCleanupPeriod
-              ? `<td class="cell-date">${escHtml(formatBundleDate(b.fecha_periodo_limpieza))}</td>`
-              : "";
-            return `<tr${rowClass}>${projectCell}<td title="${escAttr(b.s3_path)}">${escHtml(b.filename || b.s3_path)}</td><td class="cell-date">${escHtml(formatBundleDate(b.fecha_creacion_s3))}</td><td class="cell-size">${escHtml(formatBundleSize(b.size ?? b.size_mb))}</td>${cleanupCell}<td>${statusBtnHtml(b)}</td></tr>`;
-          })
-          .join(""),
-      )
-      .join("");
-  }
-  const cleanupHeader = showCleanupPeriod
-    ? '<th scope="col">Periodo de limpieza</th>'
-    : "";
-  const allDescartado =
-    list.length > 0 &&
-    list.every((b) => (b.estado || "Conservado") === "Descartado");
-  const selectAllLabel = allDescartado
-    ? "Conservar todos"
-    : "Eliminar todos";
-  return `<div class="table-wrap"><table class="table" aria-label="${escAttr(ariaLabel)}">
-      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versiones</th><th scope="col">Fecha de creación en S3</th><th scope="col">Tamaño</th>${cleanupHeader}<th scope="col" class="status-col-head"><label class="select-all"><input type="checkbox" class="select-all-check"${allDescartado ? " checked" : ""}${list.length === 0 ? " disabled" : ""} aria-label="${escAttr(selectAllLabel)}" title="${escAttr(selectAllLabel)}"><span class="visually-hidden">Seleccionar todos</span></label><span class="status-col-label">Acción al autorizar</span></th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table></div>`;
-}
-
-function renderVersionamiento(bundles) {
-  const items = Array.isArray(bundles) ? bundles : [];
-  return `${slipOpen("Versionamiento de proyectos", "versionamiento")}
-    ${renderContextHeader()}
-    <div class="view-title-row">
-      <div class="controls-group"><span class="field-label" style="margin:0">Agrupado por proyecto · excluye el histórico</span></div>
-      <div class="controls-group"><button class="btn btn-secondary btn-highlight" type="button" onclick="AppState.switchSection('HISTORIC')">Consultar histórico</button></div>
-    </div>
-    ${renderProjectTable(items, "No se identificaron registros de versionamiento", "Versionamiento")}
-    ${slipClose(`${items.length} bundles · la versión más reciente se conserva (default)`, "BN-01")}`;
-}
-
-function renderHistorico(bundles) {
-  const items = Array.isArray(bundles) ? bundles : [];
-  return `${slipOpen("Histórico de proyectos", "histórico")}
-    ${renderContextHeader()}
-    <div class="view-title-row">
-      <div class="controls-group"><span class="field-label" style="margin:0">Dataset histórico</span></div>
-      <div class="controls-group"><button class="btn btn-secondary btn-highlight" type="button" onclick="AppState.switchSection('CLEANUP')">Consultar versionamiento</button></div>
-    </div>
-    ${renderProjectTable(items, "No se identificaron registros históricos", "Histórico", { showCleanupPeriod: true })}
-    ${slipClose(`${items.length} registros en histórico`, "BN-02")}`;
-}
-
-function formatRemaining(value) {
-  const dias = Number(value);
-  if (!Number.isFinite(dias)) return "—";
-  if (dias <= 0) return "Hoy";
-  if (dias === 1) return "1 día";
-  return `${dias} días`;
-}
-
-function renderRecentSection() {
+function renderMain() {
+  const host = $("#main-content-container");
+  if (!host) return;
   const app = window.AppState;
-  const contextEl = $("#recent-context");
-  const countEl = $("#recent-count");
-  const contentEl = $("#recent-content");
-  const sortBtn = $("#recent-sort-btn");
-  const server = app.server || {};
-
-  if (contextEl) {
-    const scanAsOf = server.last_scan
-      ? ` · Escaneo S3: ${server.last_scan}`
-      : "";
-    const cacheLabel = server.cache_hit ? " · caché" : "";
-    contextEl.textContent = `Ambiente: ${server.environment || "—"} · Servidor: ${server.nickname || server.hostname || "—"}${scanAsOf}${cacheLabel}`;
-  }
-  if (sortBtn) {
-    sortBtn.textContent =
-      app.recentSort === "proximity"
-        ? "Ordenar por proyecto"
-        : "Ordenar por proximidad";
-  }
-  if (countEl) {
-    if (app.isLoading) countEl.textContent = "Cargando…";
-    else countEl.textContent = `${(app.recentBundles || []).length} bundles`;
-  }
-  if (!contentEl) return;
-
   if (app.isLoading) {
-    contentEl.innerHTML = `<div class="skeleton is-tall"></div><div class="skeleton"></div><div class="skeleton is-short"></div>`;
+    host.innerHTML = `${slipOpen("Consulta en curso", "S3")}
+      <div class="skeleton is-tall"></div><div class="skeleton"></div><div class="skeleton is-short"></div>
+      ${slipClose("Consulta del ciclo y del pool de S3", "…")}`;
     return;
   }
-
-  const items = app.recentBundles || [];
-  if (items.length === 0) {
-    contentEl.innerHTML = `<div class="state-block"><p class="state-word">Sin registros</p><p class="state-sub">No se identificaron bundles en la ventana de 6 meses.</p></div>`;
-    return;
-  }
-  contentEl.innerHTML = renderRecentTable(items, app.recentSort);
+  if (app.section === "CONSERVADOS") host.innerHTML = renderConservados();
+  else if (app.section === "RESPALDOS") host.innerHTML = renderRespaldos();
+  else host.innerHTML = renderCiclo();
 }
 
-function renderRecentTable(items, sortMode) {
+function groupByProject(items) {
   const groups = new Map();
   for (const b of items) {
     const key = b.proyecto || "—";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(b);
   }
+  return groups;
+}
 
-  const groupList = [...groups.entries()].map(([proyecto, versions]) => {
-    const sorted = [...versions].sort((a, b) => {
-      const da = Number(a.dias_para_limpieza);
-      const db = Number(b.dias_para_limpieza);
-      const na = Number.isFinite(da) ? da : Number.MAX_SAFE_INTEGER;
-      const nb = Number.isFinite(db) ? db : Number.MAX_SAFE_INTEGER;
-      if (na !== nb) return na - nb;
-      return String(a.fecha_creacion_s3 || "").localeCompare(
-        String(b.fecha_creacion_s3 || ""),
-      );
-    });
-    const minDias = sorted.reduce((min, item) => {
-      const n = Number(item.dias_para_limpieza);
-      return Number.isFinite(n) ? Math.min(min, n) : min;
-    }, Number.MAX_SAFE_INTEGER);
-    return { proyecto, versions: sorted, minDias };
-  });
-
-  if (sortMode === "proximity") {
-    groupList.sort(
-      (a, b) => a.minDias - b.minDias || a.proyecto.localeCompare(b.proyecto),
-    );
-  } else {
-    groupList.sort((a, b) => a.proyecto.localeCompare(b.proyecto));
+function actionBtn(b) {
+  const disabled = window.AppState.canEdit && !window.AppState.busy ? "" : " disabled";
+  if (b.conservado) {
+    return `<button class="status-toggle-btn conservado" type="button" data-action="release" data-id="${escAttr(b.id)}"${disabled} aria-label="Liberar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✔</span><span>Conservar</span></button>`;
   }
+  return `<button class="status-toggle-btn descartado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} aria-label="Conservar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✖</span><span>Se eliminará</span></button>`;
+}
 
-  const rows = groupList
-    .map(({ proyecto, versions }) =>
-      versions
-        .map((b, idx) => {
-          const projectCell =
-            idx === 0
-              ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}</td>`
-              : "";
-          const rowClass = idx === 0 ? ' class="project-start"' : "";
-          return `<tr${rowClass}>${projectCell}<td title="${escAttr(b.s3_path)}">${escHtml(b.filename || b.s3_path)}</td><td>${escHtml(b.fecha_creacion_s3 || "—")}</td><td>${escHtml(formatRemaining(b.dias_para_limpieza))}</td></tr>`;
-        })
-        .join(""),
+function renderCycleBanner() {
+  const app = window.AppState;
+  const s = app.settings || {};
+  const dry = s.dry_run
+    ? `<p class="state-sub"><strong>Modo simulación activo:</strong> los scenarios calculan y reportan, pero no suben ni borran nada.</p>`
+    : "";
+  const role =
+    app.server.shared_pool && !app.server.cleanup
+      ? `<p class="state-sub">Este servidor comparte el pool con PROD. Lo que marque aquí aplica para ambos; la depuración la ejecuta PROD.</p>`
+      : "";
+  if (app.mode === "pending") {
+    return `<div class="state-block cycle-banner is-pending">
+      <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")} en curso</p>
+      <p class="state-sub">Los bundles marcados <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, márquelos como <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}${dry}
+    </div>`;
+  }
+  return `<div class="state-block cycle-banner">
+    <p class="state-word">Sin ciclo en curso</p>
+    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Vista previa de los bundles que entrarían en ese aviso; puede marcarlos como <strong>Conservar</strong> desde ahora.</p>${role}${dry}
+  </div>`;
+}
+
+function renderCiclo() {
+  const app = window.AppState;
+  const items = app.bundles || [];
+  let rows;
+  if (items.length === 0) {
+    rows = `<tr><td colspan="5">${escHtml(
+      app.mode === "pending"
+        ? "La lista congelada está vacía."
+        : "No hay bundles que cumplan la regla de retención en este momento.",
+    )}</td></tr>`;
+  } else {
+    rows = [...groupByProject(items).entries()]
+      .map(([proyecto, versions]) =>
+        versions
+          .map((b, idx) => {
+            const cell =
+              idx === 0
+                ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}</td>`
+                : "";
+            return `<tr${idx === 0 ? ' class="project-start"' : ""}>${cell}<td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${actionBtn(b)}</td></tr>`;
+          })
+          .join(""),
+      )
+      .join("");
+  }
+  const allConserved = items.length > 0 && items.every((b) => b.conservado);
+  const disabled = items.length === 0 || !app.canEdit ? " disabled" : "";
+  const title = app.mode === "pending" ? "Lista congelada del ciclo" : "Vista previa del próximo aviso";
+  const toDelete = items.filter((b) => !b.conservado).length;
+  return `${slipOpen(title, "ciclo")}
+    ${renderContextHeader()}
+    ${renderTabs()}
+    ${renderCycleBanner()}
+    <div class="table-wrap"><table class="table" aria-label="${escAttr(title)}">
+      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col" class="status-col-head"><label class="select-all"><input type="checkbox" class="select-all-check"${allConserved ? " checked" : ""}${disabled} aria-label="Conservar todos" title="Conservar todos"><span class="visually-hidden">Conservar todos</span></label><span class="status-col-label">Acción</span></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    ${slipClose(`${items.length} bundles · ${toDelete} se eliminarán · la última versión de cada proyecto nunca se lista`, "BN-01")}`;
+}
+
+function renderConservados() {
+  const app = window.AppState;
+  const items = app.conserved || [];
+  const disabled = app.canEdit && !app.busy ? "" : " disabled";
+  const rows =
+    items.length === 0
+      ? `<tr><td colspan="6">No hay bundles conservados.</td></tr>`
+      : items
+          .map(
+            (b) =>
+              `<tr><td class="project-cell">${escHtml(fmtText(b.proyecto))}</td><td title="${escAttr(b.s3_path)}">${escHtml(fmtText(b.bundle_name))}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td>${escHtml(fmtText(b.por))}<br><span class="cell-date">${escHtml(fmtText(b.fecha_marca))}</span></td><td>${escHtml(fmtText(b.motivo))}</td><td><button class="btn btn-secondary" type="button" data-action="release" data-id="${escAttr(b.id)}"${disabled}>Liberar</button></td></tr>`,
+          )
+          .join("");
+  return `${slipOpen("Bundles conservados", "conservados")}
+    ${renderContextHeader()}
+    ${renderTabs()}
+    <div class="state-block"><p class="state-sub">Los bundles conservados no se eliminan en ningún ciclo. Al <strong>Liberar</strong> uno, vuelve a la regla normal y se elimina en el <strong>siguiente</strong> aviso si sigue cumpliéndola (nunca en el ciclo en curso).</p></div>
+    <div class="table-wrap"><table class="table" aria-label="Conservados">
+      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Marcado por</th><th scope="col">Motivo</th><th scope="col">Acción</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    ${slipClose(`${items.length} bundles conservados`, "BN-02")}`;
+}
+
+function kv(label, value) {
+  return `<div class="date-box"><span class="field-label">${escHtml(label)}</span><span>${escHtml(fmtText(value))}</span></div>`;
+}
+
+const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+function monthLabel(key) {
+  const [y, m] = String(key).split("-");
+  return `${MESES[Number(m) - 1] || m} ${y}`;
+}
+
+function renderBackupJob() {
+  const app = window.AppState;
+  const job = app.backupJob;
+  const reason = app.backups.block_reason || "";
+  const p = job.progress || {};
+  const total = Number(p.total) || 0;
+  const done = Number(p.hechos) || 0;
+  const progress = !job.active
+    ? ""
+    : total
+      ? `<progress class="backup-progress" max="${total}" value="${done}" aria-label="Avance del respaldo"></progress>
+        <p class="state-sub">${done} de ${total} proyectos · respaldando ${escHtml(fmtText(p.proyecto))} · errores: ${Number(p.stats?.errores) || 0}</p>`
+      : `<p class="state-sub">Respaldo solicitado; iniciando…</p>`;
+  return `<h3 class="field-label">Respaldo al momento</h3>
+    <p class="state-sub">Exporta a S3 los bundles de todos los proyectos del servidor ${escHtml(app.server.nickname || "—")}. No incluye datos, conexiones, code envs ni plugins.</p>
+    <div class="btn-row"><button class="btn btn-highlight" type="button" id="btn-backup"${reason || job.active ? " disabled" : ""}>${
+      job.active ? "Respaldo en curso…" : "Respaldar ahora"
+    }</button></div>
+    ${progress}
+    ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
+    ${job.message && !job.active ? `<p class="guard-note">${escHtml(job.message)}</p>` : ""}`;
+}
+
+function updateBackupJob() {
+  const node = $("#backup-job");
+  if (node) node.innerHTML = renderBackupJob();
+}
+
+function renderBackupChart(months) {
+  const max = Math.max(0, ...months.map((m) => m.total));
+  if (!max) return emptyBlock("Sin respaldos", "No hay respaldos en S3 de los últimos 12 meses.");
+  const peak = months.findIndex((m) => m.total === max);
+  const bars = months
+    .map((m, i) => {
+      const text = `${monthLabel(m.mes)}: ${m.total}`;
+      const label = i === peak || i === months.length - 1 ? m.total : "";
+      return `<li class="backup-col" tabindex="0" data-tip="${escAttr(text)}" aria-label="${escAttr(text)}">
+        <span class="backup-plot"><span class="backup-value">${label}</span><span class="backup-bar" style="height:${((m.total / max) * 82).toFixed(1)}%"></span></span>
+        <span class="backup-month">${escHtml(monthLabel(m.mes).slice(0, 3))}<br>${escHtml(m.mes.slice(2, 4))}</span></li>`;
+    })
+    .join("");
+  return `<ul class="backup-chart" aria-label="Respaldos vigentes en S3 por mes">${bars}</ul>
+    <details class="backup-data"><summary>Ver datos en tabla</summary><div class="table-wrap"><table class="table">
+      <thead><tr><th scope="col">Mes</th><th scope="col">Respaldos</th></tr></thead>
+      <tbody>${months.map((m) => `<tr><td>${escHtml(monthLabel(m.mes))}</td><td>${m.total}</td></tr>`).join("")}</tbody>
+    </table></div></details>`;
+}
+
+function renderBackupProjects(projects) {
+  const items = [...projects];
+  if (window.AppState.backupSort === "age") {
+    const age = (p) => p.dias ?? Number.MAX_SAFE_INTEGER;
+    items.sort((a, b) => age(b) - age(a) || a.proyecto.localeCompare(b.proyecto));
+  }
+  const ago = (d) => (d === null || d === undefined ? "—" : d === 0 ? "Hoy" : d === 1 ? "1 día" : `${d} días`);
+  const rows = items
+    .map(
+      (p) =>
+        `<tr><td class="project-cell">${escHtml(p.proyecto)}</td><td class="cell-date">${escHtml(fmtText(p.fecha))}</td><td>${ago(p.dias)}</td><td>${p.versiones}</td><td title="${escAttr(p.s3_path || "")}">${escHtml(fmtText(p.bundle_name))}</td><td>${p.error ? `✖ Último intento falló: ${escHtml(p.error)}` : "✔ Respaldado"}</td></tr>`,
     )
     .join("");
+  return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Último respaldo por proyecto">
+    <thead><tr><th scope="col">Proyecto</th><th scope="col">Último respaldo</th><th scope="col">Antigüedad</th><th scope="col">Versiones en S3</th><th scope="col">Bundle</th><th scope="col">Estado</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="6">No hay respaldos en S3.</td></tr>`}</tbody></table></div>`;
+}
 
-  return `<div class="table-wrap"><table class="table" aria-label="Bundles próximos al periodo de limpieza">
-      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha de creación</th><th scope="col">Días restantes</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table></div>`;
+function runDetail(r) {
+  if (r.fallo) return `✖ ${r.fallo}`;
+  const errors = (r.errores || []).map((e) => `${e.proyecto || e.archivo}: ${e.error}`);
+  return errors.length ? `✖ ${errors.join(" · ")}` : "✔ Sin errores";
+}
+
+function renderBackupRuns(runs) {
+  const rows = runs
+    .map((r) => {
+      const st = r.stats || {};
+      const origin = r.origen === "webapp" ? `Botón · ${fmtText(r.usuario)}` : "Programado";
+      return `<tr><td class="cell-date">${escHtml(fmtText(r.inicio))}</td><td class="cell-date">${escHtml(fmtText(r.fin))}</td><td>${escHtml(fmtText(r.servidor))}</td><td>${escHtml(origin)}${r.dry_run ? " (simulación)" : ""}</td><td>${st.subidos ?? 0}</td><td>${st.sin_cambios ?? st.omitidos_existentes ?? 0}</td><td>${escHtml(runDetail(r))}</td></tr>`;
+    })
+    .join("");
+  return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Historial de corridas">
+    <thead><tr><th scope="col">Inicio</th><th scope="col">Fin</th><th scope="col">Servidor</th><th scope="col">Origen</th><th scope="col">Subidos</th><th scope="col">Sin cambios / existentes</th><th scope="col">Resultado</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="7">El historial empieza con la primera corrida de esta versión.</td></tr>`}</tbody></table></div>`;
+}
+
+function renderRespaldos() {
+  const app = window.AppState;
+  const b = app.backups || {};
+  const lr = (app.cycle || {}).last_result || {};
+  const s = app.settings || {};
+  const cycleBlock = lr.ciclo
+    ? `<div class="amount-foot">${kv("Ciclo", lr.ciclo)}${kv("Fecha", lr.fecha)}${kv("Eliminados", lr.eliminados ?? 0)}${kv(
+        "Conservados",
+        lr.conservados ?? 0,
+      )}${kv("Errores", lr.errores ?? 0)}</div>`
+    : emptyBlock("Sin depuraciones registradas", "Todavía no se ha completado ningún ciclo.");
+  return `${slipOpen("Respaldos y reportes", "operación")}
+    ${renderContextHeader()}
+    ${renderTabs()}
+    <section class="state-block" id="backup-job" aria-live="polite">${renderBackupJob()}</section>
+    <section class="state-block"><h3 class="field-label">Respaldos vigentes en S3 por mes</h3>
+      <p class="state-sub">Últimos 12 meses. Los que ya se depuraron no se cuentan.</p>${renderBackupChart(b.months || [])}</section>
+    <section class="state-block"><div class="backup-head"><h3 class="field-label">Último respaldo por proyecto (${(b.projects || []).length})</h3>
+      <button class="btn btn-secondary" type="button" id="btn-backup-sort">${app.backupSort === "age" ? "Ordenar por proyecto" : "Ordenar por antigüedad"}</button></div>${renderBackupProjects(b.projects || [])}</section>
+    <section class="state-block"><h3 class="field-label">Historial de corridas (últimas 30)</h3>${renderBackupRuns(b.runs || [])}</section>
+    <section class="state-block"><h3 class="field-label">Última depuración</h3>${cycleBlock}</section>
+    <section class="state-block"><h3 class="field-label">Configuración vigente</h3>
+      <div class="amount-foot">${kv("Retención", `${s.retencion_dias} días`)}${kv("Ciclo", cycleDescription(s))}${kv(
+        "Ventana",
+        `${s.ventana_dias_habiles} día(s) hábil(es)`,
+      )}${kv("Próximo aviso", s.proximo_aviso)}${kv("Modo", s.dry_run ? "Simulación" : "Real")}</div>
+    </section>
+    ${slipClose("Los respaldos y la depuración los ejecutan los scenarios RESPALDO y AVISO_DEPURACION", "BN-03")}`;
+}
+
+function renderSummary() {
+  const app = window.AppState;
+  const items = app.bundles || [];
+  const toDelete = items.filter((b) => !b.conservado);
+  const mb = toDelete.reduce((acc, b) => acc + (Number(b.size_mb) || 0), 0);
+  const set = (id, v) => {
+    const n = document.getElementById(id);
+    if (n) n.textContent = v;
+  };
+  set("stat-total", `${items.length} bundles`);
+  set("stat-liberar", `${toDelete.length} · ${mb > 0 ? `${mb.toFixed(2)} MB` : "—"}`);
+  set("stat-resultante", `${app.conservedCount}`);
+  set(
+    "stat-periodo",
+    app.mode === "pending"
+      ? `Ciclo ${app.cycle.cycle_id || ""} · depuración el ${app.deadline} 09:00`
+      : `Sin ciclo en curso · próximo aviso ${app.settings?.proximo_aviso || "—"}`,
+  );
+  set("stat-criterio", app.scanTs ? `Escaneo de S3: ${app.scanTs}` : "");
+  const guard = $("#authorize-guard");
+  if (guard) {
+    const reason = app.server.block_reason;
+    guard.hidden = !reason;
+    guard.textContent = reason || "";
+  }
+  const lastBtn = $("#btn-last-report");
+  if (lastBtn) lastBtn.disabled = app.busy || !(app.cycle?.last_result || {}).reporte;
+}
+
+function formatRemaining(value) {
+  const dias = Number(value);
+  if (!Number.isFinite(dias)) return "—";
+  if (dias <= 0) return "Hoy";
+  return dias === 1 ? "1 día" : `${dias} días`;
+}
+
+function renderRecentSection() {
+  const app = window.AppState;
+  const countEl = $("#recent-count");
+  const contentEl = $("#recent-content");
+  const contextEl = $("#recent-context");
+  const sortBtn = $("#recent-sort-btn");
+  if (contextEl) {
+    contextEl.textContent = `Servidor: ${app.server.nickname || "—"}${app.scanTs ? ` · Escaneo S3: ${app.scanTs}` : ""}`;
+  }
+  if (sortBtn) {
+    sortBtn.textContent = app.recentSort === "proximity" ? "Ordenar por proyecto" : "Ordenar por proximidad";
+  }
+  if (countEl) countEl.textContent = app.isLoading ? "Cargando…" : `${(app.recent || []).length} bundles`;
+  if (!contentEl) return;
+  if (app.isLoading) {
+    contentEl.innerHTML = `<div class="skeleton is-tall"></div><div class="skeleton"></div>`;
+    return;
+  }
+  const items = [...(app.recent || [])];
+  if (items.length === 0) {
+    contentEl.innerHTML = emptyBlock("Sin registros", "No hay bundles protegidos en el pool.");
+    return;
+  }
+  const big = Number.MAX_SAFE_INTEGER;
+  const days = (b) => (Number.isFinite(Number(b.dias_para_limpieza)) && b.dias_para_limpieza !== undefined ? Number(b.dias_para_limpieza) : big);
+  if (app.recentSort === "proximity") {
+    items.sort((a, b) => days(a) - days(b) || String(a.proyecto).localeCompare(String(b.proyecto)));
+  }
+  const rows = items
+    .map(
+      (b) =>
+        `<tr><td class="project-cell">${escHtml(b.proyecto)}</td><td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td>${escHtml(b.motivo)}</td><td>${escHtml(
+          b.dias_para_limpieza !== undefined ? formatRemaining(b.dias_para_limpieza) : "—",
+        )}</td></tr>`,
+    )
+    .join("");
+  contentEl.innerHTML = `<div class="table-wrap"><table class="table" aria-label="Bundles protegidos">
+    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Protección</th><th scope="col">Días para entrar a la regla</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
 }
 
 /* =====================================================================
@@ -734,231 +737,259 @@ function renderRecentTable(items, sortMode) {
    ===================================================================== */
 function setBusy(busy) {
   window.AppState.busy = busy;
-  const server = window.AppState.server || {};
-  const canAuthorize =
-    server.can_authorize !== false && server.known !== false;
-  for (const id of ["btn-authorize", "btn-global"]) {
+  for (const id of ["btn-global", "btn-last-report", "btn-refresh"]) {
     const btn = document.getElementById(id);
-    if (!btn) continue;
-    btn.disabled = busy || (id === "btn-authorize" && !canAuthorize);
-    btn.setAttribute("aria-busy", String(busy));
+    if (btn) btn.disabled = busy;
   }
-  const auth = $("#btn-authorize");
-  if (auth) auth.textContent = busy ? "Autorizando…" : "Autorizar eliminación";
-  const formatSelect = document.getElementById("global-format");
-  if (formatSelect) formatSelect.disabled = busy;
 }
 
-function printStamp(text) {
-  const slot = $("#stamp-slot");
-  if (!slot) return;
-  slot.textContent = "";
-  const stamp = el("div", "stamp is-landing");
-  stamp.append(el("span", "stamp-word", "Certificado"));
-  stamp.append(el("span", "stamp-rule"));
-  stamp.append(el("span", "stamp-meta", text || "Banamex"));
-  slot.append(stamp);
-}
-
-window.triggerAuthorize = async function () {
-  if (window.AppState.busy) return;
+async function changeConserved(action, ids) {
+  const app = window.AppState;
+  if (app.busy || !ids.length) return;
+  if (!app.canEdit) {
+    showError(app.server.block_reason || "Este servidor es solo de consulta.");
+    return;
+  }
+  if (action === "release") {
+    const ok = await window.confirmAction({
+      title: "Liberar bundle",
+      message:
+        ids.length === 1
+          ? "El bundle dejará de estar protegido y se eliminará en el siguiente aviso si cumple la regla de retención."
+          : `${ids.length} bundles dejarán de estar protegidos y se eliminarán en el siguiente aviso si cumplen la regla de retención.`,
+      confirmLabel: "Liberar",
+    });
+    if (!ok) return;
+  }
   hideError();
-
-  const server = window.AppState.server || {};
-  if (server.can_authorize === false || server.known === false) {
-    showError(
-      server.authorize_block_reason ||
-        "La autorización está deshabilitada para este servidor.",
-    );
-    return;
-  }
-
-  const payload = window.AppState.getUnionBundles();
-  if (payload.length === 0) {
-    showError("No se identificaron bundles para autorizar.");
-    return;
-  }
-  const toDelete = payload.filter((b) => b.estado === "Descartado").length;
-  const sharedNote = server.shared_pool
-    ? " Este entorno gestiona un pool compartido PROD/COB."
-    : "";
-  const confirmed = await window.confirmAction({
-    title: "Autorizar eliminación en S3",
-    message: `Se solicita confirmación para autorizar la eliminación en S3. Se eliminarán ${toDelete} bundles marcados para eliminar y se actualizará el histórico.${sharedNote}`,
-    confirmLabel: "Autorizar eliminación",
-    cancelLabel: "Cancelar",
-  });
-  if (!confirmed) return;
-
-  const format =
-    ($("#authorize-format")?.value || "xlsx").toLowerCase() === "csv"
-      ? "csv"
-      : "xlsx";
-
   try {
     setBusy(true);
-    const url = apiUrl(`${API.authorize}?format=${format}`);
-    const response = await fetchWithTimeout(
-      url,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bundles: payload }),
-      },
-      180000,
-    );
-    if (!response.ok) {
-      let msg = `HTTP ${response.status}`;
-      try {
-        const err = await response.json();
-        if (err && err.message) msg = err.message;
-      } catch (_) {}
-      showError(`No fue posible procesar la autorización: ${msg}`);
-      return;
-    }
-    const blob = await response.blob();
-    const downloadUrl = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = downloadUrl;
-    a.download = `Reporte_Limpieza_${new Date().toISOString().slice(0, 10)}.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    await postJson(action === "release" ? API.release : API.conserve, { ids });
+    const set = new Set(ids);
+    for (const b of app.bundles) if (set.has(b.id)) b.conservado = action === "conserve";
+    if (action === "release") app.conserved = app.conserved.filter((b) => !set.has(b.id));
+    app.conservedCount = Math.max(0, app.conservedCount + (action === "conserve" ? ids.length : -ids.length));
     $("#action-result").textContent =
-      `Limpieza ejecutada · ${payload.length} bundles · archivo ${
-        format === "xlsx" ? "Excel" : "CSV"
-      } descargado`;
-    printStamp(`Banamex · ${window.AppState.periodoEjecucion}`);
-    window.AppState.historicBundles = [];
-    await window.AppState.fetchScanBundles({ refresh: true });
+      action === "conserve" ? `${ids.length} bundle(s) marcados como Conservar.` : `${ids.length} bundle(s) liberados.`;
+    if (action === "release" || app.section === "CONSERVADOS") {
+      const status = await getJson(API.status).catch(() => null);
+      if (status) app.conservedCount = status.conserved_count || 0;
+    }
   } catch (error) {
-    console.error("Error en authorize:", error);
-    showError("No fue posible procesar la autorización.");
+    showError(`No fue posible guardar el cambio: ${error.message || error}`);
   } finally {
     setBusy(false);
+    renderAll();
   }
-};
+}
+
+const BACKUP_POLL_MS = 5000;
+const BACKUP_START_WAIT_MS = 120000;
+let backupPolling = false;
+
+async function resumeBackupJob() {
+  try {
+    const st = await getJson(API.backupStatus);
+    if (st.running) followBackup((st.last_run || {}).id || "", st.progress);
+  } catch (error) {
+    console.warn("Estado del respaldo no disponible", error);
+  }
+}
+
+/* Consulta el avance hasta que aparezca una corrida distinta a `previousRun`. */
+async function followBackup(previousRun, progress = {}) {
+  if (backupPolling) return;
+  backupPolling = true;
+  const app = window.AppState;
+  app.backupJob = { active: true, progress, message: "" };
+  updateBackupJob();
+  const startedAt = Date.now();
+  let seenRunning = Boolean(progress.id);
+  let failures = 0;
+  let idle = 0;
+  let message = "";
+  while (true) {
+    await new Promise((resolve) => setTimeout(resolve, BACKUP_POLL_MS));
+    try {
+      const st = await getJson(API.backupStatus);
+      failures = 0;
+      const last = st.last_run || {};
+      if (st.running) {
+        seenRunning = true;
+        idle = 0;
+        app.backupJob.progress = st.progress || {};
+        updateBackupJob();
+        continue;
+      }
+      if (last.id && last.id !== previousRun) {
+        const n = Number(last.stats?.errores) || 0;
+        const result = last.fallo ? `falló: ${last.fallo}` : n ? `terminó con ${n} ${n === 1 ? "error" : "errores"}` : "terminó sin errores";
+        message = `El respaldo ${result}. Proyectos subidos: ${last.stats?.subidos ?? 0}.`;
+        break;
+      }
+      idle += 1;
+      if (seenRunning && idle >= 3) {
+        message = "La corrida terminó sin dejar resultado; pudo haberse interrumpido. Revise el log del scenario en DSS.";
+        break;
+      }
+      if (!seenRunning && Date.now() - startedAt > BACKUP_START_WAIT_MS) {
+        message = "El scenario no inició. Revise en DSS que exista y que esté disponible.";
+        break;
+      }
+    } catch (error) {
+      failures += 1;
+      if (failures >= 5) {
+        message = "Se perdió la conexión al consultar el avance. El respaldo puede seguir en curso; actualice la página.";
+        break;
+      }
+    }
+  }
+  app.backupJob = { active: false, progress: {}, message };
+  backupPolling = false;
+  try {
+    app.backups = await getJson(API.backups + "?refresh=1");
+  } catch (error) {
+    showError(`No fue posible actualizar los respaldos: ${error.message || error}`);
+  }
+  if (app.section === "RESPALDOS" && !app.isLoading) renderMain();
+}
+
+async function startBackup() {
+  const app = window.AppState;
+  if (app.backupJob.active || app.backups.block_reason) return;
+  const ok = await window.confirmAction({
+    title: "Respaldar ahora",
+    message: `Se exportarán a S3 los bundles de todos los proyectos del servidor ${app.server.nickname}. Puede tardar varios minutos; no es necesario mantener esta página abierta.`,
+    confirmLabel: "Respaldar",
+  });
+  if (!ok || app.backupJob.active) return;
+  hideError();
+  app.backupJob = { active: true, progress: {}, message: "" };
+  updateBackupJob();
+  try {
+    const res = await postJson(API.backupRun, { confirm: true });
+    followBackup(res.previous_run || "");
+  } catch (error) {
+    app.backupJob = { active: false, progress: {}, message: "" };
+    updateBackupJob();
+    showError(`No se inició el respaldo: ${error.message || error}`);
+    resumeBackupJob();
+  }
+}
+
+async function downloadFrom(path, fallbackName) {
+  const response = await fetchWithTimeout(apiUrl(path), {}, 180000);
+  if (!response.ok) {
+    let msg = `HTTP ${response.status}`;
+    try {
+      const err = await response.json();
+      if (err && err.message) msg = err.message;
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = match ? match[1] : fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
 
 window.triggerGlobalReport = async function () {
   if (window.AppState.busy) return;
   hideError();
-  const format =
-    ($("#global-format")?.value || "csv").toLowerCase() === "xlsx"
-      ? "xlsx"
-      : "csv";
+  const format = ($("#global-format")?.value || "csv").toLowerCase() === "xlsx" ? "xlsx" : "csv";
   try {
     setBusy(true);
-    const suffix = window.AppState.getCutoffQuery
-      ? window.AppState.getCutoffQuery()
-      : "";
-    const url = apiUrl(
-      `${API.globalReport}${suffix}${suffix ? "&" : "?"}format=${format}`,
-    );
-    const response = await fetchWithTimeout(url, {}, 180000);
-    if (!response.ok) {
-      let msg = "";
-      try {
-        const err = await response.json();
-        if (err && err.message) msg = err.message;
-      } catch (_) {}
-      throw new Error(msg || `HTTP ${response.status}`);
-    }
-    const blob = await response.blob();
-    const s3Count = response.headers.get("X-Report-S3-Count");
-    const historicCount = response.headers.get("X-Report-Historic-Count");
-    const downloadUrl = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    a.href = downloadUrl;
-    a.download = `Consulta_Global_S3_${stamp}.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(downloadUrl);
-    const histNum = Number(historicCount);
-    if (Number.isFinite(histNum) && histNum > 0) {
-      const s3Num = Number(s3Count);
-      $("#action-result").textContent = `Se generó el reporte global (${
-        Number.isFinite(s3Num) ? s3Num : 0
-      } de S3 · ${histNum} de histórico).`;
-    } else {
-      $("#action-result").textContent = `Se generó el reporte global (${
-        format === "xlsx" ? "Excel" : "CSV"
-      }).`;
-    }
+    await downloadFrom(`${API.globalReport}?format=${format}`, `Consulta_Global_S3_${stamp}.${format}`);
+    $("#action-result").textContent = `Se generó la consulta global (${format === "xlsx" ? "Excel" : "CSV"}).`;
   } catch (error) {
-    console.error("Error en global-report:", error);
-    const detail =
-      error && error.message && !/^HTTP /.test(error.message)
-        ? ` ${error.message}`
-        : "";
-    showError(`No fue posible generar el reporte global.${detail}`);
+    showError(`No fue posible generar la consulta global. ${error.message || ""}`);
   } finally {
     setBusy(false);
+    renderSummary();
+  }
+};
+
+window.triggerLastReport = async function () {
+  if (window.AppState.busy) return;
+  hideError();
+  try {
+    setBusy(true);
+    await downloadFrom(API.lastReport, "Reporte_Limpieza.csv");
+    $("#action-result").textContent = "Se descargó el reporte de la última depuración.";
+  } catch (error) {
+    showError(`No fue posible descargar el reporte. ${error.message || ""}`);
+  } finally {
+    setBusy(false);
+    renderSummary();
   }
 };
 
 /* =====================================================================
-   VIEW SWITCH
+   VIEW SWITCH / BOOT
    ===================================================================== */
 function syncHash() {
-  const section = (window.AppState.currentSection || "CLEANUP").toLowerCase();
-  const hash = `#/${section}`;
+  const hash = `#/${window.AppState.section.toLowerCase()}`;
   if (location.hash !== hash) history.replaceState(null, "", hash);
 }
 
 function applyHash() {
   const h = (location.hash || "").toLowerCase();
-  if (h.includes("historic")) window.AppState.currentSection = "HISTORIC";
-  else if (h.includes("cleanup")) window.AppState.currentSection = "CLEANUP";
+  if (h.includes("conservados")) window.AppState.section = "CONSERVADOS";
+  else if (h.includes("respaldos")) window.AppState.section = "RESPALDOS";
+  else window.AppState.section = "CICLO";
 }
 
-/* =====================================================================
-   BOOT
-   ===================================================================== */
 document.addEventListener("click", (e) => {
-  const btn =
-    e.target && e.target.closest
-      ? e.target.closest(".status-toggle-btn")
-      : null;
-  if (btn && btn.dataset && btn.dataset.s3Path) {
-    window.AppState.toggleStatus(btn.dataset.s3Path);
+  const tab = e.target?.closest?.("[data-section]");
+  if (tab) {
+    window.AppState.switchSection(tab.dataset.section);
+    return;
+  }
+  if (e.target?.closest?.("#btn-backup")) {
+    startBackup();
+    return;
+  }
+  if (e.target?.closest?.("#btn-backup-sort")) {
+    const app = window.AppState;
+    app.backupSort = app.backupSort === "age" ? "project" : "age";
+    renderMain();
+    return;
+  }
+  const btn = e.target?.closest?.("[data-action]");
+  if (btn && btn.dataset.id && !btn.disabled) {
+    changeConserved(btn.dataset.action, [btn.dataset.id]);
   }
 });
 
 document.addEventListener("change", (e) => {
-  if (e.target && e.target.classList.contains("select-all-check")) {
-    window.AppState.setAllActive(
-      e.target.checked ? "Descartado" : "Conservado",
-    );
-    const next = document.querySelector(
-      "#main-content-container .select-all-check",
-    );
-    if (next) next.focus();
-  }
+  if (!e.target?.classList?.contains("select-all-check")) return;
+  const app = window.AppState;
+  const conserve = e.target.checked;
+  const ids = app.bundles.filter((b) => Boolean(b.conservado) !== conserve).map((b) => b.id);
+  changeConserved(conserve ? "conserve" : "release", ids);
 });
 
 document.addEventListener("DOMContentLoaded", () => {
   tickClock();
   setInterval(tickClock, 1000);
   applyHash();
-
-  const retryBtn = document.getElementById("app-alert-retry");
-  if (retryBtn) {
-    retryBtn.addEventListener("click", () => {
-      hideError();
-      window.AppState.fetchScanBundles({ refresh: true });
-    });
-  }
-
-  const recentSortBtn = document.getElementById("recent-sort-btn");
-  if (recentSortBtn) {
-    recentSortBtn.addEventListener("click", () => {
-      const app = window.AppState;
-      app.recentSort = app.recentSort === "proximity" ? "project" : "proximity";
-      renderRecentSection();
-    });
-  }
-
+  $("#app-alert-retry")?.addEventListener("click", () => {
+    hideError();
+    window.AppState.loadAll({ refresh: true });
+  });
+  $("#btn-refresh")?.addEventListener("click", () => window.AppState.loadAll({ refresh: true }));
+  $("#recent-sort-btn")?.addEventListener("click", () => {
+    const app = window.AppState;
+    app.recentSort = app.recentSort === "proximity" ? "project" : "proximity";
+    renderRecentSection();
+  });
   window.AppState.init();
 });

@@ -1,0 +1,170 @@
+"""RESPALDO: sube bundles a S3. Sustituye a s3.py.
+
+Cambios respecto a s3.py:
+  - LEGACY no vuelve a subir un bundle que la depuración ya borró
+    (consulta _lifecycle/LEGACY/deleted.json, compartido por PROD y COB).
+  - NEW solo respalda proyectos que cambiaron desde su último respaldo, salvo
+    con force=True (botón "Respaldar ahora"), que los respalda todos.
+  - Sin API key en el código: usa dataiku.api_client() (usuario del scenario).
+  - Un host fuera del mapa de servidores no hace nada.
+  - Modo simulación (LC_DRY_RUN): calcula y reporta, no sube.
+"""
+import os
+from datetime import datetime
+
+from . import inventory
+from .config import LEGACY_BASE_DIR, PROJECT_BUNDLES_SEGMENT
+
+MAX_ERR = 200
+
+
+def _err(e):
+    return ("%s: %s" % (type(e).__name__, e))[:MAX_ERR]
+
+
+# --------------------------------------------------------------------------
+# LEGACY (AFU8 / JVPI): respaldos de activación del disco -> pool compartido
+# --------------------------------------------------------------------------
+def run_legacy(folder, state, settings, log=print):
+    base_dir = LEGACY_BASE_DIR
+    if not os.path.isdir(base_dir) or not os.access(base_dir, os.R_OK):
+        raise RuntimeError("No se puede leer %s" % base_dir)
+
+    existing = {inventory.norm(p) for p in folder.list_paths_in_partition() or []}
+    deleted = state.deleted()
+    deleted_paths = {inventory.norm(v.get("s3_path")) for v in deleted.values()}
+
+    stats = {"subidos": 0, "omitidos_existentes": 0, "omitidos_borrados": 0, "errores": 0}
+    errors = []
+    for root, _dirs, files in os.walk(base_dir):
+        for name in files:
+            local = os.path.join(root, name)
+            rel = os.path.relpath(local, base_dir).split(os.sep)
+            if len(rel) < 2:
+                continue
+            project, bundle_dir = rel[0], rel[1]
+            # Mismo formato que s3.py, para convivir con lo que ya existe en S3.
+            s3_path = "%s/%s/%s" % (project, PROJECT_BUNDLES_SEGMENT, "/".join(rel[1:]))
+            bundle_path = inventory.norm("%s/%s/%s" % (project, PROJECT_BUNDLES_SEGMENT, bundle_dir))
+            if _matches_deleted(bundle_path, deleted_paths):
+                stats["omitidos_borrados"] += 1
+                continue
+            if inventory.norm(s3_path) in existing or _exists_with_prefix(s3_path, existing):
+                stats["omitidos_existentes"] += 1
+                continue
+            if settings.dry_run:
+                stats["subidos"] += 1
+                continue
+            try:
+                with open(local, "rb") as fh:
+                    folder.upload_stream(s3_path, fh)
+                stats["subidos"] += 1
+            except Exception as e:
+                stats["errores"] += 1
+                errors.append({"archivo": s3_path, "error": _err(e)})
+                log("ERROR %s -> %s" % (s3_path, _err(e)))
+    return stats, errors
+
+
+def _strip_dataiku(path):
+    p = inventory.norm(path)
+    return p[len("/dataiku"):] if p.lower().startswith("/dataiku/") else p
+
+
+def _matches_deleted(bundle_path, deleted_paths):
+    target = _strip_dataiku(bundle_path)
+    return any(_strip_dataiku(d) == target for d in deleted_paths)
+
+
+def _exists_with_prefix(s3_path, existing):
+    # La carpeta puede listar las rutas con prefijo "dataiku/" según su configuración.
+    return inventory.norm("dataiku/" + s3_path) in existing
+
+
+# --------------------------------------------------------------------------
+# NEW (EILW / COXA / G004 / TUZR): exporta por API -> dataiku/{ENV}/{NICK}/
+# --------------------------------------------------------------------------
+def _client():
+    host, key = os.environ.get("DSS_HOST"), os.environ.get("DSS_API_KEY")
+    if host and key:
+        import dataikuapi
+        client = dataikuapi.DSSClient(host, key)
+        try:
+            client._session.verify = False
+        except Exception:
+            pass
+        return client
+    import dataiku
+    return dataiku.api_client()
+
+
+def _last_modified(project_info):
+    tag = project_info.get("versionTag") or {}
+    return tag.get("lastModifiedOn") or 0
+
+
+def run_new(folder, state, settings, server, log=print, force=False, on_progress=None):
+    client = _client()
+    backups = state.backups()
+    stats = {"subidos": 0, "sin_cambios": 0, "errores": 0}
+    errors = []
+
+    try:
+        projects = client.list_projects()
+    except Exception:
+        projects = [{"projectKey": k} for k in client.list_project_keys()]
+
+    projects = sorted((p for p in projects if p.get("projectKey")), key=lambda p: p["projectKey"])
+    for idx, info in enumerate(projects):
+        pkey = info["projectKey"]
+        if on_progress:
+            on_progress(idx, len(projects), pkey, stats)
+        modified = _last_modified(info)
+        prev = backups.get(pkey) or {}
+        if (not force and modified and prev.get("last_status") == "ok"
+                and prev.get("last_modified_on") == modified):
+            stats["sin_cambios"] += 1
+            continue
+
+        bundle = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        s3_path = "dataiku/%s/%s/%s/%s.zip" % (server["env"], server["nickname"], pkey, bundle)
+        if settings.dry_run:
+            stats["subidos"] += 1
+            continue
+
+        project = client.get_project(pkey)
+        created = False
+        try:
+            project.export_bundle(bundle)
+            created = True
+            stream = project.get_exported_bundle_archive_stream(bundle)
+            raw = getattr(stream, "raw", stream)
+            if hasattr(raw, "decode_content"):
+                raw.decode_content = True
+            folder.upload_stream(s3_path, raw)
+            try:
+                stream.close()
+            except Exception:
+                pass
+            backups[pkey] = {"last_status": "ok", "last_modified_on": modified,
+                             "last_s3_path": s3_path, "at": _now()}
+            stats["subidos"] += 1
+        except Exception as e:
+            backups[pkey] = dict(prev, last_status="error", last_error=_err(e), at=_now())
+            stats["errores"] += 1
+            errors.append({"proyecto": pkey, "error": _err(e)})
+            log("ERROR %s -> %s" % (pkey, _err(e)))
+        finally:
+            if created:
+                try:
+                    project.delete_exported_bundle(bundle)
+                except Exception as e:
+                    log("AVISO: no se pudo borrar el bundle %s de %s: %s" % (bundle, pkey, e))
+        # Se guarda por proyecto: si la corrida se interrumpe, no se pierde lo hecho.
+        state.save_backups(backups)
+
+    return stats, errors
+
+
+def _now():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")

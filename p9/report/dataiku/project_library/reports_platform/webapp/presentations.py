@@ -1298,6 +1298,47 @@ def load_slides_deck(folder=None) -> Dict[str, Any]:
     return seed
 
 
+def _prune_slides_versions(
+    deck: Dict[str, Any], user: Optional[str] = None, folder=None
+) -> List[str]:
+    """Retira del estado las versiones sin audiencia vigente en el deck.
+
+    Con el deck vacío se retiran todas, incluida la general. Los archivos
+    .pptx generados se conservan.
+    """
+    folder_obj = storage.get_folder(folder=folder)
+    with storage.LOCK:
+        estado = storage.read_json(folder_obj, slides_estado_path())
+        if not isinstance(estado, dict):
+            return []
+        allowed = set()
+        if deck.get("slides"):
+            allowed = {"general"} | set(deck.get("audiencias") or [])
+        removed = set()
+        for key in ("versiones", "versiones_autorizadas"):
+            versions = estado.get(key)
+            if not isinstance(versions, dict):
+                continue
+            removed.update(tag for tag in versions if tag not in allowed)
+            estado[key] = {
+                tag: name for tag, name in versions.items() if tag in allowed
+            }
+        if not removed:
+            return []
+        if not allowed:
+            estado = default_slides_estado()
+        save_slides_estado(estado, folder=folder)
+    result = sorted(removed)
+    storage.append_audit(
+        folder_obj,
+        SLIDES_AUDIT_PATH,
+        "slides_versions_pruned",
+        user=user,
+        detail=",".join(result),
+    )
+    return result
+
+
 def save_slides_deck(
     payload: Any,
     user: Optional[str] = None,
@@ -1347,6 +1388,7 @@ def save_slides_deck(
         user=user,
         detail="version={}".format(version),
     )
+    _prune_slides_versions(normalized, user=user, folder=folder)
     normalized["persisted"] = True
     return normalized
 

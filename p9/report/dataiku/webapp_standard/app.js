@@ -5904,7 +5904,6 @@ function enviosPptAudienceTags(group) {
     }
   };
   (enviosState.catalogo || []).forEach(add);
-  Object.keys(enviosState.autorizados || {}).forEach(add);
   if (group) add(group.audiencia);
   return tags;
 }

@@ -1479,8 +1479,8 @@
             <p class="state-sub">
               El scenario RESPALDO sube a S3 los bundles de los proyectos que
               cambiaron desde su último respaldo. En <strong>Respaldos y
-              reportes</strong> se consulta qué se respaldó y cuándo, y se puede
-              lanzar un respaldo al momento.
+              reportes</strong> se consulta el historial de
+              respaldos y es posible ejecutar un respaldo bajo demanda.
             </p>
           </section>
           <section class="state-block">
@@ -1496,7 +1496,7 @@
             <h3 class="field-label">3 · Conservar</h3>
             <p class="state-sub">
               Durante la ventana (<span id="guide-ventana">1 día hábil</span>),
-              marque <strong>Conservar</strong> en los bundles que deban
+              se deben marcar como <strong>Conservar</strong> los bundles que deban
               preservarse. Quedan protegidos en todos los ciclos hasta que se
               liberen.
             </p>
@@ -1505,7 +1505,7 @@
             <h3 class="field-label">4 · Depuración automática</h3>
             <p class="state-sub">
               Al vencer la ventana, el scenario AVISO_DEPURACION elimina los
-              bundles marcados <strong>Se eliminará</strong> y deja un reporte. Si
+              bundles marcados como <strong>Se eliminará</strong> y genera un reporte. Si
               no se realiza ninguna acción, la depuración procede.
             </p>
           </section>
@@ -1582,9 +1582,13 @@
           </div>
         </div>
         <footer class="slip-foot">
-          <span>La eliminación la ejecuta el scenario AVISO_DEPURACION, al vencer la ventana o al lanzarla desde el ciclo</span>
+          <span>La eliminación la ejecuta el scenario AVISO_DEPURACION, al vencer la ventana o al solicitarla desde el ciclo</span>
           <span>BN-A</span>
         </footer>
+        <p class="size-note" id="size-note" hidden>
+          Los tamaños son aproximados: se estiman con una muestra de los archivos
+          de cada bundle.
+        </p>
       </article>
 
       <article class="slip" id="recent-slip" aria-labelledby="recent-title">
@@ -1612,9 +1616,8 @@
               </button>
             </div>
             <p class="recent-note">
-              Bundles que todavía no alcanzan la antigüedad mínima. «Días para
-              entrar a la regla» indica cuánto falta para que puedan salir en un
-              aviso.
+              Bundles que aún no alcanzan la antigüedad mínima. «Días para entrar a la
+              regla» indica el tiempo restante para que puedan incluirse en un aviso.
             </p>
             <div id="recent-content"></div>
           </div>

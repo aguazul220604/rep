@@ -6,6 +6,8 @@ Formatos soportados (con o sin prefijo "dataiku/", según la ruta de la carpeta)
 """
 import hashlib
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .config import NEW_FLOW_EXTENSIONS, PROJECT_BUNDLES_SEGMENT, STATE_ROOT
@@ -119,6 +121,50 @@ def scan(folder, scope, with_sizes=False):
             if rec["fecha"] is None and last:
                 rec["fecha"] = datetime.fromtimestamp(last / 1000.0)
     return [r for r in bundles.values() if r["fecha"] is not None]
+
+
+def apply_sizes(records, cache):
+    """Copia a `records` los tamaños ya conocidos. Devuelve los que faltan."""
+    missing = []
+    for rec in records:
+        known = cache.get(rec["id"])
+        if known and known[0] == len(rec["files"]):
+            rec.update({"size_mb": known[1], "size_approx": known[2], "size_checked": True})
+        elif not rec.get("size_checked"):
+            missing.append(rec)
+    return missing
+
+
+def fill_sizes(folder, records, cache, budget_s, sample=5, workers=8):
+    """Tamaños para la webapp. Exacto hasta `sample` archivos por bundle (NEW es
+    un solo .zip); con más, promedio de la muestra por número de archivos.
+    Se detiene al agotar `budget_s`. Devuelve True si quedaron pendientes."""
+    deadline = time.monotonic() + budget_s
+
+    def measure(rec):
+        if time.monotonic() > deadline:
+            return
+        files = rec["files"]
+        n = len(files)
+        picked = files if n <= sample else [files[i * (n - 1) // (sample - 1)] for i in range(sample)]
+        sizes = []
+        for path in picked:
+            try:
+                sizes.append((folder.get_path_details(path) or {}).get("size") or 0)
+            except Exception:
+                pass
+        if sizes and sum(sizes):
+            mb = max(0.01, round(sum(sizes) / float(len(sizes)) * n / (1024.0 * 1024.0), 2))
+            cache[rec["id"]] = (n, mb, len(sizes) < n)
+        # Si no se pudo leer, no se reintenta hasta el siguiente escaneo.
+        rec["size_checked"] = True
+
+    missing = apply_sizes(records, cache)
+    if missing:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(measure, missing))
+        missing = apply_sizes(records, cache)
+    return bool(missing)
 
 
 def public(rec):

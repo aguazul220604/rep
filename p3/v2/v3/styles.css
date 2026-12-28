@@ -685,6 +685,22 @@ body.confirm-open {
 #recent-slip .table .project-cell {
   color: var(--signal) !important;
   font-weight: 700;
+  border-right: 1px solid var(--rule-light);
+}
+#recent-slip .table tbody tr.project-start td {
+  box-shadow: inset 0 1px 0 var(--rule-strong);
+}
+.size-note {
+  margin: var(--s4) 0 0;
+  color: var(--ink-soft);
+  font-size: var(--t-label);
+}
+.project-count {
+  display: block;
+  margin-top: var(--s1);
+  color: var(--ink-soft);
+  font-size: var(--t-label);
+  font-weight: 400;
 }
 
 .stamp-slot {
@@ -1416,11 +1432,37 @@ footer.masthead .masthead-meta {
   overflow-y: auto;
 }
 .backup-progress {
-  display: block;
-  width: 100%;
-  height: 8px;
+  height: 24px;
   margin: var(--s4) 0 var(--s2);
-  accent-color: var(--info);
+  background: var(--rule-light);
+  border: 1px solid var(--rule-strong);
+  overflow: hidden;
+}
+.backup-progress-fill {
+  display: block;
+  height: 100%;
+  min-width: 24px; /* visible también con 0 proyectos terminados */
+  background-color: var(--info);
+  background-image: linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.32) 25%,
+    transparent 25% 50%,
+    rgba(255, 255, 255, 0.32) 50% 75%,
+    transparent 75%
+  );
+  background-size: 32px 32px;
+  transition: width 0.6s var(--ease);
+  animation: backup-stripes 1s linear infinite;
+}
+@keyframes backup-stripes {
+  to {
+    background-position: 32px 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backup-progress-fill {
+    animation: none;
+  }
 }
 .backup-chart {
   display: flex;
@@ -1488,46 +1530,33 @@ footer.masthead .masthead-meta {
   cursor: pointer;
 }
 
-/* Riesgo de eliminar un bundle: indicador en la tabla y modal de detalle */
-.risk-alto {
-  --risk: var(--signal);
-}
-.risk-medio {
-  --risk: var(--warn);
-}
-.risk-bajo {
-  --risk: var(--ok);
-}
+/* Detalle de un bundle: icono en la tabla y modal */
 .version-cell {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2) var(--s3);
 }
-.risk-btn {
+.info-btn {
   display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  padding: 2px var(--s2);
+  padding: 3px;
   background: transparent;
   border: 1px solid transparent;
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  white-space: nowrap;
   cursor: pointer;
 }
-.risk-btn:hover {
-  border-color: var(--risk);
+.info-btn:hover {
+  border-color: var(--rule-strong);
 }
-.risk-icon {
+.info-icon {
   display: grid;
   place-items: center;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--risk);
+  background: var(--c-blanco);
   color: var(--c-azul-oscuro);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
   font-weight: 700;
 }
 .info-dialog {
@@ -1536,6 +1565,11 @@ footer.masthead .masthead-meta {
   font-family: var(--font-mono);
   font-size: var(--t-small);
   color: var(--panel-ink-mid);
+}
+.info-dialog .confirm-mark {
+  background: var(--c-blanco);
+  border-color: var(--c-blanco);
+  color: var(--c-azul-oscuro);
 }
 .info-dialog .confirm-title {
   font-size: var(--t-heading);
@@ -1546,16 +1580,19 @@ footer.masthead .masthead-meta {
 .info-dialog .field-label {
   color: var(--panel-ink-soft);
 }
-.risk-summary {
+.info-summary {
   padding: var(--s3) var(--s4);
   border: 1px solid var(--panel-rule);
-  border-left: 4px solid var(--risk);
   background: var(--panel-raised);
-}
-.risk-level {
-  margin-bottom: var(--s1);
   color: var(--panel-ink);
+}
+.info-level {
+  margin-bottom: var(--s1);
   font-weight: 700;
+}
+.info-note {
+  margin: var(--s4) 0;
+  color: var(--panel-ink-soft);
 }
 .info-facts {
   display: grid;
@@ -1585,10 +1622,6 @@ footer.masthead .masthead-meta {
   padding: var(--s2) 0;
   border-top: 1px solid var(--panel-rule-light);
   overflow-wrap: anywhere;
-}
-.info-note {
-  margin: var(--s4) 0;
-  color: var(--panel-ink-soft);
 }
 
 /* Versiones que no se eliminan, dentro de la lista del ciclo */

@@ -178,6 +178,8 @@ function tickClock() {
 /* =====================================================================
    STATE
    ===================================================================== */
+const SIZES_RETRY_MS = 5000;
+
 window.AppState = {
   section: "CICLO",
   isLoading: false,
@@ -200,6 +202,10 @@ window.AppState = {
   conserved: [],
   scanTs: "",
   recentSort: "project",
+  seenBackupRun: "", // último respaldo incluido en los datos en pantalla
+  sizesApprox: false,
+  sizesTimer: null,
+  changes: 0, // aumenta con cada carga o marca; evita pintar datos ya superados
 
   async init() {
     await this.loadAll();
@@ -207,6 +213,7 @@ window.AppState = {
 
   async loadAll({ refresh = false } = {}) {
     this.isLoading = true;
+    this.changes += 1;
     hideError();
     renderPreloader("Consultando el ciclo y el pool de S3…");
     renderAll();
@@ -215,18 +222,8 @@ window.AppState = {
         getJson(API.status),
         getJson(API.bundles + (refresh ? "?refresh=1" : "")),
       ]);
-      this.server = status.server || this.server;
-      this.settings = status.settings || {};
-      this.cycle = status.cycle || {};
-      this.conservedCount = status.conserved_count || 0;
-      this.mode = bundles.mode;
-      this.deadline = bundles.deadline || "";
-      this.bundles = bundles.bundles || [];
-      this.recent = bundles.recent || [];
-      this.projects = bundles.projects || {};
+      this.applyData(status, bundles);
       this.latestToDelete.clear();
-      this.purgeBlockReason = bundles.purge_block_reason || "";
-      this.scanTs = bundles.scan_ts || "";
       if (this.section === "CONSERVADOS") await this.loadConserved();
       if (this.section === "RESPALDOS") await this.loadBackups();
     } catch (error) {
@@ -242,6 +239,47 @@ window.AppState = {
       renderPreloader();
       renderAll();
     }
+  },
+
+  applyData(status, bundles) {
+    this.server = status.server || this.server;
+    this.settings = status.settings || {};
+    this.cycle = status.cycle || {};
+    this.conservedCount = status.conserved_count || 0;
+    this.mode = bundles.mode;
+    this.deadline = bundles.deadline || "";
+    this.bundles = bundles.bundles || [];
+    this.recent = bundles.recent || [];
+    this.projects = bundles.projects || {};
+    this.purgeBlockReason = bundles.purge_block_reason || "";
+    this.scanTs = bundles.scan_ts || "";
+    this.seenBackupRun = bundles.backup_run || "";
+    this.sizesApprox = Boolean(bundles.sizes_approx);
+    // El backend limita el tiempo por consulta: los tamaños que falten se piden después.
+    clearTimeout(this.sizesTimer);
+    if (bundles.sizes_pending) {
+      this.sizesTimer = setTimeout(() => {
+        this.refreshQuietly({ fullSizes: true }).catch((error) => console.warn("No se completaron los tamaños", error));
+      }, SIZES_RETRY_MS);
+    }
+  },
+
+  /* Actualiza todas las secciones sin pantalla de carga ni perder lo que el usuario eligió. */
+  async refreshQuietly({ refresh = false, fullSizes = false } = {}) {
+    const query = refresh ? "?refresh=1" : fullSizes ? "?sizes=full" : "";
+    let status, bundles, backups, stamp;
+    do {
+      stamp = this.changes;
+      [status, bundles] = await Promise.all([getJson(API.status), getJson(API.bundles + query)]);
+      // Después de /bundles, para aprovechar el escaneo que acaba de hacer.
+      backups = await getJson(API.backups);
+    } while (stamp !== this.changes);
+    this.applyData(status, bundles);
+    this.backups = backups;
+    // Una versión elegida que ya no es la última deja de estar elegida.
+    const latest = new Set(keptVersions().filter((b) => b.razon === "ultima_version").map((b) => b.id));
+    for (const id of [...this.latestToDelete]) if (!latest.has(id)) this.latestToDelete.delete(id);
+    renderAll();
   },
 
   async loadConserved() {
@@ -455,10 +493,10 @@ function actionBtn(b) {
   return `<button class="status-toggle-btn descartado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} aria-label="Conservar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✖</span><span>Se eliminará</span></button>`;
 }
 
-/* Riesgo de eliminar un bundle. Solo informa: la depuración no lo usa. */
-const RISK_NEW_DAYS = 30; // la última versión es tan nueva que quizá no se ha probado
-const RISK_GAP_DAYS = 90; // salto grande hasta la siguiente versión que queda
-const RISK_LABELS = { alto: "Riesgo alto", medio: "Riesgo medio", bajo: "Riesgo bajo" };
+/* Qué pasa si se elimina un bundle. Solo informa: la depuración no lo usa. */
+const IMPACT_NEW_DAYS = 30; // la última versión es tan nueva que quizá no se ha probado
+const IMPACT_GAP_DAYS = 90; // salto grande hasta la siguiente versión que queda
+const RISK_LABELS = { alto: "Riesgo alto", medio: "Riesgo medio", bajo: "Riesgo bajo" }; // solo en el modal
 
 function parseDate(text) {
   return new Date(String(text || "").replace(" ", "T"));
@@ -484,25 +522,25 @@ function remainingVersions(b) {
     });
 }
 
-function bundleRisk(b) {
+function deleteImpact(b) {
   const info = window.AppState.projects[b.proyecto];
   if (!info) return null;
   const left = remainingVersions(b);
   const created = parseDate(b.fecha);
   const newer = left.filter((v) => parseDate(v.fecha) >= created);
   if (info.existe === false) {
-    return { level: "alto", left, reason: "El proyecto no aparece en Dataiku (se borró o la webapp no tiene acceso), así que quizá no se pueda generar otro respaldo." };
+    return { level: "alto", left, reason: "El proyecto no aparece en Dataiku (fue eliminado o la webapp no tiene acceso), por lo que es posible que no se pueda generar otro respaldo." };
   }
   if (left.length === 0) {
     return { level: "alto", left, reason: "Si se elimina, no quedará ningún respaldo del proyecto en S3." };
   }
   if (newer.length === 0) {
-    return { level: "alto", left, reason: `Es la versión más reciente del proyecto. Si se elimina, la más nueva que quedará será la del ${left[0].fecha.slice(0, 10)}.` };
+    return { level: "alto", left, reason: `Es la versión más reciente del proyecto. Si se elimina, la más reciente disponible será la del ${left[0].fecha.slice(0, 10)}.` };
   }
   if (left.length === 1) {
     const age = daysBetween(parseDate(left[0].fecha), new Date());
-    if (age < RISK_NEW_DAYS) {
-      return { level: "alto", left, reason: `Si se elimina, solo quedará una versión, creada hace ${plural(Math.max(0, age), "día", "días")}. Si esa versión tiene un problema, no habrá otra a la cual volver.` };
+    if (age < IMPACT_NEW_DAYS) {
+      return { level: "alto", left, reason: `Si se elimina, solo quedará una versión, creada hace ${plural(Math.max(0, age), "día", "días")}. Si esa versión presenta un problema, no habrá otra disponible para restaurar.` };
     }
     return { level: "medio", left, reason: "Si se elimina, solo quedará una versión del proyecto en S3." };
   }
@@ -510,16 +548,15 @@ function bundleRisk(b) {
     return { level: "medio", left, reason: "Si se elimina, solo quedará una versión más reciente que esta; las demás son anteriores." };
   }
   const gap = daysBetween(created, parseDate(newer[newer.length - 1].fecha));
-  if (gap > RISK_GAP_DAYS) {
+  if (gap > IMPACT_GAP_DAYS) {
     return { level: "medio", left, reason: `La siguiente versión que quedará se creó ${gap} días después. Los cambios intermedios no tendrán respaldo.` };
   }
   return { level: "bajo", left, reason: `Quedarán ${newer.length} versiones más recientes; la más cercana se creó ${plural(gap, "día", "días")} después.` };
 }
 
-function riskBtn(b) {
-  const risk = bundleRisk(b);
-  if (!risk) return "";
-  return `<button class="risk-btn risk-${risk.level}" type="button" data-info="${escAttr(b.id)}" aria-haspopup="dialog" aria-label="${RISK_LABELS[risk.level]}: ver detalle de ${escAttr(b.bundle_name)}"><span class="risk-icon" aria-hidden="true">i</span><span>${RISK_LABELS[risk.level]}</span></button>`;
+function infoBtn(b) {
+  if (!window.AppState.projects[b.proyecto]) return "";
+  return `<button class="info-btn" type="button" data-info="${escAttr(b.id)}" aria-haspopup="dialog" title="Ver detalle" aria-label="Ver detalle de ${escAttr(b.bundle_name)}"><span class="info-icon" aria-hidden="true">i</span></button>`;
 }
 
 const INFO_MAX_VERSIONS = 5;
@@ -527,17 +564,17 @@ const INFO_MAX_VERSIONS = 5;
 function openBundleInfo(id, opener) {
   const modal = $("#info-modal");
   const b = [...window.AppState.bundles, ...keptVersions()].find((x) => x.id === id);
-  const risk = b && bundleRisk(b);
-  if (!modal || !risk) return;
+  const impact = b && deleteImpact(b);
+  if (!modal || !impact) return;
   const info = window.AppState.projects[b.proyecto];
   const exists = info.existe === null ? "No se evalúa en este servidor" : info.existe ? "Sí" : "No aparece";
   const estado = window.AppState.latestToDelete.has(b.id)
-    ? "Última versión: se eliminará solo si presiona el botón"
+    ? "Última versión: se eliminará únicamente mediante «Eliminación inmediata»"
     : b.conservado
     ? "Conservado: no se eliminará"
     : b.pospuesto
       ? "Pasa al siguiente aviso"
-      : "Se eliminará si nadie lo conserva";
+      : "Se eliminará si no se marca como Conservar";
   const facts = [
     ["Proyecto", b.proyecto],
     ["Creación", b.fecha],
@@ -547,14 +584,14 @@ function openBundleInfo(id, opener) {
     ["Versiones en S3", info.versiones.length],
     ["Estado", estado],
   ];
-  const shown = risk.left.slice(0, INFO_MAX_VERSIONS);
-  const more = risk.left.length - shown.length;
+  const shown = impact.left.slice(0, INFO_MAX_VERSIONS);
+  const more = impact.left.length - shown.length;
   $("#info-modal-title").textContent = b.bundle_name;
   $("#info-modal-body").innerHTML = `
-    <div class="risk-summary risk-${risk.level}"><p class="risk-level">${RISK_LABELS[risk.level]} al eliminarlo</p><p>${escHtml(risk.reason)}</p></div>
+    <div class="info-summary"><p class="info-level">${RISK_LABELS[impact.level]} al eliminarlo</p><p>${escHtml(impact.reason)}</p></div>
     <dl class="info-facts">${facts.map(([k, v]) => `<div><dt>${escHtml(k)}</dt><dd>${escHtml(fmtText(v))}</dd></div>`).join("")}</dl>
-    <h3 class="field-label">Versiones que quedarían (${risk.left.length})</h3>
-    <ul class="info-versions">${shown.map((v) => `<li><span>${escHtml(v.bundle_name)}</span><span>${escHtml(v.motivo || "Se queda")}</span></li>`).join("") || "<li>Ninguna</li>"}${more > 0 ? `<li>y ${more} más</li>` : ""}</ul>
+    <h3 class="field-label">Versiones que permanecerían (${impact.left.length})</h3>
+    <ul class="info-versions">${shown.map((v) => `<li><span>${escHtml(v.bundle_name)}</span><span>${escHtml(v.motivo || "Permanece")}</span></li>`).join("") || "<li>Ninguna</li>"}${more > 0 ? `<li>y ${more} más</li>` : ""}</ul>
     <p class="info-note">El nivel se calcula con fechas y número de versiones, no con el contenido del bundle. Riesgo bajo no garantiza que sea seguro eliminarlo.</p>`;
 
   const closeBtn = modal.querySelector("button[data-info-close]");
@@ -587,27 +624,27 @@ function renderCycleBanner() {
   const app = window.AppState;
   const s = app.settings || {};
   const dry = s.dry_run
-    ? `<p class="state-sub"><strong>Modo simulación activo:</strong> los scenarios calculan y reportan, pero no suben ni borran nada.</p>`
+    ? `<p class="state-sub"><strong>Modo simulación activo:</strong> los scenarios calculan y reportan, pero no cargan ni eliminan archivos.</p>`
     : "";
   const role =
     app.server.shared_pool && !app.server.cleanup
-      ? `<p class="state-sub">Este servidor comparte el pool con PROD. Lo que marque aquí aplica para ambos; la depuración la ejecuta PROD.</p>`
+      ? `<p class="state-sub">Este servidor comparte el pool con PROD. Las marcas realizadas aquí aplican para ambos; la depuración la ejecuta PROD.</p>`
       : "";
   if (app.mode === "pending" && !app.cycle.notice_sent_at) {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")}: aviso sin confirmar</p>
-      <p class="state-sub">Todavía no se confirma el envío del correo. Mientras no se confirme, no se elimina nada; el siguiente día hábil se reenvía con un plazo nuevo. Puede marcar bundles como <strong>Conservar</strong> desde ahora.</p>${role}${dry}
+      <p class="state-sub">El envío del correo está pendiente de confirmación. Mientras no se confirme, no se elimina ningún bundle; el siguiente día hábil se reenvía con un nuevo plazo. Los bundles pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}${dry}
     </div>`;
   }
   if (app.mode === "pending") {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")} en curso</p>
-      <p class="state-sub">Los bundles marcados <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, márquelos como <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}${dry}
+      <p class="state-sub">Los bundles marcados <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, deben marcarse como <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}${dry}
     </div>`;
   }
   return `<div class="state-block cycle-banner">
     <p class="state-word">Sin ciclo en curso</p>
-    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Vista previa de los bundles que entrarían en ese aviso; puede marcarlos como <strong>Conservar</strong> desde ahora.</p>${role}${dry}
+    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Vista previa de los bundles que se incluirían en ese aviso; pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}${dry}
   </div>`;
 }
 
@@ -633,7 +670,7 @@ function projectsLeftEmpty() {
   return [...new Set(targets.filter((b) => remainingVersions(b).length === 0).map((b) => b.proyecto))];
 }
 
-/* La última versión se conserva salvo que el usuario la elija para "Eliminar ahora". */
+/* La última versión se conserva salvo que el usuario la elija para "Eliminación inmediata". */
 function keptAction(b) {
   const app = window.AppState;
   if (b.razon !== "ultima_version" || b.conservado) {
@@ -651,11 +688,11 @@ function renderPurgeJob() {
   const reason = app.purgeBlockReason;
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
   const text = dry
-    ? "Simula la eliminación de los bundles marcados Se eliminará y genera el reporte. No borra nada."
-    : "Elimina de S3 los bundles marcados Se eliminará, al momento. Al terminar se envía el correo con el resultado. No se puede deshacer.";
-  return `<div class="backup-head"><div><h3 class="field-label">${dry ? "Simular eliminación" : "Eliminar ahora"}</h3><p class="state-sub">${text}</p></div>
+    ? "Simula la eliminación de los bundles marcados como «Se eliminará» y genera el reporte. No se elimina ningún archivo."
+    : "Elimina de S3, de forma inmediata, los bundles marcados como «Se eliminará». Al finalizar se envía un correo con el resultado. Esta acción es irreversible.";
+  return `<div class="backup-head"><div><h3 class="field-label">${dry ? "Simular eliminación" : "Eliminación inmediata"}</h3><p class="state-sub">${text}</p></div>
     <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `${dry ? "Simular" : "Eliminar"} (${n})`}</button></div>
-    <p class="state-sub">Para incluir la última versión de un proyecto, presione <strong>Última versión</strong> en su renglón. Esa elección no se guarda: la depuración automática nunca la elimina.</p>
+    <p class="state-sub">Para incluir la última versión de un proyecto, se debe seleccionar <strong>Última versión</strong> en el renglón correspondiente. La selección no se conserva: la depuración automática nunca elimina la última versión.</p>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
 }
@@ -693,7 +730,7 @@ function renderCiclo() {
             const green = isKept && !app.latestToDelete.has(b.id);
             const cls = [idx === 0 ? "project-start" : "", green ? "is-kept" : ""].join(" ").trim();
             const action = isKept ? keptAction(b) : actionBtn(b);
-            return `<tr class="${cls}">${cell}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : riskBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${action}</td></tr>`;
+            return `<tr class="${cls}">${cell}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${action}</td></tr>`;
           })
           .join(""),
       )
@@ -731,7 +768,7 @@ function renderConservados() {
   return `${slipOpen("Bundles conservados", "conservados")}
     ${renderContextHeader()}
     ${renderTabs()}
-    <div class="state-block"><p class="state-sub">Los bundles conservados no se eliminan en ningún ciclo. Al <strong>Liberar</strong> uno, vuelve a la regla normal y se elimina en el <strong>siguiente</strong> aviso si sigue cumpliéndola (nunca en el ciclo en curso).</p></div>
+    <div class="state-block"><p class="state-sub">Los bundles conservados no se eliminan en ningún ciclo. Al <strong>Liberar</strong> uno, queda sujeto nuevamente a la regla de retención y se elimina en el <strong>siguiente</strong> aviso si la cumple (nunca en el ciclo en curso).</p></div>
     <div class="table-wrap"><table class="table" aria-label="Conservados">
       <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Marcado por</th><th scope="col">Motivo</th><th scope="col">Acción</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -760,13 +797,13 @@ function renderBackupJob() {
   const progress = !job.active
     ? ""
     : total
-      ? `<progress class="backup-progress" max="${total}" value="${done}" aria-label="Avance del respaldo"></progress>
-        <p class="state-sub">${done} de ${total} proyectos · respaldando ${escHtml(fmtText(p.proyecto))} · errores: ${Number(p.stats?.errores) || 0}</p>`
+      ? `<div class="backup-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}" aria-label="Avance del respaldo"><span class="backup-progress-fill" style="width:${Math.min(100, (done / total) * 100).toFixed(1)}%"></span></div>
+        <p class="state-sub backup-progress-text">${done} de ${total} proyectos · respaldando ${escHtml(fmtText(p.proyecto))} · errores: ${Number(p.stats?.errores) || 0}</p>`
       : `<p class="state-sub">Respaldo solicitado; iniciando…</p>`;
-  return `<h3 class="field-label">Respaldo al momento</h3>
+  return `<h3 class="field-label">Respaldo bajo demanda</h3>
     <p class="state-sub">Exporta a S3 los bundles de todos los proyectos del servidor ${escHtml(app.server.nickname || "—")}. No incluye datos, conexiones, code envs ni plugins.</p>
     <div class="btn-row"><button class="btn btn-highlight" type="button" id="btn-backup"${reason || job.active ? " disabled" : ""}>${
-      job.active ? "Respaldo en curso…" : "Respaldar ahora"
+      job.active ? "Respaldo en curso…" : "Ejecutar respaldo"
     }</button></div>
     ${progress}
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
@@ -775,7 +812,19 @@ function renderBackupJob() {
 
 function updateBackupJob() {
   const node = $("#backup-job");
-  if (node) node.innerHTML = renderBackupJob();
+  if (!node) return;
+  const next = document.createElement("div");
+  next.innerHTML = renderBackupJob();
+  const bar = node.querySelector(".backup-progress");
+  const nextBar = next.querySelector(".backup-progress");
+  if (!bar || !nextBar) {
+    node.innerHTML = next.innerHTML;
+    return;
+  }
+  /* Con la barra ya en pantalla solo se actualiza el avance: recrearla reiniciaría la animación. */
+  for (const attr of ["aria-valuemax", "aria-valuenow"]) bar.setAttribute(attr, nextBar.getAttribute(attr));
+  bar.firstElementChild.style.width = nextBar.firstElementChild.style.width;
+  node.querySelector(".backup-progress-text").textContent = next.querySelector(".backup-progress-text").textContent;
 }
 
 function renderBackupChart(months) {
@@ -808,7 +857,7 @@ function renderBackupProjects(projects) {
   const rows = items
     .map(
       (p) =>
-        `<tr><td class="project-cell">${escHtml(p.proyecto)}</td><td class="cell-date">${escHtml(fmtText(p.fecha))}</td><td>${ago(p.dias)}</td><td>${p.versiones}</td><td title="${escAttr(p.s3_path || "")}">${escHtml(fmtText(p.bundle_name))}</td><td>${p.error ? `✖ Último intento falló: ${escHtml(p.error)}` : "✔ Respaldado"}</td></tr>`,
+        `<tr><td class="project-cell">${escHtml(p.proyecto)}</td><td class="cell-date">${escHtml(fmtText(p.fecha))}</td><td>${ago(p.dias)}</td><td>${p.versiones}</td><td title="${escAttr(p.s3_path || "")}">${escHtml(fmtText(p.bundle_name))}</td><td>${p.error ? `✖ Error en el último intento: ${escHtml(p.error)}` : "✔ Respaldado"}</td></tr>`,
     )
     .join("");
   return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Último respaldo por proyecto">
@@ -826,13 +875,13 @@ function renderBackupRuns(runs) {
   const rows = runs
     .map((r) => {
       const st = r.stats || {};
-      const origin = r.origen === "webapp" ? `Botón · ${fmtText(r.usuario)}` : "Programado";
+      const origin = r.origen === "webapp" ? `Manual · ${fmtText(r.usuario)}` : "Programado";
       return `<tr><td class="cell-date">${escHtml(fmtText(r.inicio))}</td><td class="cell-date">${escHtml(fmtText(r.fin))}</td><td>${escHtml(fmtText(r.servidor))}</td><td>${escHtml(origin)}${r.dry_run ? " (simulación)" : ""}</td><td>${st.subidos ?? 0}</td><td>${st.sin_cambios ?? st.omitidos_existentes ?? 0}</td><td>${escHtml(runDetail(r))}</td></tr>`;
     })
     .join("");
-  return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Historial de corridas">
+  return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Historial de ejecuciones">
     <thead><tr><th scope="col">Inicio</th><th scope="col">Fin</th><th scope="col">Servidor</th><th scope="col">Origen</th><th scope="col">Subidos</th><th scope="col">Sin cambios / existentes</th><th scope="col">Resultado</th></tr></thead>
-    <tbody>${rows || `<tr><td colspan="7">El historial empieza con la primera corrida de esta versión.</td></tr>`}</tbody></table></div>`;
+    <tbody>${rows || `<tr><td colspan="7">El historial se genera a partir de la primera ejecución de esta versión.</td></tr>`}</tbody></table></div>`;
 }
 
 function renderRespaldos() {
@@ -845,16 +894,16 @@ function renderRespaldos() {
         "Conservados",
         lr.conservados ?? 0,
       )}${kv("Pospuestos", lr.pospuestos ?? 0)}${kv("Errores", lr.errores ?? 0)}</div>`
-    : emptyBlock("Sin depuraciones registradas", "Todavía no se ha completado ningún ciclo.");
+    : emptyBlock("Sin depuraciones registradas", "No se ha completado ningún ciclo.");
   return `${slipOpen("Respaldos y reportes", "operación")}
     ${renderContextHeader()}
     ${renderTabs()}
     <section class="state-block" id="backup-job" aria-live="polite">${renderBackupJob()}</section>
     <section class="state-block"><h3 class="field-label">Respaldos vigentes en S3 por mes</h3>
-      <p class="state-sub">Últimos 12 meses. Los que ya se depuraron no se cuentan.</p>${renderBackupChart(b.months || [])}</section>
+      <p class="state-sub">Últimos 12 meses. No se incluyen los respaldos depurados.</p>${renderBackupChart(b.months || [])}</section>
     <section class="state-block"><div class="backup-head"><h3 class="field-label">Último respaldo por proyecto (${(b.projects || []).length})</h3>
       <button class="btn btn-secondary" type="button" id="btn-backup-sort">${app.backupSort === "age" ? "Ordenar por proyecto" : "Ordenar por antigüedad"}</button></div>${renderBackupProjects(b.projects || [])}</section>
-    <section class="state-block"><h3 class="field-label">Historial de corridas (últimas 30)</h3>${renderBackupRuns(b.runs || [])}</section>
+    <section class="state-block"><h3 class="field-label">Historial de ejecuciones (últimas 30)</h3>${renderBackupRuns(b.runs || [])}</section>
     <section class="state-block"><h3 class="field-label">Última depuración</h3>${cycleBlock}</section>
     <section class="state-block"><h3 class="field-label">Configuración vigente</h3>
       <div class="amount-foot">${kv("Retención", `${s.retencion_dias} días`)}${kv("Ciclo", cycleDescription(s))}${kv(
@@ -885,6 +934,8 @@ function renderSummary() {
         : `Ciclo ${app.cycle.cycle_id || ""} · depuración el ${app.deadline} 09:00`
       : `Sin ciclo en curso · próximo aviso ${app.settings?.proximo_aviso || "—"}`,
   );
+  const sizeNote = $("#size-note");
+  if (sizeNote) sizeNote.hidden = !app.sizesApprox;
   set("stat-criterio", app.scanTs ? `Escaneo de S3: ${app.scanTs}` : "");
   const guard = $("#authorize-guard");
   if (guard) {
@@ -928,19 +979,33 @@ function renderRecentSection() {
   }
   const big = Number.MAX_SAFE_INTEGER;
   const days = (b) => (Number.isFinite(Number(b.dias_para_limpieza)) && b.dias_para_limpieza !== undefined ? Number(b.dias_para_limpieza) : big);
-  if (app.recentSort === "proximity") {
-    items.sort((a, b) => days(a) - days(b) || String(a.proyecto).localeCompare(String(b.proyecto)));
-  }
-  const rows = items
-    .map(
-      (b) =>
-        `<tr><td class="project-cell">${escHtml(b.proyecto)}</td><td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td>${escHtml(
-          b.dias_para_limpieza !== undefined ? formatRemaining(b.dias_para_limpieza) : "—",
-        )}</td></tr>`,
+  const byProject = (a, b) => String(a.proyecto).localeCompare(String(b.proyecto));
+  const newestFirst = (a, b) => String(b.fecha).localeCompare(String(a.fecha)) || String(b.bundle_name).localeCompare(String(a.bundle_name));
+  // Por proximidad, los proyectos se ordenan según su versión más cercana a la regla.
+  items.sort(
+    app.recentSort === "proximity"
+      ? (a, b) => days(a) - days(b) || byProject(a, b) || newestFirst(b, a)
+      : (a, b) => byProject(a, b) || newestFirst(a, b),
+  );
+  const groups = groupByProject(items);
+  if (countEl) countEl.textContent = `${items.length} bundles · ${groups.size} ${groups.size === 1 ? "proyecto" : "proyectos"}`;
+  const rows = [...groups.entries()]
+    .map(([proyecto, versions]) =>
+      versions
+        .map((b, idx) => {
+          const cell =
+            idx === 0
+              ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}<span class="project-count">${versions.length} ${versions.length === 1 ? "versión" : "versiones"}</span></td>`
+              : "";
+          return `<tr class="${idx === 0 ? "project-start" : ""}">${cell}<td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${escHtml(
+            b.dias_para_limpieza !== undefined ? formatRemaining(b.dias_para_limpieza) : "—",
+          )}</td></tr>`;
+        })
+        .join(""),
     )
     .join("");
   contentEl.innerHTML = `<div class="table-wrap"><table class="table" aria-label="Bundles recientes">
-    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Días para entrar a la regla</th></tr></thead>
+    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col">Días para entrar a la regla</th></tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }
 
@@ -977,6 +1042,7 @@ async function changeConserved(action, ids) {
   try {
     setBusy(true);
     await postJson(action === "release" ? API.release : API.conserve, { ids });
+    app.changes += 1;
     const set = new Set(ids);
     for (const b of app.bundles) {
       if (!set.has(b.id)) continue;
@@ -1039,23 +1105,23 @@ async function followBackup(previousRun, progress = {}) {
       }
       if (last.id && last.id !== previousRun) {
         const n = Number(last.stats?.errores) || 0;
-        const result = last.fallo ? `falló: ${last.fallo}` : n ? `terminó con ${n} ${n === 1 ? "error" : "errores"}` : "terminó sin errores";
+        const result = last.fallo ? `no se completó: ${last.fallo}` : n ? `terminó con ${n} ${n === 1 ? "error" : "errores"}` : "terminó sin errores";
         message = `El respaldo ${result}. Proyectos subidos: ${last.stats?.subidos ?? 0}.`;
         break;
       }
       idle += 1;
       if (seenRunning && idle >= 3) {
-        message = "La corrida terminó sin dejar resultado; pudo haberse interrumpido. Revise el log del scenario en DSS.";
+        message = "La ejecución terminó sin registrar un resultado; es posible que se haya interrumpido. Se recomienda consultar el log del scenario en DSS.";
         break;
       }
       if (!seenRunning && Date.now() - startedAt > BACKUP_START_WAIT_MS) {
-        message = "El scenario no inició. Revise en DSS que exista y que esté disponible.";
+        message = "El scenario no inició. Se recomienda verificar en DSS que exista y esté disponible.";
         break;
       }
     } catch (error) {
       failures += 1;
       if (failures >= 5) {
-        message = "Se perdió la conexión al consultar el avance. El respaldo puede seguir en curso; actualice la página.";
+        message = "Se perdió la conexión al consultar el avance. Es posible que el respaldo continúe en curso; se requiere actualizar la página.";
         break;
       }
     }
@@ -1063,19 +1129,41 @@ async function followBackup(previousRun, progress = {}) {
   app.backupJob = { active: false, progress: {}, message };
   backupPolling = false;
   try {
-    app.backups = await getJson(API.backups + "?refresh=1");
+    await app.refreshQuietly({ refresh: true });
   } catch (error) {
     showError(`No fue posible actualizar los respaldos: ${error.message || error}`);
+    if (app.section === "RESPALDOS" && !app.isLoading) renderMain();
   }
-  if (app.section === "RESPALDOS" && !app.isLoading) renderMain();
+}
+
+/* Detecta respaldos que no se lanzaron desde esta página (calendario u otro usuario). */
+const BACKUP_WATCH_MS = 60000;
+let backupWatching = false;
+
+async function watchBackups() {
+  const app = window.AppState;
+  const idle = () => !document.hidden && !app.isLoading && !app.busy && !app.backupJob.active && !app.purgeJob.active;
+  if (backupWatching || !idle()) return;
+  backupWatching = true;
+  try {
+    const st = await getJson(API.backupStatus);
+    const last = (st.last_run || {}).id || "";
+    if (!idle()) return;
+    if (st.running) followBackup(last, st.progress);
+    else if (last && last !== app.seenBackupRun) await app.refreshQuietly();
+  } catch (error) {
+    console.warn("No se pudo comprobar si hay respaldos nuevos", error);
+  } finally {
+    backupWatching = false;
+  }
 }
 
 async function startBackup() {
   const app = window.AppState;
   if (app.backupJob.active || app.backups.block_reason) return;
   const ok = await window.confirmAction({
-    title: "Respaldar ahora",
-    message: `Se exportarán a S3 los bundles de todos los proyectos del servidor ${app.server.nickname}. Puede tardar varios minutos; no es necesario mantener esta página abierta.`,
+    title: "Ejecutar respaldo",
+    message: `Se exportarán a S3 los bundles de todos los proyectos del servidor ${app.server.nickname}. El proceso puede tardar varios minutos; no es necesario mantener esta página abierta.`,
     confirmLabel: "Respaldar",
   });
   if (!ok || app.backupJob.active) return;
@@ -1088,12 +1176,12 @@ async function startBackup() {
   } catch (error) {
     app.backupJob = { active: false, progress: {}, message: "" };
     updateBackupJob();
-    showError(`No se inició el respaldo: ${error.message || error}`);
+    showError(`No fue posible iniciar el respaldo: ${error.message || error}`);
     resumeBackupJob();
   }
 }
 
-/* Espera el resultado de la solicitud lanzada con "Eliminar ahora". */
+/* Espera el resultado de la solicitud lanzada con "Eliminación inmediata". */
 async function followPurge(requestId) {
   const startedAt = Date.now();
   let seenRunning = false;
@@ -1109,9 +1197,9 @@ async function followPurge(requestId) {
         const what = r.dry_run ? "Simulación terminada: se eliminarían" : "Eliminación terminada:";
         const parts = [plural(r.eliminados, "bundle", "bundles")];
         if (r.conservados) parts.push(`${r.conservados} conservados`);
-        if (r.omitidos) parts.push(`${r.omitidos} omitidos porque ya no cumplen la regla`);
+        if (r.omitidos) parts.push(`${r.omitidos} omitidos por no cumplir la regla`);
         if (r.errores) parts.push(`${r.errores} con error`);
-        return `${what} ${parts.join(" · ")}. Descargue el detalle en «Reporte de la última depuración».`;
+        return `${what} ${parts.join(" · ")}. El detalle está disponible en «Reporte de la última depuración».`;
       }
       if (st.running) {
         seenRunning = true;
@@ -1119,13 +1207,13 @@ async function followPurge(requestId) {
         continue;
       }
       idle += 1;
-      if (seenRunning && idle >= 3) return "La corrida terminó sin dejar resultado. Revise el log del scenario en DSS.";
+      if (seenRunning && idle >= 3) return "La ejecución terminó sin registrar un resultado. Se recomienda consultar el log del scenario en DSS.";
       if (!seenRunning && Date.now() - startedAt > BACKUP_START_WAIT_MS) {
-        return "No se obtuvo resultado del scenario. Revise en DSS que exista y su log.";
+        return "No se obtuvo resultado del scenario. Se recomienda verificar en DSS que exista y consultar su log.";
       }
     } catch (error) {
       failures += 1;
-      if (failures >= 5) return "Se perdió la conexión al consultar el resultado. Actualice la página.";
+      if (failures >= 5) return "Se perdió la conexión al consultar el resultado. Se requiere actualizar la página.";
     }
   }
 }
@@ -1135,18 +1223,18 @@ async function startPurge() {
   const targets = bundlesToDelete();
   if (app.busy || app.purgeJob.active || app.purgeBlockReason || !targets.length) return;
   const dry = app.settings?.dry_run;
-  const high = targets.filter((b) => bundleRisk(b)?.level === "alto").length;
   const count = plural(targets.length, "bundle", "bundles");
   const empty = projectsLeftEmpty();
   const names = empty.slice(0, 5).join(", ") + (empty.length > 5 ? ` y ${empty.length - 5} más` : "");
   const isLatest = (b) => app.latestToDelete.has(b.id);
+  const latest = targets.filter(isLatest).length;
   const ok = await window.confirmAction({
-    title: dry ? "Simular eliminación" : "Eliminar ahora",
+    title: dry ? "Simular eliminación" : "Eliminación inmediata",
     message:
       (dry
-        ? `Se simulará la eliminación de ${count}. No se borrará nada de S3.`
+        ? `Se simulará la eliminación de ${count}. No se eliminará ningún archivo de S3.`
         : `Se eliminarán de S3 ${count} de forma definitiva, sin aviso previo a los usuarios.`) +
-      (high ? ` ${high} ${high === 1 ? "tiene" : "tienen"} riesgo alto.` : "") +
+      (latest ? ` ${latest} ${latest === 1 ? "es la última versión de su proyecto" : "son la última versión de su proyecto"}.` : "") +
       (empty.length ? ` Sin ningún respaldo en S3: ${names}.` : ""),
     confirmLabel: dry ? "Simular" : "Eliminar",
   });
@@ -1165,7 +1253,7 @@ async function startPurge() {
   } catch (error) {
     app.purgeJob = { active: false, message: "" };
     renderAll();
-    showError(`No se inició la eliminación: ${error.message || error}`, true);
+    showError(`No fue posible iniciar la eliminación: ${error.message || error}`, true);
     return;
   }
   app.purgeJob = { active: false, message };
@@ -1305,5 +1393,7 @@ document.addEventListener("DOMContentLoaded", () => {
     app.recentSort = app.recentSort === "proximity" ? "project" : "proximity";
     renderRecentSection();
   });
+  setInterval(watchBackups, BACKUP_WATCH_MS);
+  document.addEventListener("visibilitychange", watchBackups);
   window.AppState.init();
 });

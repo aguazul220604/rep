@@ -1,7 +1,7 @@
 """Backend de la webapp "Backup S3 Management" (v2: ciclo automático).
 
 La webapp no borra: el borrado lo hace el scenario AVISO_DEPURACION, por
-calendario o cuando se lanza aquí con "Eliminar ahora".
+calendario o cuando se lanza aquí con "Eliminación inmediata".
 Aquí el usuario consulta el ciclo y marca "Conservar" o "Liberar" bundles.
 Toda la lógica vive en la librería del proyecto `bundle_lifecycle`, la misma
 que usan los scenarios, y el estado se comparte vía S3 (_lifecycle/{scope}/).
@@ -9,6 +9,7 @@ que usan los scenarios, y el estado se comparte vía S3 (_lifecycle/{scope}/).
 import csv
 import io
 import math
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -22,7 +23,14 @@ from bundle_lifecycle.config import Settings, detect_server
 from bundle_lifecycle.state import State, StateReadError
 
 SCAN_TTL_S = 300
-_CACHE = {"key": None, "ts": 0.0, "records": None, "scan_ts": ""}
+_CACHE = {"key": None, "ts": 0.0, "records": None, "scan_ts": "", "run_id": None}
+
+# Tamaños ya consultados: {id: (archivos, MB, aproximado)}. Un bundle subido no
+# cambia, así que solo se consultan los nuevos.
+_SIZES = {}
+_SIZES_LOCK = threading.Lock()
+SIZES_BUDGET_S = 5        # al abrir la página
+SIZES_BUDGET_FULL_S = 40  # al completar los que falten
 
 REASON_LABELS = {
     "ultima_version": "Última versión",
@@ -66,15 +74,30 @@ def _user():
     return _auth().get("authIdentifier") or "desconocido"
 
 
-def _records(folder, scope, force=False):
+def _records(folder, scope, force=False, run_id=None):
+    """`run_id`: último respaldo terminado. Si cambió desde el escaneo guardado,
+    hay versiones nuevas en S3 y se vuelve a escanear."""
     key = scope
+    if run_id is not None and _CACHE["run_id"] != run_id:
+        force = True
     if (not force and _CACHE["key"] == key and _CACHE["records"] is not None
             and time.monotonic() - _CACHE["ts"] < SCAN_TTL_S):
         return _CACHE["records"], _CACHE["scan_ts"], True
     records = inventory.scan(folder, scope)
     _CACHE.update({"key": key, "ts": time.monotonic(), "records": records,
-                   "scan_ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                   "scan_ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                   "run_id": run_id})
     return records, _CACHE["scan_ts"], False
+
+
+def _fill_sizes(folder, records, budget_s):
+    """Devuelve True si faltan tamaños (o si otra petición los está consultando)."""
+    if not _SIZES_LOCK.acquire(blocking=False):
+        return bool(inventory.apply_sizes(records, _SIZES))
+    try:
+        return inventory.fill_sizes(folder, records, _SIZES, budget_s)
+    finally:
+        _SIZES_LOCK.release()
 
 
 def _invalidate():
@@ -137,7 +160,7 @@ def _visible_projects(server):
 
 
 def _project_info(records, conserved, protected, server):
-    """Versiones en S3 de cada proyecto, para el detalle de riesgo.
+    """Versiones en S3 de cada proyecto, para el detalle de cada bundle.
     Es informativo: la depuración no lo usa."""
     reasons = {rec["id"]: REASON_LABELS.get(reason, reason) for rec, reason in protected}
     visible = _visible_projects(server)
@@ -181,10 +204,13 @@ def api_bundles():
 
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
+    run_id = _view_state(settings, folder, server).last_backup().get("id") or ""
     try:
-        records, scan_ts, cache_hit = _records(folder, server["scope"], force)
+        records, scan_ts, cache_hit = _records(folder, server["scope"], force, run_id)
     except Exception as e:
-        return _err("No se pudo leer la carpeta %s: %s" % (settings.folder, e), 500)
+        return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
+    full = request.args.get("sizes") == "full"
+    sizes_pending = _fill_sizes(folder, records, SIZES_BUDGET_FULL_S if full else SIZES_BUDGET_S)
 
     conserved = state.conserved()
     backups = _view_state(settings, folder, server).backups()
@@ -226,7 +252,9 @@ def api_bundles():
         "projects": _project_info(records, conserved, protected, server),
         "purge_block_reason": _purge_block_reason(settings, server, _auth(), cycle),
         "deadline": cycle.get("deadline") if mode == "pending" else "",
-        "scan_ts": scan_ts, "cache_hit": cache_hit,
+        "scan_ts": scan_ts, "cache_hit": cache_hit, "backup_run": run_id,
+        "sizes_pending": sizes_pending,
+        "sizes_approx": any(r.get("size_approx") for r in records),
         "server": _server_payload(settings, server),
         "settings": _settings_payload(settings, now.date()),
     })
@@ -276,7 +304,7 @@ def api_conserve():
         known.setdefault(it["id"], it)
     missing = [i for i in ids if i not in known]
     if missing:
-        return _err("Hay bundles que no existen en el pool de este servidor. Actualice la vista.",
+        return _err("Hay bundles que no existen en el pool de este servidor. Se requiere actualizar la vista.",
                     409, ids=missing[:20])
 
     marks = {}
@@ -308,21 +336,21 @@ def api_release():
 
 
 # --------------------------------------------------------------------------
-# Respaldos: historial, lista por proyecto y "Respaldar ahora"
+# Respaldos: historial, lista por proyecto y "Ejecutar respaldo"
 # --------------------------------------------------------------------------
 def _backup_block_reason(settings, server, auth):
     """Motivo por el que no se puede usar el botón, o "" si se puede."""
     if not server.get("known"):
         return "Servidor fuera del mapa de servidores vigentes."
     if server.get("flow") != "NEW":
-        return ("No disponible en PROD/COB: ahí solo se copian los respaldos que DSS guarda antes "
+        return ("No disponible en PROD/COB: en ese ambiente solo se copian los respaldos que DSS genera antes "
                 "de cada deploy, no la versión activa.")
     if settings.dry_run:
-        return "Modo simulación activo (LC_DRY_RUN): el respaldo no subiría nada a S3."
+        return "Modo simulación activo (LC_DRY_RUN): el respaldo no cargaría archivos a S3."
     if not auth.get("authIdentifier"):
         return "No fue posible identificar al usuario."
     if not settings.grupos_respaldo & set(auth.get("groups") or []):
-        return "Su usuario no pertenece a los grupos autorizados para respaldar."
+        return "El usuario no pertenece a los grupos autorizados para ejecutar respaldos."
     return ""
 
 
@@ -353,11 +381,12 @@ def api_backups():
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
     view = _view_state(settings, folder, server)
+    run_id = view.last_backup().get("id") or ""
     try:
-        records, scan_ts, _ = _records(folder, server["scope"], force)
+        records, scan_ts, _ = _records(folder, server["scope"], force, run_id)
         runs = view.runs()
     except Exception as e:
-        return _err("No se pudo leer la carpeta %s: %s" % (settings.folder, e), 500)
+        return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
 
     backups = view.backups()
     projects = {}
@@ -392,7 +421,7 @@ def api_backup_status():
     try:
         running = _backup_scenario(settings).get_current_run() is not None
     except Exception as e:
-        return _err("No se pudo consultar el scenario %s: %s" % (settings.scenario_respaldo, e), 500)
+        return _err("No fue posible consultar el scenario %s: %s" % (settings.scenario_respaldo, e), 500)
     view = _view_state(settings, folder, server)
     last = view.last_backup()
     progress = view.progress() if running else {}
@@ -411,23 +440,23 @@ def api_backup_run():
         return _err(reason, 403)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.get("confirm") is not True:
-        return _err("Falta confirmar el respaldo.")
+        return _err("Se requiere confirmar el respaldo.")
     try:
         scenario = _backup_scenario(settings)
         if scenario.get_current_run() is not None:
-            return _err("Ya hay un respaldo en curso.", 409)
+            return _err("Existe un respaldo en curso.", 409)
         if state.purge_lock(settings.lock_ttl_horas):
-            return _err("La depuración está en curso. Intente de nuevo cuando termine.", 409)
+            return _err("La depuración está en curso. Se debe reintentar cuando finalice.", 409)
         previous = state.last_backup().get("id") or ""
         scenario.run({"origen": "webapp", "usuario": auth["authIdentifier"], "forzar": "true"})
     except Exception as e:
         app.logger.exception("No fue posible lanzar el respaldo")
-        return _err("No fue posible lanzar el scenario %s: %s" % (settings.scenario_respaldo, e), 500)
+        return _err("No fue posible ejecutar el scenario %s: %s" % (settings.scenario_respaldo, e), 500)
     return jsonify({"status": "success", "previous_run": previous}), 202
 
 
 # --------------------------------------------------------------------------
-# "Eliminar ahora": lanza AVISO_DEPURACION sin esperar al aviso
+# "Eliminación inmediata": lanza AVISO_DEPURACION sin esperar al aviso
 # --------------------------------------------------------------------------
 def _purge_block_reason(settings, server, auth, cycle):
     """Motivo por el que no se puede usar el botón, o "" si se puede. En
@@ -437,11 +466,11 @@ def _purge_block_reason(settings, server, auth, cycle):
     if not server.get("cleanup"):
         return "Este servidor no depura su pool; la depuración la ejecuta PROD."
     if cycle.get("status") == "pending":
-        return "Hay un ciclo en curso: se respeta el plazo que se avisó a los usuarios."
+        return "Existe un ciclo en curso: se respeta el plazo notificado a los usuarios."
     if not auth.get("authIdentifier"):
         return "No fue posible identificar al usuario."
     if not settings.grupos_depuracion & set(auth.get("groups") or []):
-        return "Su usuario no pertenece a los grupos autorizados para eliminar."
+        return "El usuario no pertenece a los grupos autorizados para eliminar bundles."
     return ""
 
 
@@ -457,7 +486,7 @@ def api_purge_status():
     try:
         running = _purge_scenario(settings).get_current_run() is not None
     except Exception as e:
-        return _err("No se pudo consultar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
+        return _err("No fue posible consultar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
     result = _cycle_for_view(settings, folder, server).get("last_result") or {}
     return jsonify({"status": "success", "running": running, "last_result": result})
 
@@ -472,7 +501,7 @@ def api_purge_run():
         return _err(reason, 403)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.get("confirm") is not True:
-        return _err("Falta confirmar la eliminación.")
+        return _err("Se requiere confirmar la eliminación.")
     # `ultimas`: últimas versiones que el usuario eligió eliminar de forma expresa.
     ids, latest = data.get("ids") or [], data.get("ultimas") or []
     if not all(isinstance(x, list) and all(isinstance(i, str) for i in x) for x in (ids, latest)) \
@@ -484,24 +513,24 @@ def api_purge_run():
     try:
         records, _, _ = _records(folder, server["scope"], force=True)
     except Exception as e:
-        return _err("No se pudo leer la carpeta %s: %s" % (settings.folder, e), 500)
+        return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
     conserved = state.conserved()
     candidates, protected = retention.classify(records, now, settings, conserved, view.backups())
     allowed_latest = {r["id"] for r, why in protected if why == "ultima_version" and r["id"] not in conserved}
     if set(ids) - {r["id"] for r in candidates} or set(latest) - allowed_latest:
-        return _err("La lista cambió desde que se cargó la página. Actualice y revise de nuevo.", 409)
+        return _err("La lista cambió desde que se cargó la página. Se requiere actualizarla y revisarla nuevamente.", 409)
     try:
         scenario = _purge_scenario(settings)
         if scenario.get_current_run() is not None:
             return _err("El scenario de depuración ya está en curso.", 409)
         if any(state.current_lock("RESPALDO@" + n, settings.lock_ttl_horas) for n in state.nicks):
-            return _err("Hay un respaldo en curso. Intente de nuevo cuando termine.", 409)
+            return _err("Existe un respaldo en curso. Se debe reintentar cuando finalice.", 409)
         request_id = now.strftime("%Y-%m-%d_%H%M%S")
         view.save_purge_request({"id": request_id, "ids": ids, "ultimas": latest, "usuario": auth["authIdentifier"]})
         scenario.run({"accion": "depurar_ahora", "solicitud": request_id})
     except Exception as e:
         app.logger.exception("No fue posible lanzar la depuración")
-        return _err("No fue posible lanzar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
+        return _err("No fue posible ejecutar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
     return jsonify({"status": "success", "solicitud": request_id}), 202
 
 
@@ -551,6 +580,7 @@ def api_global_report():
     fmt = "xlsx" if (request.args.get("format") or "csv").lower() in ("xlsx", "excel") else "csv"
     now = cal.now_local(settings.tz)
     records, _, _ = _records(folder, server["scope"])
+    _fill_sizes(folder, records, SIZES_BUDGET_FULL_S)
     conserved = state.conserved()
     backups = _view_state(settings, folder, server).backups()
     candidates, protected = retention.classify(records, now, settings, conserved, backups)
@@ -563,6 +593,8 @@ def api_global_report():
         row = inventory.public(rec)
         row["estado"] = REASON_LABELS.get(reason, reason)
         rows.append(row)
+    for row in rows:
+        row["size_mb"] = row["size_mb"] or ""  # desconocido, no cero
     rows.sort(key=lambda r: (r["proyecto"], r["fecha"]))
     if not rows:
         return _err("No hay bundles en el pool de este servidor.", 404)
@@ -580,7 +612,7 @@ def api_last_report():
     path = (cycle.get("last_result") or {}).get("reporte")
     allowed = "/_lifecycle/%s/" % server["scope"]
     if not path or not path.startswith(allowed):
-        return _err("Todavía no hay reportes de depuración.", 404)
+        return _err("No existen reportes de depuración.", 404)
     try:
         with folder.get_download_stream(path) as stream:
             data = stream.read()

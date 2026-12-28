@@ -191,6 +191,7 @@ window.AppState = {
   deadline: "",
   bundles: [],
   recent: [],
+  projects: {},
   conserved: [],
   scanTs: "",
   recentSort: "project",
@@ -217,6 +218,7 @@ window.AppState = {
       this.deadline = bundles.deadline || "";
       this.bundles = bundles.bundles || [];
       this.recent = bundles.recent || [];
+      this.projects = bundles.projects || {};
       this.scanTs = bundles.scan_ts || "";
       if (this.section === "CONSERVADOS") await this.loadConserved();
       if (this.section === "RESPALDOS") await this.loadBackups();
@@ -349,12 +351,12 @@ function renderHeaderStats() {
     if (n) n.textContent = v;
   };
   const dias = Number(s.retencion_dias) || 180;
-  const criterio = dias % 30 === 0 ? `> ${dias / 30} meses` : `> ${dias} días`;
+  const antiguedad = dias % 30 === 0 ? `${dias / 30} meses` : `${dias} días`;
   set("stat-periodo-top", s.proximo_aviso ? `Próximo aviso: ${s.proximo_aviso}` : "—");
-  set("stat-criterio-top", criterio);
-  set("guide-criterio", criterio);
-  set("guide-ciclo", cycleDescription(s));
-  set("guide-ventana", `${s.ventana_dias_habiles || 1} día(s) hábil(es)`);
+  set("stat-criterio-top", `> ${antiguedad}`);
+  set("guide-criterio", antiguedad);
+  set("guide-ciclo", cycleDescription(s).replace("Aviso cada", "Cada"));
+  set("guide-ventana", Number(s.ventana_dias_habiles || 1) === 1 ? "1 día hábil" : `${s.ventana_dias_habiles} días hábiles`);
 }
 
 function renderContextHeader() {
@@ -446,6 +448,129 @@ function actionBtn(b) {
   return `<button class="status-toggle-btn descartado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} aria-label="Conservar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✖</span><span>Se eliminará</span></button>`;
 }
 
+/* Riesgo de eliminar un bundle. Solo informa: la depuración no lo usa. */
+const RISK_NEW_DAYS = 30; // la última versión es tan nueva que quizá no se ha probado
+const RISK_GAP_DAYS = 90; // salto grande hasta la siguiente versión que queda
+const RISK_LABELS = { alto: "Riesgo alto", medio: "Riesgo medio", bajo: "Riesgo bajo" };
+
+function parseDate(text) {
+  return new Date(String(text || "").replace(" ", "T"));
+}
+function daysBetween(from, to) {
+  return Math.floor((to - from) / 86400000);
+}
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/* Versiones del proyecto que quedarían en S3 sin `b` ni lo demás que se eliminará. */
+function remainingVersions(b) {
+  const app = window.AppState;
+  const leaving = new Set(app.bundles.filter((x) => !x.conservado && !x.pospuesto).map((x) => x.id));
+  const marked = new Map(app.bundles.map((x) => [x.id, x]));
+  return (app.projects[b.proyecto]?.versiones || [])
+    .filter((v) => v.id !== b.id && !leaving.has(v.id))
+    .map((v) => {
+      const row = marked.get(v.id);
+      const motivo = row?.conservado ? "Conservado" : row?.pospuesto ? "Siguiente aviso" : v.motivo;
+      return { ...v, motivo };
+    });
+}
+
+function bundleRisk(b) {
+  const info = window.AppState.projects[b.proyecto];
+  if (!info) return null;
+  const left = remainingVersions(b);
+  const created = parseDate(b.fecha);
+  const newer = left.filter((v) => parseDate(v.fecha) >= created);
+  if (info.existe === false) {
+    return { level: "alto", left, reason: "El proyecto no aparece en Dataiku (se borró o la webapp no tiene acceso), así que quizá no se pueda generar otro respaldo." };
+  }
+  if (left.length === 0) {
+    return { level: "alto", left, reason: "Si se elimina, no quedará ningún respaldo del proyecto en S3." };
+  }
+  if (left.length === 1) {
+    const age = daysBetween(parseDate(left[0].fecha), new Date());
+    if (age < RISK_NEW_DAYS) {
+      return { level: "alto", left, reason: `Si se elimina, solo quedará una versión, creada hace ${plural(Math.max(0, age), "día", "días")}. Si esa versión tiene un problema, no habrá otra a la cual volver.` };
+    }
+    return { level: "medio", left, reason: "Si se elimina, solo quedará una versión del proyecto en S3." };
+  }
+  if (newer.length < 2) {
+    return { level: "medio", left, reason: "Si se elimina, solo quedará una versión más reciente que esta; las demás son anteriores." };
+  }
+  const gap = daysBetween(created, parseDate(newer[newer.length - 1].fecha));
+  if (gap > RISK_GAP_DAYS) {
+    return { level: "medio", left, reason: `La siguiente versión que quedará se creó ${gap} días después. Los cambios intermedios no tendrán respaldo.` };
+  }
+  return { level: "bajo", left, reason: `Quedarán ${newer.length} versiones más recientes; la más cercana se creó ${plural(gap, "día", "días")} después.` };
+}
+
+function riskBtn(b) {
+  const risk = bundleRisk(b);
+  if (!risk) return "";
+  return `<button class="risk-btn risk-${risk.level}" type="button" data-info="${escAttr(b.id)}" aria-haspopup="dialog" aria-label="${RISK_LABELS[risk.level]}: ver detalle de ${escAttr(b.bundle_name)}"><span class="risk-icon" aria-hidden="true">i</span><span>${RISK_LABELS[risk.level]}</span></button>`;
+}
+
+const INFO_MAX_VERSIONS = 5;
+
+function openBundleInfo(id, opener) {
+  const modal = $("#info-modal");
+  const b = window.AppState.bundles.find((x) => x.id === id);
+  const risk = b && bundleRisk(b);
+  if (!modal || !risk) return;
+  const info = window.AppState.projects[b.proyecto];
+  const exists = info.existe === null ? "No se evalúa en este servidor" : info.existe ? "Sí" : "No aparece";
+  const estado = b.conservado
+    ? "Conservado: no se eliminará"
+    : b.pospuesto
+      ? "Pasa al siguiente aviso"
+      : "Se eliminará si nadie lo conserva";
+  const facts = [
+    ["Proyecto", b.proyecto],
+    ["Creación", b.fecha],
+    ["Antigüedad", plural(daysBetween(parseDate(b.fecha), new Date()), "día", "días")],
+    ["Tamaño", fmtSize(b.size_mb)],
+    ["Proyecto en Dataiku", exists],
+    ["Versiones en S3", info.versiones.length],
+    ["Estado", estado],
+  ];
+  const shown = risk.left.slice(0, INFO_MAX_VERSIONS);
+  const more = risk.left.length - shown.length;
+  $("#info-modal-title").textContent = b.bundle_name;
+  $("#info-modal-body").innerHTML = `
+    <div class="risk-summary risk-${risk.level}"><p class="risk-level">${RISK_LABELS[risk.level]} al eliminarlo</p><p>${escHtml(risk.reason)}</p></div>
+    <dl class="info-facts">${facts.map(([k, v]) => `<div><dt>${escHtml(k)}</dt><dd>${escHtml(fmtText(v))}</dd></div>`).join("")}</dl>
+    <h3 class="field-label">Versiones que quedarían (${risk.left.length})</h3>
+    <ul class="info-versions">${shown.map((v) => `<li><span>${escHtml(v.bundle_name)}</span><span>${escHtml(v.motivo || "Se queda")}</span></li>`).join("") || "<li>Ninguna</li>"}${more > 0 ? `<li>y ${more} más</li>` : ""}</ul>
+    <p class="info-note">El nivel se calcula con fechas y número de versiones, no con el contenido del bundle. Riesgo bajo no garantiza que sea seguro eliminarlo.</p>`;
+
+  const closeBtn = modal.querySelector("button[data-info-close]");
+  function close() {
+    modal.hidden = true;
+    document.body.classList.remove("confirm-open");
+    modal.removeEventListener("click", onClick);
+    document.removeEventListener("keydown", onKeyDown);
+    opener?.focus?.();
+  }
+  function onClick(event) {
+    if (event.target.closest("[data-info-close]")) close();
+  }
+  function onKeyDown(event) {
+    if (event.key === "Escape") close();
+    // "Cerrar" es el único control del modal: el foco no debe salir de él.
+    if (event.key === "Tab") {
+      event.preventDefault();
+      closeBtn.focus();
+    }
+  }
+  modal.hidden = false;
+  document.body.classList.add("confirm-open");
+  modal.addEventListener("click", onClick);
+  document.addEventListener("keydown", onKeyDown);
+  closeBtn.focus();
+}
+
 function renderCycleBanner() {
   const app = window.AppState;
   const s = app.settings || {};
@@ -493,7 +618,7 @@ function renderCiclo() {
               idx === 0
                 ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}</td>`
                 : "";
-            return `<tr${idx === 0 ? ' class="project-start"' : ""}>${cell}<td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${actionBtn(b)}</td></tr>`;
+            return `<tr${idx === 0 ? ' class="project-start"' : ""}>${cell}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${riskBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${actionBtn(b)}</td></tr>`;
           })
           .join(""),
       )
@@ -976,6 +1101,11 @@ document.addEventListener("click", (e) => {
     const app = window.AppState;
     app.backupSort = app.backupSort === "age" ? "project" : "age";
     renderMain();
+    return;
+  }
+  const info = e.target?.closest?.("[data-info]");
+  if (info) {
+    openBundleInfo(info.dataset.info, info);
     return;
   }
   const btn = e.target?.closest?.("[data-action]");

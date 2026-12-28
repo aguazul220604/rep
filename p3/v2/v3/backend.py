@@ -124,6 +124,34 @@ def _state_read_error(e):
 # --------------------------------------------------------------------------
 # Lectura
 # --------------------------------------------------------------------------
+def _visible_projects(server):
+    """Proyectos que ve el usuario del backend, o None si no se puede saber.
+    El pool de PROD y COB mezcla proyectos de dos servidores: no se evalúa."""
+    if server["scope"] == "LEGACY":
+        return None
+    try:
+        return set(dataiku.api_client().list_project_keys()) or None
+    except Exception:
+        return None
+
+
+def _project_info(records, items, conserved, protected, server):
+    """Versiones en S3 de cada proyecto de la lista, para el detalle de riesgo.
+    Es informativo: la depuración no lo usa."""
+    reasons = {rec["id"]: REASON_LABELS.get(reason, reason) for rec, reason in protected}
+    visible = _visible_projects(server)
+    out = {it["proyecto"]: {"existe": None if visible is None else it["proyecto"] in visible,
+                            "versiones": []} for it in items}
+    for rec in sorted(records, key=lambda r: (r["fecha"], r["bundle_name"]), reverse=True):
+        if rec["proyecto"] in out:
+            out[rec["proyecto"]]["versiones"].append({
+                "id": rec["id"], "bundle_name": rec["bundle_name"],
+                "fecha": rec["fecha"].strftime("%Y-%m-%d %H:%M:%S"),
+                "motivo": "Conservado" if rec["id"] in conserved else reasons.get(rec["id"], ""),
+            })
+    return out
+
+
 @app.route("/status", methods=["GET"])
 def api_status():
     settings, server, folder, state = _context()
@@ -192,6 +220,7 @@ def api_bundles():
 
     return jsonify({
         "status": "success", "mode": mode, "bundles": items, "recent": recent,
+        "projects": _project_info(records, items, conserved, protected, server),
         "deadline": cycle.get("deadline") if mode == "pending" else "",
         "scan_ts": scan_ts, "cache_hit": cache_hit,
         "server": _server_payload(settings, server),

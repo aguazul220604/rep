@@ -1486,9 +1486,9 @@
           <section class="state-block">
             <h3 class="field-label">2 · Aviso</h3>
             <p class="state-sub">
-              <span id="guide-ciclo">Aviso cada 3 meses, el primer martes</span>
-              se envía un correo con los bundles que se eliminarán: los de más de
-              <span id="guide-criterio">&gt; 6 meses</span> de antigüedad. La
+              <span id="guide-ciclo">Cada 3 meses, el primer martes</span>
+              se envía un correo con los bundles que se eliminarán: los creados
+              hace más de <span id="guide-criterio">6 meses</span>. La
               última versión de cada proyecto nunca se elimina.
             </p>
           </section>
@@ -1673,6 +1673,30 @@
           </button>
           <button class="btn btn-danger" type="button" data-modal-confirm>
             Confirmar
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="confirm" id="info-modal" hidden>
+      <div class="confirm-backdrop" data-info-close aria-hidden="true"></div>
+      <div
+        class="confirm-dialog info-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="info-modal-title"
+      >
+        <div class="confirm-head">
+          <span class="confirm-mark" aria-hidden="true">i</span>
+          <div>
+            <p class="confirm-kicker">Detalle del bundle</p>
+            <h2 class="confirm-title" id="info-modal-title">—</h2>
+          </div>
+        </div>
+        <div id="info-modal-body"></div>
+        <div class="confirm-actions">
+          <button class="btn btn-secondary" type="button" data-info-close>
+            Cerrar
           </button>
         </div>
       </div>

@@ -5,7 +5,10 @@
 # Pasos siguientes del scenario (configurados en la UI):
 #   2. "Send message" (aviso, plantilla e.html)
 #        Run condition: variable lc_enviar_aviso == "true"
-#   3. "Send message" (resultado de la depuración)
+#   3. "Execute Python code" con confirmar_aviso.py
+#        MISMA condición que el paso 2, y solo si ningún paso anterior falló.
+#        Sin esta confirmación no se borra nada: el aviso se reenvía.
+#   4. "Send message" (resultado de la depuración)
 #        Run condition: variable lc_enviar_resultado == "true"
 import dataiku
 from dataiku.scenario import Scenario
@@ -25,14 +28,15 @@ elif not server.get("cleanup"):
     print("Este servidor no depura su pool (lo hace otro servidor del mismo scope).")
 else:
     folder = dataiku.Folder(settings.folder)
-    state = State(folder, server["scope"], dry_run=settings.dry_run)
-    ok, holder = state.acquire_lock("DEPURACION@" + server["nickname"], settings.lock_ttl_horas)
+    state = State(folder, server["scope"], dry_run=settings.dry_run, servers=settings.servers)
+    owner = "DEPURACION@" + server["nickname"]
+    ok, holder = state.acquire_lock(owner, settings.lock_ttl_horas)
     if not ok:
         raise Exception("Otra ejecución tiene el candado: %s" % holder)
     try:
         outcome = cycle.run(folder, state, settings, server)
     finally:
-        state.release_lock()
+        state.release_lock(owner)
 
 print(outcome)
 Scenario().set_scenario_variables(**outcome)

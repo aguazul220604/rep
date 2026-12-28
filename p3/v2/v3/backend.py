@@ -42,13 +42,16 @@ def _context():
     folder = dataiku.Folder(settings.folder)
     # La webapp siempre trabaja sobre el estado real; en simulación muestra
     # además la lista congelada de la simulación (ver _cycle_for_view).
-    state = State(folder, server["scope"], dry_run=False)
+    state = State(folder, server["scope"], dry_run=False, servers=settings.servers)
     return settings, server, folder, state
 
 
+def _view_state(settings, folder, server):
+    return State(folder, server["scope"], dry_run=settings.dry_run, servers=settings.servers)
+
+
 def _cycle_for_view(settings, folder, server):
-    state = State(folder, server["scope"], dry_run=settings.dry_run)
-    return state.cycle()
+    return _view_state(settings, folder, server).cycle()
 
 
 def _auth():
@@ -131,8 +134,8 @@ def api_status():
         return jsonify(payload)
     cycle = _cycle_for_view(settings, folder, server)
     payload["cycle"] = {k: cycle.get(k) for k in
-                        ("status", "cycle_id", "notice_at", "deadline", "last_cycle_id", "last_result")}
-    payload["last_backup"] = State(folder, server["scope"], settings.dry_run).last_backup()
+                        ("status", "cycle_id", "notice_at", "notice_sent_at", "deadline", "last_cycle_id", "last_result")}
+    payload["last_backup"] = _view_state(settings, folder, server).last_backup()
     payload["conserved_count"] = len(state.conserved())
     return jsonify(payload)
 
@@ -154,16 +157,18 @@ def api_bundles():
         return _err("No se pudo leer la carpeta %s: %s" % (settings.folder, e), 500)
 
     conserved = state.conserved()
-    backups = State(folder, server["scope"], settings.dry_run).backups()
+    backups = _view_state(settings, folder, server).backups()
     candidates, protected = retention.classify(records, now, settings, conserved, backups)
     cycle = _cycle_for_view(settings, folder, server)
 
     if cycle.get("status") == "pending":
         mode = "pending"
+        released = state.released_in(cycle.get("cycle_id"))
         items = []
         for it in cycle.get("items", []):
             row = dict(it)
             row["conservado"] = it["id"] in conserved
+            row["pospuesto"] = it["id"] in released
             items.append(row)
     else:
         mode = "preview"
@@ -241,20 +246,20 @@ def api_conserve():
         return _err("Hay bundles que no existen en el pool de este servidor. Actualice la vista.",
                     409, ids=missing[:20])
 
-    conserved = state.conserved()
+    marks = {}
     user = _user()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     for bid in ids:
         rec = known[bid]
-        conserved[bid] = {
+        marks[bid] = {
             "s3_path": rec["s3_path"], "proyecto": rec["proyecto"],
             "bundle_name": rec["bundle_name"],
             "fecha": rec["fecha"] if isinstance(rec["fecha"], str)
             else rec["fecha"].strftime("%Y-%m-%d %H:%M:%S"),
             "por": user, "fecha_marca": stamp, "motivo": motivo,
         }
-    state.save_conserved(conserved)
-    return jsonify({"status": "success", "conservados": len(ids)})
+    state.conserve(server["nickname"], marks)
+    return jsonify({"status": "success", "conservados": len(marks)})
 
 
 @app.route("/release", methods=["POST"])
@@ -265,9 +270,7 @@ def api_release():
     ids, _motivo = _ids_from_body()
     if ids is None:
         return _err("Se requiere una lista 'ids'.")
-    conserved = state.conserved()
-    released = [i for i in ids if conserved.pop(i, None) is not None]
-    state.save_conserved(conserved)
+    released = state.release(server["nickname"], ids, _user(), _cycle_for_view(settings, folder, server))
     return jsonify({"status": "success", "liberados": len(released)})
 
 
@@ -316,7 +319,7 @@ def api_backups():
                         "block_reason": _backup_block_reason(settings, server, {})})
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
-    view = State(folder, server["scope"], settings.dry_run)
+    view = _view_state(settings, folder, server)
     try:
         records, scan_ts, _ = _records(folder, server["scope"], force)
         runs = view.runs()
@@ -357,7 +360,7 @@ def api_backup_status():
         running = _backup_scenario(settings).get_current_run() is not None
     except Exception as e:
         return _err("No se pudo consultar el scenario %s: %s" % (settings.scenario_respaldo, e), 500)
-    view = State(folder, server["scope"], settings.dry_run)
+    view = _view_state(settings, folder, server)
     last = view.last_backup()
     progress = view.progress() if running else {}
     # El avance de una corrida ya terminada no corresponde a la que apenas inicia.
@@ -380,8 +383,7 @@ def api_backup_run():
         scenario = _backup_scenario(settings)
         if scenario.get_current_run() is not None:
             return _err("Ya hay un respaldo en curso.", 409)
-        lock = state.current_lock(settings.lock_ttl_horas)
-        if lock and str(lock.get("owner", "")).startswith("DEPURACION"):
+        if state.purge_lock(settings.lock_ttl_horas):
             return _err("La depuración está en curso. Intente de nuevo cuando termine.", 409)
         previous = state.last_backup().get("id") or ""
         scenario.run({"origen": "webapp", "usuario": auth["authIdentifier"], "forzar": "true"})
@@ -438,7 +440,7 @@ def api_global_report():
     now = cal.now_local(settings.tz)
     records, _, _ = _records(folder, server["scope"])
     conserved = state.conserved()
-    backups = State(folder, server["scope"], settings.dry_run).backups()
+    backups = _view_state(settings, folder, server).backups()
     candidates, protected = retention.classify(records, now, settings, conserved, backups)
     rows = []
     for rec in candidates:

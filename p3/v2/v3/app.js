@@ -440,6 +440,9 @@ function actionBtn(b) {
   if (b.conservado) {
     return `<button class="status-toggle-btn conservado" type="button" data-action="release" data-id="${escAttr(b.id)}"${disabled} aria-label="Liberar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✔</span><span>Conservar</span></button>`;
   }
+  if (b.pospuesto) {
+    return `<button class="status-toggle-btn conservado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} title="Liberado durante este ciclo: no se elimina ahora, pasa al siguiente aviso" aria-label="Conservar ${escAttr(b.bundle_name)}, liberado para el siguiente aviso"><span class="icon" aria-hidden="true">✔</span><span>Siguiente aviso</span></button>`;
+  }
   return `<button class="status-toggle-btn descartado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} aria-label="Conservar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✖</span><span>Se eliminará</span></button>`;
 }
 
@@ -453,6 +456,12 @@ function renderCycleBanner() {
     app.server.shared_pool && !app.server.cleanup
       ? `<p class="state-sub">Este servidor comparte el pool con PROD. Lo que marque aquí aplica para ambos; la depuración la ejecuta PROD.</p>`
       : "";
+  if (app.mode === "pending" && !app.cycle.notice_sent_at) {
+    return `<div class="state-block cycle-banner is-pending">
+      <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")}: aviso sin confirmar</p>
+      <p class="state-sub">Todavía no se confirma el envío del correo. Mientras no se confirme, no se elimina nada; el siguiente día hábil se reenvía con un plazo nuevo. Puede marcar bundles como <strong>Conservar</strong> desde ahora.</p>${role}${dry}
+    </div>`;
+  }
   if (app.mode === "pending") {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")} en curso</p>
@@ -493,7 +502,7 @@ function renderCiclo() {
   const allConserved = items.length > 0 && items.every((b) => b.conservado);
   const disabled = items.length === 0 || !app.canEdit ? " disabled" : "";
   const title = app.mode === "pending" ? "Lista congelada del ciclo" : "Vista previa del próximo aviso";
-  const toDelete = items.filter((b) => !b.conservado).length;
+  const toDelete = items.filter((b) => !b.conservado && !b.pospuesto).length;
   return `${slipOpen(title, "ciclo")}
     ${renderContextHeader()}
     ${renderTabs()}
@@ -634,7 +643,7 @@ function renderRespaldos() {
     ? `<div class="amount-foot">${kv("Ciclo", lr.ciclo)}${kv("Fecha", lr.fecha)}${kv("Eliminados", lr.eliminados ?? 0)}${kv(
         "Conservados",
         lr.conservados ?? 0,
-      )}${kv("Errores", lr.errores ?? 0)}</div>`
+      )}${kv("Pospuestos", lr.pospuestos ?? 0)}${kv("Errores", lr.errores ?? 0)}</div>`
     : emptyBlock("Sin depuraciones registradas", "Todavía no se ha completado ningún ciclo.");
   return `${slipOpen("Respaldos y reportes", "operación")}
     ${renderContextHeader()}
@@ -658,7 +667,7 @@ function renderRespaldos() {
 function renderSummary() {
   const app = window.AppState;
   const items = app.bundles || [];
-  const toDelete = items.filter((b) => !b.conservado);
+  const toDelete = items.filter((b) => !b.conservado && !b.pospuesto);
   const mb = toDelete.reduce((acc, b) => acc + (Number(b.size_mb) || 0), 0);
   const set = (id, v) => {
     const n = document.getElementById(id);
@@ -670,7 +679,9 @@ function renderSummary() {
   set(
     "stat-periodo",
     app.mode === "pending"
-      ? `Ciclo ${app.cycle.cycle_id || ""} · depuración el ${app.deadline} 09:00`
+      ? !app.cycle.notice_sent_at
+        ? `Ciclo ${app.cycle.cycle_id || ""} · aviso sin confirmar`
+        : `Ciclo ${app.cycle.cycle_id || ""} · depuración el ${app.deadline} 09:00`
       : `Sin ciclo en curso · próximo aviso ${app.settings?.proximo_aviso || "—"}`,
   );
   set("stat-criterio", app.scanTs ? `Escaneo de S3: ${app.scanTs}` : "");
@@ -766,7 +777,11 @@ async function changeConserved(action, ids) {
     setBusy(true);
     await postJson(action === "release" ? API.release : API.conserve, { ids });
     const set = new Set(ids);
-    for (const b of app.bundles) if (set.has(b.id)) b.conservado = action === "conserve";
+    for (const b of app.bundles) {
+      if (!set.has(b.id)) continue;
+      b.conservado = action === "conserve";
+      b.pospuesto = action === "release" && app.mode === "pending";
+    }
     if (action === "release") app.conserved = app.conserved.filter((b) => !set.has(b.id));
     app.conservedCount = Math.max(0, app.conservedCount + (action === "conserve" ? ids.length : -ids.length));
     $("#action-result").textContent =

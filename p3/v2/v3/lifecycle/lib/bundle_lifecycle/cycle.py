@@ -1,8 +1,11 @@
 """AVISO_DEPURACION: corre de lunes a viernes a las 09:00 y decide qué hacer.
 
-  1. ¿Hay lista congelada con plazo vencido?   -> depura y deja el reporte
-  2. ¿Toca aviso (primer martes del ciclo)?    -> congela la lista y avisa
-  3. Ninguna                                   -> termina sin hacer nada
+  1. ¿Hay lista congelada cuyo aviso no se confirmó? -> congela de nuevo y reenvía
+  2. ¿Hay lista congelada con plazo vencido?   -> depura y deja el reporte
+  3. ¿Toca aviso (primer martes del ciclo)?    -> congela la lista y avisa
+  4. Ninguna                                   -> termina sin hacer nada
+
+El envío lo confirma el paso confirmar_aviso.py, que corre después del correo.
 
 Devuelve un dict `outcome` con las variables que el scenario publica para
 los pasos "Send message" (aviso y resultado).
@@ -11,6 +14,7 @@ from datetime import datetime
 
 from . import calendar_rules as cal
 from . import inventory, retention
+from .state import StateReadError
 
 REPORT_COLUMNS = ["id", "s3_path", "proyecto", "bundle_name", "fecha", "size_mb", "resultado"]
 
@@ -19,16 +23,33 @@ def _fmt(d):
     return d.strftime("%Y-%m-%d") if d else ""
 
 
-def seed_conserved_from_historical(state, log=print):
-    """Primera ejecución: respeta lo que ya se conservó con la webapp anterior
-    (dataset `historical` de la instancia)."""
-    if state.conserved() or state.dry_run:
+def _historical_exists():
+    import dataiku
+    project = dataiku.api_client().get_default_project()
+    return any(d["name"] == "historical" for d in project.list_datasets())
+
+
+def seed_conserved_from_historical(state, settings, log=print):
+    """Primera ejecución real: respeta lo que ya se conservó con la webapp
+    anterior (dataset `historical` de la instancia). Se hace una sola vez, haya
+    o no marcas nuevas. Si el dataset existe y no se puede leer, se detiene:
+    seguir borraría lo que ahí se conservó."""
+    if state.dry_run or state.migrated():
         return
-    try:
-        import dataiku
-        rows = dataiku.Dataset("historical").get_dataframe().to_dict(orient="records")
-    except Exception:
-        return
+    rows = []
+    if settings.migrar_historical:
+        try:
+            import dataiku
+            rows = dataiku.Dataset("historical").get_dataframe().to_dict(orient="records")
+        except Exception as e:
+            try:
+                exists = _historical_exists()
+            except Exception:
+                exists = True
+            if exists:
+                raise StateReadError(
+                    "No se pudo leer el dataset historical (%s: %s). Si está vacío o no hay nada "
+                    "que migrar, defina LC_MIGRAR_HISTORICAL=false." % (type(e).__name__, e))
     seeded = {}
     for row in rows:
         path = row.get("s3_path")
@@ -41,9 +62,8 @@ def seed_conserved_from_historical(state, log=print):
             "por": "migracion_historical", "fecha_marca": str(row.get("fecha_periodo_limpieza", "")),
             "motivo": "Conservado en la versión anterior de la webapp",
         }
-    if seeded:
-        state.save_conserved(seeded)
-        log("Migrados %d conservados desde el dataset historical" % len(seeded))
+    state.save_migrated(seeded)
+    log("Migrados %d conservados desde el dataset historical" % len(seeded))
 
 
 def run(folder, state, settings, server, log=print, now=None):
@@ -54,11 +74,15 @@ def run(folder, state, settings, server, log=print, now=None):
                "lc_dry_run": str(settings.dry_run).lower(), "lc_webapp_url": settings.webapp_url,
                "webapp_url": settings.webapp_url}
 
-    seed_conserved_from_historical(state, log)
+    seed_conserved_from_historical(state, settings, log)
     cycle = state.cycle()
 
     # 1) Depuración de una lista congelada con plazo vencido
     if cycle.get("status") == "pending":
+        if not cycle.get("notice_sent_at"):
+            log("El aviso del ciclo %s no se confirmó; se envía de nuevo con otro plazo."
+                % cycle.get("cycle_id"))
+            return _notice(folder, state, settings, cycle, now, outcome, log, cid=cycle.get("cycle_id"))
         deadline = datetime.strptime(cycle["deadline"], "%Y-%m-%d").date()
         if today < deadline:
             log("Ventana abierta hasta %s; nada que hacer hoy." % cycle["deadline"])
@@ -76,14 +100,24 @@ def run(folder, state, settings, server, log=print, now=None):
     return outcome
 
 
-def _notice(folder, state, settings, cycle, now, outcome, log):
+def confirm_notice(state, log=print, now=None):
+    """Registra que el correo del aviso salió. Sin esto, la lista no se depura."""
+    cycle = state.cycle()
+    if cycle.get("status") != "pending":
+        raise RuntimeError("No hay un ciclo en curso que confirmar.")
+    cycle["notice_sent_at"] = (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
+    state.save_cycle(cycle)
+    log("Aviso del ciclo %s confirmado; se depura el %s." % (cycle.get("cycle_id"), cycle.get("deadline")))
+
+
+def _notice(folder, state, settings, cycle, now, outcome, log, cid=None):
     records = inventory.scan(folder, state.scope)
     candidates, _protected = retention.classify(
         records, now, settings, state.conserved(), state.backups())
-    cid = cal.cycle_id(now.date())
+    cid = cid or cal.cycle_id(now.date())
 
     if not candidates:
-        cycle.update({"status": "idle", "last_cycle_id": cid,
+        cycle.update({"status": "idle", "last_cycle_id": cid, "items": [],
                       "last_result": {"ciclo": cid, "candidatos": 0, "fecha": _fmt(now)}})
         state.save_cycle(cycle)
         log("Ciclo %s: no hay bundles candidatos; no se envía aviso." % cid)
@@ -104,6 +138,7 @@ def _notice(folder, state, settings, cycle, now, outcome, log):
     items = [inventory.public(r) for r in candidates]
     cycle.update({
         "status": "pending", "cycle_id": cid,
+        "notice_sent_at": "",
         "notice_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "deadline": _fmt(deadline),
         "items": items,
@@ -123,10 +158,20 @@ def _notice(folder, state, settings, cycle, now, outcome, log):
 
 def _purge(folder, state, settings, cycle, now, outcome, log):
     conserved = state.conserved()
+    released = state.released_in(cycle.get("cycle_id"))
     deleted = state.deleted()
     current = {r["id"]: r for r in inventory.scan(folder, state.scope)}
     rows = []
-    stats = {"eliminados": 0, "conservados": 0, "no_encontrados": 0, "errores": 0}
+    stats = {"eliminados": 0, "conservados": 0, "pospuestos": 0, "no_encontrados": 0, "errores": 0}
+
+    # Se registran antes de borrar: si la corrida se interrumpe, RESPALDO no
+    # vuelve a subir lo que ya se borró. Al final se retiran los que siguen en S3.
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    for item in cycle.get("items", []):
+        if item["id"] in current and item["id"] not in conserved and item["id"] not in released:
+            deleted[item["id"]] = {"s3_path": item["s3_path"], "proyecto": item["proyecto"],
+                                   "ciclo": cycle.get("cycle_id"), "fecha": stamp}
+    state.save_deleted(deleted)
 
     for item in cycle.get("items", []):
         row = dict(item)
@@ -134,6 +179,16 @@ def _purge(folder, state, settings, cycle, now, outcome, log):
         if item["id"] in conserved:
             row["resultado"] = "Conservado"
             stats["conservados"] += 1
+            if rec is not None:
+                deleted.pop(item["id"], None)
+        elif rec is None and (deleted.get(item["id"]) or {}).get("ciclo") == cycle.get("cycle_id"):
+            row["resultado"] = "Eliminado"  # en una corrida anterior que se interrumpió
+            stats["eliminados"] += 1
+        elif item["id"] in released:
+            row["resultado"] = "Liberado: pasa al siguiente aviso"
+            stats["pospuestos"] += 1
+            if rec is not None:
+                deleted.pop(item["id"], None)
         elif rec is None:
             row["resultado"] = "Ya no existe"
             stats["no_encontrados"] += 1
@@ -146,10 +201,8 @@ def _purge(folder, state, settings, cycle, now, outcome, log):
                     folder.delete_path(path)
                 row["resultado"] = "Eliminado"
                 stats["eliminados"] += 1
-                deleted[item["id"]] = {"s3_path": item["s3_path"], "proyecto": item["proyecto"],
-                                       "ciclo": cycle.get("cycle_id"),
-                                       "fecha": now.strftime("%Y-%m-%d %H:%M:%S")}
             except Exception as e:
+                deleted.pop(item["id"], None)
                 row["resultado"] = "Error: %s" % str(e)[:150]
                 stats["errores"] += 1
         rows.append(row)

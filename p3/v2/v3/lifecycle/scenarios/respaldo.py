@@ -27,7 +27,7 @@ if not server["known"]:
     print("Host fuera del mapa de servidores: no se respalda nada.")
 else:
     folder = dataiku.Folder(settings.folder)
-    state = State(folder, server["scope"], dry_run=settings.dry_run)
+    state = State(folder, server["scope"], dry_run=settings.dry_run, servers=settings.servers)
     started = datetime.now()
     run = {"id": "%s_%s" % (started.strftime("%Y%m%d_%H%M%S"), server["nickname"]),
            "servidor": server["nickname"], "origen": params.get("origen") or "programado",
@@ -41,10 +41,11 @@ else:
         except Exception as e:
             print("AVISO: no se pudo guardar el avance: %s" % e)
 
+    owner = "RESPALDO@" + server["nickname"]
     locked, fatal = False, None
     stats, errors = {"subidos": 0, "errores": 0}, []
     try:
-        locked, holder = state.acquire_lock("RESPALDO@" + server["nickname"], settings.lock_ttl_horas)
+        locked, holder = state.acquire_lock(owner, settings.lock_ttl_horas)
         if not locked:
             raise Exception("Otra ejecución tiene el candado: %s" % holder)
         if server["flow"] == "LEGACY":
@@ -58,7 +59,7 @@ else:
         run["fallo"] = ("%s: %s" % (type(e).__name__, e))[:300]
     finally:
         if locked:
-            state.release_lock()
+            state.release_lock(owner)
 
     run.update({"fin": datetime.now().strftime(FMT), "stats": stats, "errores": errors[:50]})
     print(run)

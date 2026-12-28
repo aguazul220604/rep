@@ -40,6 +40,7 @@ DEFAULTS = {
     "LC_DRY_RUN": "true",                # primera ejecución en cada servidor: simulación
     "LC_LOCK_TTL_HORAS": 6,
     "LC_WEBAPP_URL": "",
+    "LC_MIGRAR_HISTORICAL": "true",              # false: no hay nada que migrar de la webapp anterior
     "LC_SCENARIO_RESPALDO": "RESPALDO",          # id del scenario que lanza el botón
     "LC_GRUPOS_RESPALDO": "administrators",      # grupos DSS que pueden usarlo, separados por coma
 }
@@ -70,6 +71,7 @@ class Settings(object):
         self.dry_run = str(raw["LC_DRY_RUN"]).strip().lower() in ("1", "true", "yes", "si", "sí")
         self.lock_ttl_horas = float(raw["LC_LOCK_TTL_HORAS"])
         self.webapp_url = str(raw["LC_WEBAPP_URL"])
+        self.migrar_historical = str(raw["LC_MIGRAR_HISTORICAL"]).strip().lower() not in ("0", "false", "no")
         self.scenario_respaldo = str(raw["LC_SCENARIO_RESPALDO"]).strip()
         self.grupos_respaldo = {g.strip() for g in str(raw["LC_GRUPOS_RESPALDO"]).split(",") if g.strip()}
         servers = raw.get("LC_SERVERS")
@@ -115,6 +117,14 @@ def detect_server(settings, hostname=None):
             server["scope"] = scope_of(server)
             return server
     return {"hostname": host, "known": False, "flow": None, "cleanup": False, "scope": None}
+
+
+def nicknames_of_scope(scope, servers=None):
+    """Servidores que comparten un scope. Siempre incluye los de DEFAULT_SERVERS:
+    si LC_SERVERS omite uno, sus marcas "Conservar" se siguen respetando. Por lo
+    mismo, no quite PROD ni COB de DEFAULT_SERVERS sin mover antes sus marcas."""
+    infos = list(DEFAULT_SERVERS.values()) + list((servers or {}).values())
+    return sorted({i["nickname"] for i in infos if scope_of(i) == scope})
 
 
 def scope_of(server):

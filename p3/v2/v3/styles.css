@@ -1590,3 +1590,15 @@ footer.masthead .masthead-meta {
   margin: var(--s4) 0;
   color: var(--panel-ink-soft);
 }
+
+/* Versiones que no se eliminan, dentro de la lista del ciclo */
+#main-content-container .table tbody tr.is-kept td:not(.project-cell) {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.kept-badge {
+  color: var(--c-verde-claro);
+  font-size: var(--t-label);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}

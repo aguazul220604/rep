@@ -1489,7 +1489,7 @@
               <span id="guide-ciclo">Cada 3 meses, el primer martes</span>
               se envía un correo con los bundles que se eliminarán: los creados
               hace más de <span id="guide-criterio">6 meses</span>. La
-              última versión de cada proyecto nunca se elimina.
+              última versión de cada proyecto no se elimina de forma automática.
             </p>
           </section>
           <section class="state-block">
@@ -1582,7 +1582,7 @@
           </div>
         </div>
         <footer class="slip-foot">
-          <span>La eliminación la ejecuta el scenario AVISO_DEPURACION al vencer la ventana; esta página no borra</span>
+          <span>La eliminación la ejecuta el scenario AVISO_DEPURACION, al vencer la ventana o al lanzarla desde el ciclo</span>
           <span>BN-A</span>
         </footer>
       </article>
@@ -1592,10 +1592,10 @@
           <summary class="recent-summary">
             <span class="recent-summary-main">
               <span class="slip-title" id="recent-title">
-                Bundles protegidos
+                Bundles recientes
               </span>
               <span class="recent-summary-sub">
-                Última versión, conservados y recientes · únicamente consulta
+                Aún no cumplen la antigüedad mínima · únicamente consulta
               </span>
             </span>
             <span class="recent-summary-meta" id="recent-count">—</span>
@@ -1612,14 +1612,9 @@
               </button>
             </div>
             <p class="recent-note">
-              Bundles que hoy no pueden eliminarse: la última versión de cada
-              proyecto, los marcados como Conservar y los que aún no alcanzan la
-              antigüedad mínima.
-            </p>
-            <p class="recent-note">
-              «Días para entrar a la regla» indica cuánto falta para que un bundle
-              reciente cumpla la antigüedad; a partir de entonces aparecerá en el
-              siguiente aviso, salvo que sea la última versión de su proyecto.
+              Bundles que todavía no alcanzan la antigüedad mínima. «Días para
+              entrar a la regla» indica cuánto falta para que puedan salir en un
+              aviso.
             </p>
             <div id="recent-content"></div>
           </div>

@@ -10,6 +10,9 @@
 #        Sin esta confirmación no se borra nada: el aviso se reenvía.
 #   4. "Send message" (resultado de la depuración)
 #        Run condition: variable lc_enviar_resultado == "true"
+#
+# También lo lanza el botón "Eliminar ahora" de la webapp, que manda por
+# parámetros del trigger: accion=depurar_ahora y el id de la solicitud.
 import dataiku
 from dataiku.scenario import Scenario
 
@@ -20,6 +23,12 @@ from bundle_lifecycle.state import State
 settings = Settings()
 server = detect_server(settings)
 print("Servidor: %s | %s" % (server["hostname"], server))
+
+try:
+    params = Scenario().get_trigger_params() or {}
+except Exception as e:
+    print("Sin parámetros de trigger: %s" % e)
+    params = {}
 
 outcome = {"lc_accion": "ninguna", "lc_enviar_aviso": "false", "lc_enviar_resultado": "false"}
 if not server["known"]:
@@ -34,7 +43,13 @@ else:
     if not ok:
         raise Exception("Otra ejecución tiene el candado: %s" % holder)
     try:
-        outcome = cycle.run(folder, state, settings, server)
+        if params.get("accion") == "depurar_ahora":
+            request = state.purge_request()
+            if not request.get("id") or request["id"] != params.get("solicitud"):
+                raise Exception("La solicitud de eliminación no coincide con la guardada; no se borra nada.")
+            outcome = cycle.run_now(folder, state, settings, server, request)
+        else:
+            outcome = cycle.run(folder, state, settings, server)
     finally:
         state.release_lock(owner)
 

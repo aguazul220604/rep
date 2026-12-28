@@ -9,6 +9,8 @@ const API = {
   backups: "/backups",
   backupStatus: "/backup/status",
   backupRun: "/backup/run",
+  purgeStatus: "/purge/status",
+  purgeRun: "/purge/run",
 };
 
 function apiUrl(path) {
@@ -186,6 +188,9 @@ window.AppState = {
   backups: { projects: [], months: [], runs: [], block_reason: "" },
   backupJob: { active: false, progress: {}, message: "" },
   backupSort: "project",
+  purgeBlockReason: "",
+  purgeJob: { active: false, message: "" },
+  latestToDelete: new Set(), // últimas versiones elegidas; no se guarda, solo aplica al botón
   conservedCount: 0,
   mode: "preview",
   deadline: "",
@@ -219,6 +224,8 @@ window.AppState = {
       this.bundles = bundles.bundles || [];
       this.recent = bundles.recent || [];
       this.projects = bundles.projects || {};
+      this.latestToDelete.clear();
+      this.purgeBlockReason = bundles.purge_block_reason || "";
       this.scanTs = bundles.scan_ts || "";
       if (this.section === "CONSERVADOS") await this.loadConserved();
       if (this.section === "RESPALDOS") await this.loadBackups();
@@ -466,7 +473,7 @@ function plural(n, one, many) {
 /* Versiones del proyecto que quedarían en S3 sin `b` ni lo demás que se eliminará. */
 function remainingVersions(b) {
   const app = window.AppState;
-  const leaving = new Set(app.bundles.filter((x) => !x.conservado && !x.pospuesto).map((x) => x.id));
+  const leaving = new Set(bundlesToDelete().map((x) => x.id));
   const marked = new Map(app.bundles.map((x) => [x.id, x]));
   return (app.projects[b.proyecto]?.versiones || [])
     .filter((v) => v.id !== b.id && !leaving.has(v.id))
@@ -488,6 +495,9 @@ function bundleRisk(b) {
   }
   if (left.length === 0) {
     return { level: "alto", left, reason: "Si se elimina, no quedará ningún respaldo del proyecto en S3." };
+  }
+  if (newer.length === 0) {
+    return { level: "alto", left, reason: `Es la versión más reciente del proyecto. Si se elimina, la más nueva que quedará será la del ${left[0].fecha.slice(0, 10)}.` };
   }
   if (left.length === 1) {
     const age = daysBetween(parseDate(left[0].fecha), new Date());
@@ -516,12 +526,14 @@ const INFO_MAX_VERSIONS = 5;
 
 function openBundleInfo(id, opener) {
   const modal = $("#info-modal");
-  const b = window.AppState.bundles.find((x) => x.id === id);
+  const b = [...window.AppState.bundles, ...keptVersions()].find((x) => x.id === id);
   const risk = b && bundleRisk(b);
   if (!modal || !risk) return;
   const info = window.AppState.projects[b.proyecto];
   const exists = info.existe === null ? "No se evalúa en este servidor" : info.existe ? "Sí" : "No aparece";
-  const estado = b.conservado
+  const estado = window.AppState.latestToDelete.has(b.id)
+    ? "Última versión: se eliminará solo si presiona el botón"
+    : b.conservado
     ? "Conservado: no se eliminará"
     : b.pospuesto
       ? "Pasa al siguiente aviso"
@@ -599,18 +611,73 @@ function renderCycleBanner() {
   </div>`;
 }
 
+/* Versiones que se muestran en verde junto a los candidatos: la última de cada
+   proyecto y las que se retienen porque su último respaldo falló. */
+function keptVersions() {
+  const app = window.AppState;
+  const listed = new Set(app.bundles.map((b) => b.id));
+  return app.recent.filter((b) => ["ultima_version", "ultimo_respaldo_fallido"].includes(b.razon) && !listed.has(b.id));
+}
+
+function bundlesToDelete() {
+  const app = window.AppState;
+  return [
+    ...app.bundles.filter((b) => !b.conservado && !b.pospuesto),
+    ...keptVersions().filter((b) => app.latestToDelete.has(b.id)),
+  ];
+}
+
+/* Proyectos que se quedarían sin ningún respaldo en S3. */
+function projectsLeftEmpty() {
+  const targets = bundlesToDelete();
+  return [...new Set(targets.filter((b) => remainingVersions(b).length === 0).map((b) => b.proyecto))];
+}
+
+/* La última versión se conserva salvo que el usuario la elija para "Eliminar ahora". */
+function keptAction(b) {
+  const app = window.AppState;
+  if (b.razon !== "ultima_version" || b.conservado) {
+    return `<span class="kept-badge"><span aria-hidden="true">✔</span> ${escHtml(b.motivo)}${b.conservado ? " · Conservada" : ""}</span>`;
+  }
+  const off = app.purgeBlockReason || app.busy || app.purgeJob.active ? " disabled" : "";
+  const chosen = app.latestToDelete.has(b.id);
+  return `<button class="status-toggle-btn ${chosen ? "descartado" : "conservado"}" type="button" data-latest="${escAttr(b.id)}" aria-pressed="${chosen}"${off} aria-label="Eliminar también la última versión, ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">${chosen ? "✖" : "✔"}</span><span>${chosen ? "Se eliminará" : "Última versión"}</span></button>`;
+}
+
+function renderPurgeJob() {
+  const app = window.AppState;
+  const dry = app.settings?.dry_run;
+  const n = bundlesToDelete().length;
+  const reason = app.purgeBlockReason;
+  const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
+  const text = dry
+    ? "Simula la eliminación de los bundles marcados Se eliminará y genera el reporte. No borra nada."
+    : "Elimina de S3 los bundles marcados Se eliminará, al momento. Al terminar se envía el correo con el resultado. No se puede deshacer.";
+  return `<div class="backup-head"><div><h3 class="field-label">${dry ? "Simular eliminación" : "Eliminar ahora"}</h3><p class="state-sub">${text}</p></div>
+    <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `${dry ? "Simular" : "Eliminar"} (${n})`}</button></div>
+    <p class="state-sub">Para incluir la última versión de un proyecto, presione <strong>Última versión</strong> en su renglón. Esa elección no se guarda: la depuración automática nunca la elimina.</p>
+    ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
+    ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
+}
+
 function renderCiclo() {
   const app = window.AppState;
   const items = app.bundles || [];
-  let rows;
+  const kept = keptVersions();
+  let rows = "";
   if (items.length === 0) {
     rows = `<tr><td colspan="5">${escHtml(
       app.mode === "pending"
         ? "La lista congelada está vacía."
         : "No hay bundles que cumplan la regla de retención en este momento.",
     )}</td></tr>`;
-  } else {
-    rows = [...groupByProject(items).entries()]
+  }
+  if (items.length + kept.length > 0) {
+    const all = [...items, ...kept].sort(
+      (a, b) => String(a.proyecto).localeCompare(String(b.proyecto)) || String(a.fecha).localeCompare(String(b.fecha)),
+    );
+    const keptIds = new Set(kept.map((b) => b.id));
+    rows += [...groupByProject(all).entries()]
       .map(([proyecto, versions]) =>
         versions
           .map((b, idx) => {
@@ -618,7 +685,11 @@ function renderCiclo() {
               idx === 0
                 ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}</td>`
                 : "";
-            return `<tr${idx === 0 ? ' class="project-start"' : ""}>${cell}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${riskBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${actionBtn(b)}</td></tr>`;
+            const isKept = keptIds.has(b.id);
+            const green = isKept && !app.latestToDelete.has(b.id);
+            const cls = [idx === 0 ? "project-start" : "", green ? "is-kept" : ""].join(" ").trim();
+            const action = isKept ? keptAction(b) : actionBtn(b);
+            return `<tr class="${cls}">${cell}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : riskBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${action}</td></tr>`;
           })
           .join(""),
       )
@@ -627,16 +698,17 @@ function renderCiclo() {
   const allConserved = items.length > 0 && items.every((b) => b.conservado);
   const disabled = items.length === 0 || !app.canEdit ? " disabled" : "";
   const title = app.mode === "pending" ? "Lista congelada del ciclo" : "Vista previa del próximo aviso";
-  const toDelete = items.filter((b) => !b.conservado && !b.pospuesto).length;
+  const toDelete = bundlesToDelete().length;
   return `${slipOpen(title, "ciclo")}
     ${renderContextHeader()}
     ${renderTabs()}
     ${renderCycleBanner()}
+    <section class="state-block" id="purge-job" aria-live="polite">${renderPurgeJob()}</section>
     <div class="table-wrap"><table class="table" aria-label="${escAttr(title)}">
       <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col" class="status-col-head"><label class="select-all"><input type="checkbox" class="select-all-check"${allConserved ? " checked" : ""}${disabled} aria-label="Conservar todos" title="Conservar todos"><span class="visually-hidden">Conservar todos</span></label><span class="status-col-label">Acción</span></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
-    ${slipClose(`${items.length} bundles · ${toDelete} se eliminarán · la última versión de cada proyecto nunca se lista`, "BN-01")}`;
+    ${slipClose(`${items.length} candidatos · ${toDelete} se eliminarán · en verde, lo que no se elimina`, "BN-01")}`;
 }
 
 function renderConservados() {
@@ -792,13 +864,13 @@ function renderRespaldos() {
 function renderSummary() {
   const app = window.AppState;
   const items = app.bundles || [];
-  const toDelete = items.filter((b) => !b.conservado && !b.pospuesto);
+  const toDelete = bundlesToDelete();
   const mb = toDelete.reduce((acc, b) => acc + (Number(b.size_mb) || 0), 0);
   const set = (id, v) => {
     const n = document.getElementById(id);
     if (n) n.textContent = v;
   };
-  set("stat-total", `${items.length} bundles`);
+  set("stat-total", `${items.length + app.latestToDelete.size} bundles`);
   set("stat-liberar", `${toDelete.length} · ${mb > 0 ? `${mb.toFixed(2)} MB` : "—"}`);
   set("stat-resultante", `${app.conservedCount}`);
   set(
@@ -839,15 +911,15 @@ function renderRecentSection() {
   if (sortBtn) {
     sortBtn.textContent = app.recentSort === "proximity" ? "Ordenar por proyecto" : "Ordenar por proximidad";
   }
-  if (countEl) countEl.textContent = app.isLoading ? "Cargando…" : `${(app.recent || []).length} bundles`;
+  const items = app.recent.filter((b) => b.razon === "reciente");
+  if (countEl) countEl.textContent = app.isLoading ? "Cargando…" : `${items.length} bundles`;
   if (!contentEl) return;
   if (app.isLoading) {
     contentEl.innerHTML = `<div class="skeleton is-tall"></div><div class="skeleton"></div>`;
     return;
   }
-  const items = [...(app.recent || [])];
   if (items.length === 0) {
-    contentEl.innerHTML = emptyBlock("Sin registros", "No hay bundles protegidos en el pool.");
+    contentEl.innerHTML = emptyBlock("Sin recientes", "Ningún bundle está esperando cumplir la antigüedad mínima.");
     return;
   }
   const big = Number.MAX_SAFE_INTEGER;
@@ -858,13 +930,13 @@ function renderRecentSection() {
   const rows = items
     .map(
       (b) =>
-        `<tr><td class="project-cell">${escHtml(b.proyecto)}</td><td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td>${escHtml(b.motivo)}</td><td>${escHtml(
+        `<tr><td class="project-cell">${escHtml(b.proyecto)}</td><td title="${escAttr(b.s3_path)}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td>${escHtml(
           b.dias_para_limpieza !== undefined ? formatRemaining(b.dias_para_limpieza) : "—",
         )}</td></tr>`,
     )
     .join("");
-  contentEl.innerHTML = `<div class="table-wrap"><table class="table" aria-label="Bundles protegidos">
-    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Protección</th><th scope="col">Días para entrar a la regla</th></tr></thead>
+  contentEl.innerHTML = `<div class="table-wrap"><table class="table" aria-label="Bundles recientes">
+    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Días para entrar a la regla</th></tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }
 
@@ -1017,6 +1089,85 @@ async function startBackup() {
   }
 }
 
+/* Espera el resultado de la solicitud lanzada con "Eliminar ahora". */
+async function followPurge(requestId) {
+  const startedAt = Date.now();
+  let seenRunning = false;
+  let failures = 0;
+  let idle = 0;
+  while (true) {
+    await new Promise((resolve) => setTimeout(resolve, BACKUP_POLL_MS));
+    try {
+      const st = await getJson(API.purgeStatus);
+      failures = 0;
+      const r = st.last_result || {};
+      if (r.solicitud === requestId) {
+        const what = r.dry_run ? "Simulación terminada: se eliminarían" : "Eliminación terminada:";
+        const parts = [plural(r.eliminados, "bundle", "bundles")];
+        if (r.conservados) parts.push(`${r.conservados} conservados`);
+        if (r.omitidos) parts.push(`${r.omitidos} omitidos porque ya no cumplen la regla`);
+        if (r.errores) parts.push(`${r.errores} con error`);
+        return `${what} ${parts.join(" · ")}. Descargue el detalle en «Reporte de la última depuración».`;
+      }
+      if (st.running) {
+        seenRunning = true;
+        idle = 0;
+        continue;
+      }
+      idle += 1;
+      if (seenRunning && idle >= 3) return "La corrida terminó sin dejar resultado. Revise el log del scenario en DSS.";
+      if (!seenRunning && Date.now() - startedAt > BACKUP_START_WAIT_MS) {
+        return "No se obtuvo resultado del scenario. Revise en DSS que exista y su log.";
+      }
+    } catch (error) {
+      failures += 1;
+      if (failures >= 5) return "Se perdió la conexión al consultar el resultado. Actualice la página.";
+    }
+  }
+}
+
+async function startPurge() {
+  const app = window.AppState;
+  const targets = bundlesToDelete();
+  if (app.busy || app.purgeJob.active || app.purgeBlockReason || !targets.length) return;
+  const dry = app.settings?.dry_run;
+  const high = targets.filter((b) => bundleRisk(b)?.level === "alto").length;
+  const count = plural(targets.length, "bundle", "bundles");
+  const empty = projectsLeftEmpty();
+  const names = empty.slice(0, 5).join(", ") + (empty.length > 5 ? ` y ${empty.length - 5} más` : "");
+  const isLatest = (b) => app.latestToDelete.has(b.id);
+  const ok = await window.confirmAction({
+    title: dry ? "Simular eliminación" : "Eliminar ahora",
+    message:
+      (dry
+        ? `Se simulará la eliminación de ${count}. No se borrará nada de S3.`
+        : `Se eliminarán de S3 ${count} de forma definitiva, sin aviso previo a los usuarios.`) +
+      (high ? ` ${high} ${high === 1 ? "tiene" : "tienen"} riesgo alto.` : "") +
+      (empty.length ? ` Sin ningún respaldo en S3: ${names}.` : ""),
+    confirmLabel: dry ? "Simular" : "Eliminar",
+  });
+  if (!ok || app.purgeJob.active) return;
+  hideError();
+  app.purgeJob = { active: true, message: "" };
+  renderAll();
+  let message = "";
+  try {
+    const res = await postJson(API.purgeRun, {
+      confirm: true,
+      ids: targets.filter((b) => !isLatest(b)).map((b) => b.id),
+      ultimas: targets.filter(isLatest).map((b) => b.id),
+    });
+    message = await followPurge(res.solicitud);
+  } catch (error) {
+    app.purgeJob = { active: false, message: "" };
+    renderAll();
+    showError(`No se inició la eliminación: ${error.message || error}`, true);
+    return;
+  }
+  app.purgeJob = { active: false, message };
+  await app.loadAll({ refresh: true });
+}
+
 async function downloadFrom(path, fallbackName) {
   const response = await fetchWithTimeout(apiUrl(path), {}, 180000);
   if (!response.ok) {
@@ -1097,10 +1248,24 @@ document.addEventListener("click", (e) => {
     startBackup();
     return;
   }
+  if (e.target?.closest?.("#btn-purge")) {
+    startPurge();
+    return;
+  }
   if (e.target?.closest?.("#btn-backup-sort")) {
     const app = window.AppState;
     app.backupSort = app.backupSort === "age" ? "project" : "age";
     renderMain();
+    return;
+  }
+  const latest = e.target?.closest?.("[data-latest]");
+  if (latest && !latest.disabled) {
+    const chosen = window.AppState.latestToDelete;
+    const id = latest.dataset.latest;
+    if (!chosen.delete(id)) chosen.add(id);
+    renderMain();
+    renderSummary();
+    $(`[data-latest="${CSS.escape(id)}"]`)?.focus();
     return;
   }
   const info = e.target?.closest?.("[data-info]");

@@ -43,6 +43,8 @@ DEFAULTS = {
     "LC_MIGRAR_HISTORICAL": "true",              # false: no hay nada que migrar de la webapp anterior
     "LC_SCENARIO_RESPALDO": "RESPALDO",          # id del scenario que lanza el botón
     "LC_GRUPOS_RESPALDO": "administrators",      # grupos DSS que pueden usarlo, separados por coma
+    "LC_SCENARIO_DEPURACION": "AVISO_DEPURACION",  # id del scenario que lanza "Eliminar ahora"
+    "LC_GRUPOS_DEPURACION": "administrators",      # grupos DSS que pueden usarlo, separados por coma
 }
 
 
@@ -74,6 +76,8 @@ class Settings(object):
         self.migrar_historical = str(raw["LC_MIGRAR_HISTORICAL"]).strip().lower() not in ("0", "false", "no")
         self.scenario_respaldo = str(raw["LC_SCENARIO_RESPALDO"]).strip()
         self.grupos_respaldo = {g.strip() for g in str(raw["LC_GRUPOS_RESPALDO"]).split(",") if g.strip()}
+        self.scenario_depuracion = str(raw["LC_SCENARIO_DEPURACION"]).strip()
+        self.grupos_depuracion = {g.strip() for g in str(raw["LC_GRUPOS_DEPURACION"]).split(",") if g.strip()}
         servers = raw.get("LC_SERVERS")
         if isinstance(servers, str) and servers.strip():
             servers = json.loads(servers)

@@ -156,6 +156,13 @@ class State(object):
     def save_migrated(self, value):
         self.write("conserved", value, shared=True)
 
+    # Bundles que el usuario confirmó con "Eliminar ahora"; los lee el scenario.
+    def purge_request(self):
+        return self.read_strict("purge_request", {})
+
+    def save_purge_request(self, value):
+        self.write("purge_request", value)
+
     def deleted(self):
         return self.read_strict("deleted", {}, shared=True)
 

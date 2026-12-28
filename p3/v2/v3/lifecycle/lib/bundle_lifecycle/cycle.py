@@ -156,9 +156,10 @@ def _notice(folder, state, settings, cycle, now, outcome, log, cid=None):
     return outcome
 
 
-def _purge(folder, state, settings, cycle, now, outcome, log):
+def _delete_items(folder, state, settings, items, cid, now):
+    """Borra de S3 los bundles de `items` que nadie conservó ni liberó."""
     conserved = state.conserved()
-    released = state.released_in(cycle.get("cycle_id"))
+    released = state.released_in(cid)
     deleted = state.deleted()
     current = {r["id"]: r for r in inventory.scan(folder, state.scope)}
     rows = []
@@ -167,13 +168,13 @@ def _purge(folder, state, settings, cycle, now, outcome, log):
     # Se registran antes de borrar: si la corrida se interrumpe, RESPALDO no
     # vuelve a subir lo que ya se borró. Al final se retiran los que siguen en S3.
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
-    for item in cycle.get("items", []):
+    for item in items:
         if item["id"] in current and item["id"] not in conserved and item["id"] not in released:
             deleted[item["id"]] = {"s3_path": item["s3_path"], "proyecto": item["proyecto"],
-                                   "ciclo": cycle.get("cycle_id"), "fecha": stamp}
+                                   "ciclo": cid, "fecha": stamp}
     state.save_deleted(deleted)
 
-    for item in cycle.get("items", []):
+    for item in items:
         row = dict(item)
         rec = current.get(item["id"])
         if item["id"] in conserved:
@@ -181,7 +182,7 @@ def _purge(folder, state, settings, cycle, now, outcome, log):
             stats["conservados"] += 1
             if rec is not None:
                 deleted.pop(item["id"], None)
-        elif rec is None and (deleted.get(item["id"]) or {}).get("ciclo") == cycle.get("cycle_id"):
+        elif rec is None and (deleted.get(item["id"]) or {}).get("ciclo") == cid:
             row["resultado"] = "Eliminado"  # en una corrida anterior que se interrumpió
             stats["eliminados"] += 1
         elif item["id"] in released:
@@ -208,6 +209,50 @@ def _purge(folder, state, settings, cycle, now, outcome, log):
         rows.append(row)
 
     state.save_deleted(deleted)
+    return rows, stats
+
+
+def run_now(folder, state, settings, server, request, log=print, now=None):
+    """"Eliminar ahora" de la webapp: depura sin aviso previo. Solo borra lo que
+    el usuario confirmó y que en este momento sigue cumpliendo la regla. La
+    última versión de un proyecto solo se borra si la eligió (`ultimas`)."""
+    now = now or cal.now_local(settings.tz)
+    seed_conserved_from_historical(state, settings, log)
+    cycle = state.cycle()
+    if cycle.get("status") == "pending":
+        raise RuntimeError("Hay un ciclo en curso; se depura al vencer su plazo.")
+    candidates, protected = retention.classify(
+        inventory.scan(folder, state.scope), now, settings, state.conserved(), state.backups())
+    latest = set(request.get("ultimas") or [])
+    wanted = set(request["ids"]) | latest
+    chosen = [r for r in candidates if r["id"] in wanted]
+    chosen += [r for r, reason in protected if reason == "ultima_version" and r["id"] in latest]
+    items = [inventory.public(r) for r in chosen]
+    cid = "manual_%s" % request["id"]
+    rows, stats = _delete_items(folder, state, settings, items, cid, now)
+    stats["omitidos"] = len(wanted) - len(items)  # ya no existen o ya no cumplen la regla
+    report = state.save_report("Reporte_Limpieza_%s_manual.csv" % request["id"], rows, REPORT_COLUMNS)
+    # No toca last_cycle_id: el aviso trimestral sigue su calendario.
+    cycle["last_result"] = dict(stats, ciclo="Manual", fecha=_fmt(now), reporte=report,
+                                solicitud=request["id"], usuario=request.get("usuario", ""),
+                                dry_run=settings.dry_run)
+    state.save_cycle(cycle)
+    log("Depuración manual de %s: %s" % (request.get("usuario"), stats))
+    return {
+        "lc_accion": "depuracion", "lc_enviar_aviso": "false",
+        "lc_enviar_resultado": "true" if items else "false",
+        "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
+        "lc_dry_run": str(settings.dry_run).lower(), "lc_webapp_url": settings.webapp_url,
+        "webapp_url": settings.webapp_url, "lc_ciclo": "Manual",
+        "lc_usuario": request.get("usuario", ""), "lc_reporte": report,
+        "lc_eliminados": str(stats["eliminados"]), "lc_conservados": str(stats["conservados"]),
+        "lc_errores": str(stats["errores"]),
+    }
+
+
+def _purge(folder, state, settings, cycle, now, outcome, log):
+    rows, stats = _delete_items(folder, state, settings, cycle.get("items", []),
+                                cycle.get("cycle_id"), now)
     report = state.save_report("Reporte_Limpieza_%s.csv" % now.strftime("%Y-%m-%d"),
                                rows, REPORT_COLUMNS)
     cycle.update({

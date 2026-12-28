@@ -3,8 +3,9 @@
 Cambios respecto a s3.py:
   - LEGACY no vuelve a subir un bundle que la depuración ya borró
     (consulta _lifecycle/LEGACY/deleted.json, compartido por PROD y COB).
-  - NEW solo respalda proyectos que cambiaron desde su último respaldo, salvo
-    con force=True (botón "Respaldar ahora"), que los respalda todos.
+  - NEW solo respalda proyectos que cambiaron desde su último respaldo o cuyo
+    último respaldo ya no está en S3 (se eliminó desde la webapp), salvo con
+    force=True (botón "Respaldar ahora"), que los respalda todos.
   - Sin API key en el código: usa dataiku.api_client() (usuario del scenario).
   - Un host fuera del mapa de servidores no hace nada.
   - Modo simulación (LC_DRY_RUN): calcula y reporta, no sube.
@@ -114,6 +115,7 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
     except Exception:
         projects = [{"projectKey": k} for k in client.list_project_keys()]
 
+    existing = {_strip_dataiku(p) for p in folder.list_paths_in_partition() or []}
     projects = sorted((p for p in projects if p.get("projectKey")), key=lambda p: p["projectKey"])
     for idx, info in enumerate(projects):
         pkey = info["projectKey"]
@@ -121,7 +123,9 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
             on_progress(idx, len(projects), pkey, stats)
         modified = _last_modified(info)
         prev = backups.get(pkey) or {}
-        if (not force and modified and prev.get("last_status") == "ok"
+        last_path = prev.get("last_s3_path")
+        in_s3 = not last_path or _strip_dataiku(last_path) in existing
+        if (not force and in_s3 and modified and prev.get("last_status") == "ok"
                 and prev.get("last_modified_on") == modified):
             stats["sin_cambios"] += 1
             continue

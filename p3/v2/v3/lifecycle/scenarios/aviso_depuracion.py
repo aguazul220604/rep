@@ -3,12 +3,12 @@
 # cleanup=True (AFU8 para el pool LEGACY; EILW, COXA, G004 y TUZR para el suyo).
 #
 # Pasos siguientes del scenario (configurados en la UI):
-#   2. "Send message" (aviso, plantilla e.html)
+#   2. "Send message" (aviso, plantilla emails/aviso.html)
 #        Run condition: variable lc_enviar_aviso == "true"
 #   3. "Execute Python code" con confirmar_aviso.py
 #        MISMA condición que el paso 2, y solo si ningún paso anterior falló.
 #        Sin esta confirmación no se borra nada: el aviso se reenvía.
-#   4. "Send message" (resultado de la depuración)
+#   4. "Send message" (resultado, plantilla emails/resultado.html)
 #        Run condition: variable lc_enviar_resultado == "true"
 #
 # También lo lanza el botón "Eliminar ahora" de la webapp, que manda por

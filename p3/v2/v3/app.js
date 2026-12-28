@@ -674,7 +674,11 @@ function renderCiclo() {
   }
   if (items.length + kept.length > 0) {
     const all = [...items, ...kept].sort(
-      (a, b) => String(a.proyecto).localeCompare(String(b.proyecto)) || String(a.fecha).localeCompare(String(b.fecha)),
+      // Dentro de cada proyecto, la más reciente primero (mismo criterio que retention.py).
+      (a, b) =>
+        String(a.proyecto).localeCompare(String(b.proyecto)) ||
+        String(b.fecha).localeCompare(String(a.fecha)) ||
+        String(b.bundle_name).localeCompare(String(a.bundle_name)),
     );
     const keptIds = new Set(kept.map((b) => b.id));
     rows += [...groupByProject(all).entries()]

@@ -7,7 +7,9 @@ Toda la lógica vive en la librería del proyecto `bundle_lifecycle`, la misma
 que usan los scenarios, y el estado vive en la carpeta LC_STATE_FOLDER (lifecycle/{scope}/).
 """
 import csv
+import hashlib
 import io
+import json
 import math
 import threading
 import time
@@ -23,7 +25,7 @@ from bundle_lifecycle.config import Settings, detect_server
 from bundle_lifecycle.state import StateReadError, open_state
 
 SCAN_TTL_S = 300
-_CACHE = {"key": None, "ts": 0.0, "records": None, "scan_ts": "", "run_id": None}
+_CACHE = {"key": None, "ts": 0.0, "records": None, "scan_ts": "", "revision": None}
 
 # Tamaños ya consultados: {id: (archivos, MB, aproximado)}. Un bundle subido no
 # cambia, así que solo se consultan los nuevos.
@@ -64,11 +66,20 @@ def _user():
     return _auth().get("authIdentifier") or "desconocido"
 
 
-def _records(folder, scope, force=False, run_id=None):
-    """`run_id`: último respaldo terminado. Si cambió desde el escaneo guardado,
-    hay versiones nuevas en S3 y se vuelve a escanear."""
+def _revision(state):
+    """Cambia cuando termina un respaldo, se envía un aviso o se depura. Los
+    scenarios corren en otro proceso: así la webapp se entera."""
+    cycle = state.cycle()
+    parts = [state.last_backup().get("id")] + [cycle.get(k) for k in (
+        "status", "cycle_id", "notice_at", "notice_sent_at", "deadline", "last_result")]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _records(folder, scope, force=False, revision=None):
+    """`revision`: ver _revision(). Si cambió desde el escaneo guardado, puede
+    haber versiones nuevas o eliminadas en S3 y se vuelve a escanear."""
     key = scope
-    if run_id is not None and _CACHE["run_id"] != run_id:
+    if revision is not None and _CACHE["revision"] != revision:
         force = True
     if (not force and _CACHE["key"] == key and _CACHE["records"] is not None
             and time.monotonic() - _CACHE["ts"] < SCAN_TTL_S):
@@ -76,7 +87,7 @@ def _records(folder, scope, force=False, run_id=None):
     records = inventory.scan(folder, scope)
     _CACHE.update({"key": key, "ts": time.monotonic(), "records": records,
                    "scan_ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                   "run_id": run_id})
+                   "revision": revision})
     return records, _CACHE["scan_ts"], False
 
 
@@ -193,9 +204,9 @@ def api_bundles():
 
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
-    run_id = state.last_backup().get("id") or ""
+    revision = _revision(state)
     try:
-        records, scan_ts, cache_hit = _records(folder, server["scope"], force, run_id)
+        records, scan_ts, cache_hit = _records(folder, server["scope"], force, revision)
     except Exception as e:
         return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
     full = request.args.get("sizes") == "full"
@@ -241,7 +252,7 @@ def api_bundles():
         "projects": _project_info(records, conserved, protected, server),
         "purge_block_reason": _purge_block_reason(settings, server, _auth(), cycle),
         "deadline": cycle.get("deadline") if mode == "pending" else "",
-        "scan_ts": scan_ts, "cache_hit": cache_hit, "backup_run": run_id,
+        "scan_ts": scan_ts, "cache_hit": cache_hit, "revision": revision,
         "sizes_pending": sizes_pending,
         "sizes_approx": any(r.get("size_approx") for r in records),
         "server": _server_payload(settings, server),
@@ -367,9 +378,9 @@ def api_backups():
                         "block_reason": _backup_block_reason(settings, server, {})})
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
-    run_id = state.last_backup().get("id") or ""
+    revision = _revision(state)
     try:
-        records, scan_ts, _ = _records(folder, server["scope"], force, run_id)
+        records, scan_ts, _ = _records(folder, server["scope"], force, revision)
         runs = state.runs()
     except Exception as e:
         return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
@@ -415,7 +426,8 @@ def api_backup_status():
     # El avance de una corrida ya terminada no corresponde a la que apenas inicia.
     if progress.get("id") == last.get("id"):
         progress = {}
-    return jsonify({"status": "success", "running": running, "progress": progress, "last_run": last})
+    return jsonify({"status": "success", "running": running, "progress": progress, "last_run": last,
+                    "revision": _revision(state)})
 
 
 @app.route("/backup/run", methods=["POST"])
@@ -564,7 +576,7 @@ def api_global_report():
         return _err("Servidor no identificado.", 409)
     fmt = "xlsx" if (request.args.get("format") or "csv").lower() in ("xlsx", "excel") else "csv"
     now = cal.now_local(settings.tz)
-    records, _, _ = _records(folder, server["scope"])
+    records, _, _ = _records(folder, server["scope"], revision=_revision(state))
     _fill_sizes(folder, records, SIZES_BUDGET_FULL_S)
     conserved = state.conserved()
     backups = state.backups()

@@ -202,7 +202,7 @@ window.AppState = {
   conserved: [],
   scanTs: "",
   recentSort: "project",
-  seenBackupRun: "", // último respaldo incluido en los datos en pantalla
+  seenRevision: "", // respaldo, aviso o depuración más reciente incluido en pantalla
   sizesApprox: false,
   sizesTimer: null,
   changes: 0, // aumenta con cada carga o marca; evita pintar datos ya superados
@@ -253,7 +253,7 @@ window.AppState = {
     this.projects = bundles.projects || {};
     this.purgeBlockReason = bundles.purge_block_reason || "";
     this.scanTs = bundles.scan_ts || "";
-    this.seenBackupRun = bundles.backup_run || "";
+    this.seenRevision = bundles.revision || "";
     this.sizesApprox = Boolean(bundles.sizes_approx);
     // El backend limita el tiempo por consulta: los tamaños que falten se piden después.
     clearTimeout(this.sizesTimer);
@@ -1143,9 +1143,9 @@ async function watchBackups() {
     const last = (st.last_run || {}).id || "";
     if (!idle()) return;
     if (st.running) followBackup(last, st.progress);
-    else if (last && last !== app.seenBackupRun) await app.refreshQuietly();
+    else if (st.revision && st.revision !== app.seenRevision) await app.refreshQuietly();
   } catch (error) {
-    console.warn("No se pudo comprobar si hay respaldos nuevos", error);
+    console.warn("No se pudo comprobar si hay cambios", error);
   } finally {
     backupWatching = false;
   }

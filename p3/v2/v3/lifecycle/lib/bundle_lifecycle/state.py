@@ -2,7 +2,7 @@
 
 La carpeta de los respaldos (LC_FOLDER) solo guarda respaldos. En PROD y COB,
 que comparten el pool LEGACY, la carpeta de estado debe apuntar a la misma ruta
-de S3: así ven las mismas marcas. AVISO_DEPURACION lo comprueba antes de actuar.
+(HDFS): así ven las mismas marcas. AVISO_DEPURACION lo comprueba antes de actuar.
 
   _lifecycle/{scope}/server_{NICK}.json  ese servidor ya usa esta carpeta
   _lifecycle/{scope}/cycle.json       lista congelada y resultado del último ciclo
@@ -31,6 +31,9 @@ from datetime import datetime, timedelta
 from .config import STATE_ROOT, nicknames_of_scope
 
 _MARKS_LOCK = threading.Lock()
+_COPY_LOCK = threading.Lock()
+READ_RETRIES = 4
+READ_WAIT_S = 0.5
 
 
 class StateReadError(Exception):
@@ -51,7 +54,16 @@ def open_state(settings, server, backups_folder, dry_run=False, log=print):
         raise StateReadError("No se pudo abrir la carpeta de estado %s; verifique que exista en el "
                              "proyecto (%s: %s)" % (settings.state_folder, type(e).__name__, e))
     if state.server_path(server["nickname"]) not in paths:
-        _copy_previous(state, server["nickname"], backups_folder, set(paths), log)
+        # La webapp abre el estado desde varias consultas a la vez: copia solo la
+        # primera; las demás esperan y vuelven a revisar.
+        with _COPY_LOCK:
+            try:
+                paths = state.paths()
+            except Exception as e:
+                raise StateReadError("No se pudo leer la carpeta de estado %s (%s: %s)"
+                                     % (settings.state_folder, type(e).__name__, e))
+            if state.server_path(server["nickname"]) not in paths:
+                _copy_previous(state, server["nickname"], backups_folder, set(paths), log)
     return state
 
 
@@ -110,7 +122,7 @@ class State(object):
         if missing:
             raise StateReadError(
                 "No se depura: %s aún no usa esta carpeta de estado. Actualice ese servidor, apunte su "
-                "carpeta a la misma ruta de S3 y abra ahí la webapp una vez." % ", ".join(missing))
+                "carpeta a la misma ruta y abra ahí la webapp una vez." % ", ".join(missing))
 
     def _path(self, name, shared=False):
         # conserved y deleted se leen siempre del archivo real: son decisiones
@@ -148,10 +160,23 @@ class State(object):
             except Exception as e:
                 raise StateReadError("No se pudo leer %s ni confirmar si existe (%s)"
                                      % (", ".join(sorted(failed)), e))
-            for path, cause in failed.items():
-                if any(p.endswith(path) for p in paths):
-                    raise StateReadError("No se pudo leer %s (%s)" % (path, cause))
+            for name in names:
+                path = self._path(name, shared)
+                if path in failed and any(p.endswith(path) for p in paths):
+                    out[name] = self._reread(path, failed[path])
         return out
+
+    def _reread(self, path, cause):
+        """El archivo existe pero falló la lectura: en HDFS pasa si se lee
+        mientras se reescribe. Se reintenta antes de darlo por ilegible."""
+        for _ in range(READ_RETRIES):
+            time.sleep(READ_WAIT_S)
+            try:
+                with self.folder.get_download_stream(path) as s:
+                    return json.loads(s.read().decode("utf-8"))
+            except Exception as e:
+                cause = "%s: %s" % (type(e).__name__, e)
+        raise StateReadError("No se pudo leer %s (%s)" % (path, cause))
 
     def write(self, name, value, shared=False):
         if shared and self.dry_run:

@@ -107,8 +107,6 @@ def es_editor(info) -> bool:
 
 
 def _current_role():
-    if os.environ.get("PANEL_DEV_EDITOR") == "1":
-        return "editor", "dev"
     info = _browser_identity()
     user = None
     if info:
@@ -321,6 +319,103 @@ def _dataset_filters(runtime_filters, rid):
     return {}
 
 
+TABLE_WITHOUT_FIELDS = "El editor aún no ha elegido las columnas de esta tabla."
+
+
+def _is_open_table(tipo, spec) -> bool:
+    """Tabla sin columnas elegidas: necesita el dataset completo."""
+    return tipo == "table" and not charts.table_fields(spec)
+
+
+def _load_filtered_frame(rid, columns, derived_fields, filters):
+    """Lee las columnas de los widgets y las de los filtros, y filtra.
+
+    Las columnas leidas solo para filtrar se descartan al final. Sin columnas
+    pedidas (p. ej. una tabla) se lee el dataset completo.
+    """
+    extras = []
+    if derived_fields:
+        frame = analytics.load_terminal_frame(rid)
+        frame = analytics.apply_derived_fields(frame, derived_fields)
+    else:
+        requested = list(dict.fromkeys(columns or []))
+        if requested and filters:
+            normalized = analytics._normalize_filters(filters)
+            extras = [
+                field
+                for field in {**normalized["values"], **normalized["dates"]}
+                if field not in requested
+            ]
+        frame = analytics.load_chart_frame(rid, columns=requested + extras)
+    if filters:
+        frame = analytics.filter_frame(frame, filters)
+    return frame.drop(columns=extras, errors="ignore") if extras else frame
+
+
+def _published_widgets(dashboard):
+    """Widgets guardados por los editores: id -> {id, tipo, dataset, spec}."""
+    result = {}
+    pages = dashboard.get("pages") if isinstance(dashboard, dict) else None
+    for page in pages or []:
+        for widget in page.get("widgets") or []:
+            if not isinstance(widget, dict) or not widget.get("id"):
+                continue
+            tipo = str(widget.get("tipo") or "chart").strip().lower()
+            spec = widget.get("spec")
+            spec = dict(spec) if isinstance(spec, dict) else {}
+            if tipo in ("kpi", "table"):
+                spec["tipo"] = tipo
+            result[str(widget["id"])] = {
+                "id": str(widget["id"]),
+                "tipo": tipo,
+                "dataset": str(widget.get("dataset") or "").strip(),
+                "spec": spec,
+            }
+    return result
+
+
+def _published_rules(dashboard):
+    """Reglas de insights guardadas, cada una con su dataset."""
+    rules = []
+    for widget in _published_widgets(dashboard).values():
+        if widget["tipo"] == "insights":
+            for rule in widget["spec"].get("rules") or []:
+                if isinstance(rule, dict):
+                    rules.append(dict(rule, dataset=widget["dataset"]))
+    configured = dashboard.get("insights") if isinstance(dashboard, dict) else None
+    if isinstance(configured, dict) and configured.get("enabled") is not False:
+        rules.extend(
+            rule for rule in configured.get("rules") or [] if isinstance(rule, dict)
+        )
+    return rules
+
+
+def _viewer_filters(dashboard, runtime_filters, rid):
+    """Conserva solo filtros sobre campos que el dashboard ofrece al viewer.
+
+    Son los filtros guardados y los campos de cruce (x/color) de las graficas.
+    """
+    allowed = {
+        str(item.get("field"))
+        for item in dashboard.get("filters") or []
+        if isinstance(item, dict) and item.get("dataset") == rid
+    }
+    for widget in _published_widgets(dashboard).values():
+        if widget["dataset"] == rid and widget["tipo"] == "chart":
+            for key in ("x", "color"):
+                if widget["spec"].get(key):
+                    allowed.add(str(widget["spec"][key]))
+    scoped = _dataset_filters(runtime_filters, rid)
+    result = {}
+    for kind in ("values", "dates"):
+        fields = scoped.get(kind)
+        if isinstance(fields, dict):
+            kept = {key: val for key, val in fields.items() if key in allowed}
+            if kept:
+                result[kind] = kept
+    return result
+
+
 def register_static_routes(app) -> None:
     static_files = {
         "/": "index.html",
@@ -466,24 +561,31 @@ def register_api_routes(app) -> None:
         try:
             spec = payload.get("spec") or {}
             derived_fields = payload.get("derived_fields") or []
+            filters = payload.get("filters")
             role, _ = _current_role()
             if role != "editor":
-                try:
-                    dashboard = dashboards.load_dashboard(rid)
-                    derived_fields = dashboard.get("derived_fields") or []
-                except Exception:
-                    derived_fields = []
-            if derived_fields:
-                frame = analytics.load_terminal_frame(rid)
-            else:
-                frame = analytics.load_chart_frame(
-                    rid, columns=charts.spec_columns(spec)
+                dashboard = dashboards.load_project_dashboard()
+                if not any(
+                    widget["dataset"] == rid
+                    and widget["tipo"] in ("chart", "kpi", "table")
+                    and widget["spec"] == spec
+                    for widget in _published_widgets(dashboard).values()
+                ):
+                    return _error(
+                        "El widget no está publicado en el dashboard.", 403
+                    )
+                if _is_open_table(spec.get("tipo"), spec):
+                    return _error(TABLE_WITHOUT_FIELDS, 403)
+                derived_fields = (
+                    dashboards.derived_by_dataset(dashboard).get(rid) or []
                 )
-            if derived_fields:
-                frame = analytics.apply_derived_fields(frame, derived_fields)
-            filters = payload.get("filters")
-            if isinstance(filters, dict) and filters:
-                frame = analytics.filter_frame(frame, filters)
+                filters = _viewer_filters(dashboard, {rid: filters}, rid)
+            frame = _load_filtered_frame(
+                rid,
+                charts.spec_columns(spec),
+                derived_fields,
+                filters if isinstance(filters, dict) else {},
+            )
             result = charts.build_payload(frame, spec)
             return jsonify(result)
         except Exception as exc:
@@ -549,7 +651,36 @@ def register_api_routes(app) -> None:
         results = {}
         groups = {}
         columns_map = {}
+        full_frame = set()
         seen_any = False
+        if role != "editor":
+            published = _published_widgets(dashboard)
+            requested = [
+                str(item.get("id") or "").strip()
+                for item in items
+                if isinstance(item, dict)
+            ]
+            items = []
+            for widget_id in requested:
+                widget = published.get(widget_id)
+                if widget and _is_open_table(widget["tipo"], widget["spec"]):
+                    seen_any = True
+                    results[widget_id] = {
+                        "ok": False,
+                        "error": TABLE_WITHOUT_FIELDS,
+                    }
+                elif widget:
+                    items.append(widget)
+                elif widget_id:
+                    seen_any = True
+                    results[widget_id] = {
+                        "ok": False,
+                        "error": "El widget no está publicado en el dashboard.",
+                    }
+            runtime_filters = {
+                rid: _viewer_filters(dashboard, runtime_filters, rid)
+                for rid in {item["dataset"] for item in items if item["dataset"]}
+            }
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -578,6 +709,8 @@ def register_api_routes(app) -> None:
                 columns_map.setdefault(rid, []).extend(
                     charts.spec_columns(spec)
                 )
+                if _is_open_table(tipo, spec):
+                    full_frame.add(rid)
         if not seen_any:
             return _error("No hay widgets validos.")
         if not groups:
@@ -620,17 +753,12 @@ def register_api_routes(app) -> None:
                 return jsonify({"ok": True, "results": merged})
         try:
             for rid, widgets in ready.items():
-                fields = derived_map.get(rid) or []
-                if fields:
-                    frame = analytics.load_terminal_frame(rid)
-                else:
-                    frame = analytics.load_chart_frame(
-                        rid, columns=columns_map.get(rid)
-                    )
-                frame = analytics.apply_derived_fields(frame, fields)
-                scoped = _dataset_filters(runtime_filters, rid)
-                if scoped:
-                    frame = analytics.filter_frame(frame, scoped)
+                frame = _load_filtered_frame(
+                    rid,
+                    None if rid in full_frame else columns_map.get(rid),
+                    derived_map.get(rid) or [],
+                    _dataset_filters(runtime_filters, rid),
+                )
                 for widget_id, spec, tipo in widgets:
                     try:
                         if tipo == "insights":
@@ -767,6 +895,22 @@ def register_api_routes(app) -> None:
             groups.setdefault(rid, []).append(rule)
         derived_map = dashboards.derived_by_dataset(dashboard)
         runtime_filters = payload.get("filters")
+        role, _ = _current_role()
+        if role != "editor":
+            published = _published_rules(dashboard)
+            groups = {
+                rid: [
+                    rule
+                    for rule in scoped_rules
+                    if dict(rule, dataset=rid) in published
+                ]
+                for rid, scoped_rules in groups.items()
+            }
+            groups = {rid: scoped for rid, scoped in groups.items() if scoped}
+            runtime_filters = {
+                rid: _viewer_filters(dashboard, runtime_filters, rid)
+                for rid in groups
+            }
         items = []
         try:
             for rid, scoped_rules in groups.items():
@@ -931,13 +1075,11 @@ def register_api_routes(app) -> None:
             ):
                 return jsonify(cached[1])
         try:
-            if derived_fields:
-                frame = analytics.load_terminal_frame(rid)
-            else:
-                frame = analytics.load_chart_frame(rid, columns=columns)
-            frame = analytics.apply_derived_fields(frame, derived_fields)
-            if runtime_filters:
-                frame = analytics.filter_frame(frame, runtime_filters)
+            if any(_is_open_table(tipo, spec) for _id, spec, tipo in requested):
+                columns = None
+            frame = _load_filtered_frame(
+                rid, columns, derived_fields, runtime_filters
+            )
             results = {}
             for widget_id, spec, tipo in requested:
                 try:

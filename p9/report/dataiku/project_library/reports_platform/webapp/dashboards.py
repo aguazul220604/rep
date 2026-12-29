@@ -918,6 +918,18 @@ def validate_project_dashboard(
             "El dashboard requiere al menos una pagina."
         )
 
+    derived_fields = _validate_project_derived(
+        payload.get("derived_fields"), datasets
+    )
+    # Widgets y filtros tambien pueden usar los campos calculados.
+    derived_ids: Dict[str, List[str]] = {}
+    for item in derived_fields:
+        derived_ids.setdefault(item["dataset"], []).append(item["id"])
+    available = {
+        rid: None if columns is None else list(columns) + derived_ids.get(rid, [])
+        for rid, columns in datasets.items()
+    }
+
     seen_pages: set = set()
     seen_widgets: set = set()
     normalized_pages: List[Dict[str, Any]] = []
@@ -940,7 +952,7 @@ def validate_project_dashboard(
                 "Los widgets de {} deben ser una lista.".format(page_id)
             )
         normalized_widgets = [
-            _validate_project_widget(widget, position, seen_widgets, datasets)
+            _validate_project_widget(widget, position, seen_widgets, available)
             for position, widget in enumerate(widgets)
         ]
         normalized_pages.append(
@@ -958,11 +970,9 @@ def validate_project_dashboard(
     ).strip() or "main"
     result.pop("audiencias", None)
     result["filters"] = _validate_project_filters(
-        payload.get("filters"), datasets
+        payload.get("filters"), available
     )
-    result["derived_fields"] = _validate_project_derived(
-        payload.get("derived_fields"), datasets
-    )
+    result["derived_fields"] = derived_fields
     insights = _validate_project_insights(payload.get("insights"), datasets)
     if insights:
         result["insights"] = insights

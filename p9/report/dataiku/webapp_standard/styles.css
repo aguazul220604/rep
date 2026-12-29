@@ -1152,6 +1152,11 @@ body:not(.is-editor) #view-slides {
   overflow: auto;
 }
 
+.table-fields {
+  flex: 0 0 auto;
+  max-height: 320px;
+}
+
 .column-item {
   display: flex;
   align-items: center;

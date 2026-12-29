@@ -2541,7 +2541,7 @@ function renderTableWidget(body, payload, formato) {
     body.appendChild(el("p", "dash-hint", "Sin datos."));
     return;
   }
-  const columns = Object.keys(rows[0]);
+  const columns = payload.campos || Object.keys(rows[0]);
   const table = el("table", "data-table data-table--mini");
   const thead = document.createElement("thead");
   const headRow = document.createElement("tr");
@@ -4764,13 +4764,12 @@ function assignFieldToSelected(name) {
     showError("Selecciona una gráfica o KPI en el lienzo.");
     return;
   }
-  if (widget.tipo === "table") {
-    showError("La tabla no usa ejes. Usa una gráfica o KPI.");
-    return;
-  }
   dashPushHistory();
   widget.spec = widget.spec || {};
-  if (widget.tipo === "kpi") {
+  if (widget.tipo === "table") {
+    const fields = widget.spec.campos || [];
+    widget.spec.campos = fields.includes(name) ? fields : fields.concat(name);
+  } else if (widget.tipo === "kpi") {
     widget.spec.field = name;
     if (!widget.spec.agg || widget.spec.agg === "count") {
       widget.spec.agg = "sum";
@@ -5105,6 +5104,7 @@ function renderWidgetDatasetRow(widget) {
       (value) => {
         dashState.studioDataset = value;
         editSelectedWidget((item) => {
+          if (item.dataset !== value && item.spec) delete item.spec.campos;
           item.dataset = value;
         });
         renderStudioDatasetPicker();
@@ -5112,6 +5112,57 @@ function renderWidgetDatasetRow(widget) {
       }
     )
   );
+}
+
+function renderTableFieldsEditor(body, widget) {
+  const hint = el("p", "studio-hint");
+  const list = el("div", "column-list table-fields");
+  const toggle = el("button", "btn btn--ghost btn--sm");
+  toggle.type = "button";
+  const selected = () => (widget.spec && widget.spec.campos) || [];
+  const names = dashState.columns.map((column) => column.name);
+  // Columnas guardadas que ya no estan en el dataset: visibles para quitarlas.
+  const options = names.concat(selected().filter((name) => !names.includes(name)));
+  const sync = () => {
+    const current = selected();
+    hint.textContent = current.length
+      ? `Los visitantes ven ${current.length} columna(s), en el orden en que las marcaste.`
+      : "Marca las columnas que verán los visitantes. Sin selección, ellos no ven esta tabla.";
+    toggle.textContent = current.length ? "Quitar todas" : "Seleccionar todas";
+    list.querySelectorAll("input").forEach((input) => {
+      input.checked = current.includes(input.value);
+    });
+  };
+  // No se redibuja el inspector para conservar el scroll de la lista.
+  const update = (fields) => {
+    dashPushHistory();
+    widget.spec = widget.spec || {};
+    if (fields.length) widget.spec.campos = fields;
+    else delete widget.spec.campos;
+    markDirty();
+    renderStudioWidgets();
+    sync();
+  };
+  options.forEach((name) => {
+    const label = el("label", "column-item");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = name;
+    input.addEventListener("change", () => {
+      const rest = selected().filter((item) => item !== name);
+      update(input.checked ? rest.concat(name) : rest);
+    });
+    label.appendChild(input);
+    label.appendChild(el("span", null, name));
+    list.appendChild(label);
+  });
+  toggle.addEventListener("click", () =>
+    update(selected().length ? [] : names.slice())
+  );
+  sync();
+  body.appendChild(hint);
+  body.appendChild(toggle);
+  body.appendChild(list);
 }
 
 function renderInspectorData(body, widget) {
@@ -5122,13 +5173,7 @@ function renderInspectorData(body, widget) {
   }
   const spec = widget.spec || {};
   if (widget.tipo === "table") {
-    body.appendChild(
-      el(
-        "p",
-        "studio-hint",
-        "La tabla muestra una vista previa del dataset procesado."
-      )
-    );
+    renderTableFieldsEditor(body, widget);
     return;
   }
   if (widget.tipo === "kpi") {
@@ -7891,7 +7936,9 @@ if (document.readyState === "loading") {
       if (payload.kind === "table") {
         body.innerHTML = "";
         const rows = payload.rows || [];
-        const columns = rows.length ? Object.keys(rows[0]).slice(0, 6) : [];
+        const columns = rows.length
+          ? (payload.campos || Object.keys(rows[0])).slice(0, 6)
+          : [];
         if (!rows.length) {
           body.textContent = "Sin datos.";
           return;

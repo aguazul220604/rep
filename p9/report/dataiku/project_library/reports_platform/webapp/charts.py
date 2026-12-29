@@ -118,6 +118,15 @@ def _labels(spec: Dict[str, Any], default: bool = True) -> bool:
     return default if value is None else bool(value)
 
 
+def table_fields(spec: Optional[Dict[str, Any]]) -> List[str]:
+    """Columnas elegidas por el editor para una tabla, en su orden."""
+    raw = spec.get("campos") if isinstance(spec, dict) else None
+    if not isinstance(raw, list):
+        return []
+    names = [str(item) for item in raw if item not in (None, "")]
+    return list(dict.fromkeys(names))
+
+
 def validate_spec(
     spec: Optional[Dict[str, Any]], columns: Optional[List[str]] = None
 ) -> Dict[str, Any]:
@@ -132,6 +141,7 @@ def validate_spec(
     rows = _column(spec, "rows") or _column(spec, "row")
     columns_col = _column(spec, "columns") or _column(spec, "column")
     measures = _normalize_measures(spec.get("measures"), agg)
+    campos = table_fields(spec) if tipo in TABLE_TYPES else []
 
     if columns is not None:
         known = set(str(name) for name in columns)
@@ -150,6 +160,9 @@ def validate_spec(
         ):
             if value and value not in known:
                 raise ValueError("Columna desconocida en {}: {}".format(label, value))
+        for value in campos:
+            if value not in known:
+                raise ValueError("Columna desconocida en campos: {}".format(value))
         for item in measures:
             value = item.get("field")
             if value and value not in known:
@@ -206,6 +219,7 @@ def validate_spec(
         "measure": measure,
         "rows": rows,
         "columns": columns_col,
+        "campos": campos,
         "measures": measures,
         "include_totals": bool(spec.get("include_totals")),
         "unpivot": _unpivot_spec(spec.get("unpivot")),
@@ -228,6 +242,8 @@ def spec_columns(spec: Optional[Dict[str, Any]]) -> List[str]:
         value = spec.get(key)
         if value not in (None, ""):
             columns.append(str(value))
+    if spec.get("tipo") in TABLE_TYPES:
+        columns.extend(table_fields(spec))
     for measure in _normalize_measures(spec.get("measures"), "count"):
         value = measure.get("field")
         if value not in (None, ""):
@@ -912,13 +928,12 @@ def build_table(
     frame: pd.DataFrame, spec: Dict[str, Any], limit: int = 100
 ) -> Dict[str, Any]:
     normalized = validate_spec(spec, [str(name) for name in frame.columns])
-    columns = [
-        str(name) for name in frame.columns
-    ]
+    columns = normalized["campos"] or [str(name) for name in frame.columns]
     subset = frame[columns].head(max(1, int(limit)))
     return {
         "kind": "table",
-        "columns": analytics.column_profile(frame),
+        "campos": columns,
+        "columns": analytics.column_profile(frame[columns]),
         "rows": analytics.json_records(subset),
         "titulo": normalized.get("titulo", ""),
     }

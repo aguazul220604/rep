@@ -30,11 +30,11 @@ def _historical_exists():
 
 
 def seed_conserved_from_historical(state, settings, log=print):
-    """Primera ejecución real: respeta lo que ya se conservó con la webapp
+    """Primera ejecución: respeta lo que ya se conservó con la webapp
     anterior (dataset `historical` de la instancia). Se hace una sola vez, haya
     o no marcas nuevas; después todo vive en JSON y el dataset ya no se lee. Si el dataset existe y no se puede leer, se detiene:
     seguir borraría lo que ahí se conservó."""
-    if state.dry_run or state.migrated():
+    if state.migrated():
         return
     rows = []
     if settings.migrar_historical:
@@ -71,7 +71,7 @@ def run(folder, state, settings, server, log=print, now=None):
     today = now.date()
     outcome = {"lc_accion": "ninguna", "lc_enviar_aviso": "false", "lc_enviar_resultado": "false",
                "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
-               "lc_dry_run": str(settings.dry_run).lower(), "lc_webapp_url": settings.webapp_url,
+               "lc_webapp_url": settings.webapp_url,
                "webapp_url": settings.webapp_url}
 
     seed_conserved_from_historical(state, settings, log)
@@ -193,9 +193,6 @@ def _delete_items(folder, state, settings, items, cid, now):
         elif rec is None:
             row["resultado"] = "Ya no existe"
             stats["no_encontrados"] += 1
-        elif settings.dry_run:
-            row["resultado"] = "Eliminado (simulación)"
-            stats["eliminados"] += 1
         else:
             try:
                 for path in rec["files"]:
@@ -234,15 +231,14 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
     report = state.save_report("Reporte_Limpieza_%s_manual.csv" % request["id"], rows, REPORT_COLUMNS)
     # No toca last_cycle_id: el aviso trimestral sigue su calendario.
     cycle["last_result"] = dict(stats, ciclo="Manual", fecha=_fmt(now), reporte=report,
-                                solicitud=request["id"], usuario=request.get("usuario", ""),
-                                dry_run=settings.dry_run)
+                                solicitud=request["id"], usuario=request.get("usuario", ""))
     state.save_cycle(cycle)
     log("Depuración manual de %s: %s" % (request.get("usuario"), stats))
     return {
         "lc_accion": "depuracion", "lc_enviar_aviso": "false",
         "lc_enviar_resultado": "true" if items else "false",
         "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
-        "lc_dry_run": str(settings.dry_run).lower(), "lc_webapp_url": settings.webapp_url,
+        "lc_webapp_url": settings.webapp_url,
         "webapp_url": settings.webapp_url, "lc_ciclo": "Manual",
         "lc_usuario": request.get("usuario", ""), "lc_reporte": report,
         "lc_eliminados": str(stats["eliminados"]), "lc_conservados": str(stats["conservados"]),

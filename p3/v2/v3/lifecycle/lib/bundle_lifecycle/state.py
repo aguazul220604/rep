@@ -17,9 +17,6 @@ que comparten el pool LEGACY, la carpeta de estado debe apuntar a la misma ruta
   _lifecycle/{scope}/runs/*.json      historial: un archivo por corrida de RESPALDO
   _lifecycle/{scope}/lock_*.json      candado entre RESPALDO y DEPURACION, uno por dueño
   _lifecycle/{scope}/reports/*.csv    reportes de cada depuración
-
-En modo simulación (LC_DRY_RUN) se escribe en archivos *.dryrun.json para no
-contaminar el estado real.
 """
 import csv
 import io
@@ -40,7 +37,7 @@ class StateReadError(Exception):
     """Un archivo de estado existe (o no se sabe si existe) y no se pudo leer."""
 
 
-def open_state(settings, server, backups_folder, dry_run=False, log=print):
+def open_state(settings, server, backups_folder, log=print):
     """Abre la carpeta de estado. La primera vez que la usa un servidor, copia
     ahí lo que tenía en la carpeta de respaldos (sin borrar el original)."""
     if not settings.state_folder or settings.state_folder == settings.folder:
@@ -48,7 +45,7 @@ def open_state(settings, server, backups_folder, dry_run=False, log=print):
     try:
         import dataiku
         folder = dataiku.Folder(settings.state_folder)
-        state = State(folder, server["scope"], dry_run=dry_run, servers=settings.servers)
+        state = State(folder, server["scope"], servers=settings.servers)
         paths = state.paths()
     except Exception as e:
         raise StateReadError("No se pudo abrir la carpeta de estado %s; verifique que exista en el "
@@ -97,10 +94,9 @@ def _copy_previous(state, nick, source, present, log):
 
 
 class State(object):
-    def __init__(self, folder, scope, dry_run=False, servers=None):
+    def __init__(self, folder, scope, servers=None):
         self.folder = folder
         self.scope = scope
-        self.dry_run = dry_run
         self.base = "/%s/%s" % (STATE_ROOT, scope)
         self.nicks = nicknames_of_scope(scope, servers)
 
@@ -124,31 +120,28 @@ class State(object):
                 "No se depura: %s aún no usa esta carpeta de estado. Actualice ese servidor, apunte su "
                 "carpeta a la misma ruta y abra ahí la webapp una vez." % ", ".join(missing))
 
-    def _path(self, name, shared=False):
-        # conserved y deleted se leen siempre del archivo real: son decisiones
-        # de usuarios y deben respetarse también en una simulación.
-        suffix = ".dryrun.json" if (self.dry_run and not shared) else ".json"
-        return "%s/%s%s" % (self.base, name, suffix)
+    def _path(self, name):
+        return "%s/%s.json" % (self.base, name)
 
-    def read(self, name, default, shared=False):
+    def read(self, name, default):
         try:
-            with self.folder.get_download_stream(self._path(name, shared)) as s:
+            with self.folder.get_download_stream(self._path(name)) as s:
                 return json.loads(s.read().decode("utf-8"))
         except Exception:
             return default
 
-    def read_strict(self, name, default, shared=False):
+    def read_strict(self, name, default):
         """Como read(), pero solo devuelve `default` si se confirma que el
         archivo no existe. Ante cualquier otra falla se detiene: tomar por vacía
         la lista de conservados haría que la depuración los borrara."""
-        return self._read_many_strict([name], shared).get(name, default)
+        return self._read_many_strict([name]).get(name, default)
 
-    def _read_many_strict(self, names, shared=False):
+    def _read_many_strict(self, names):
         """Lee varios archivos; omite solo los que se confirma que no existen.
         Lista la carpeta una vez como máximo."""
         out, failed = {}, {}
         for name in names:
-            path = self._path(name, shared)
+            path = self._path(name)
             try:
                 with self.folder.get_download_stream(path) as s:
                     out[name] = json.loads(s.read().decode("utf-8"))
@@ -161,7 +154,7 @@ class State(object):
                 raise StateReadError("No se pudo leer %s ni confirmar si existe (%s)"
                                      % (", ".join(sorted(failed)), e))
             for name in names:
-                path = self._path(name, shared)
+                path = self._path(name)
                 if path in failed and any(p.endswith(path) for p in paths):
                     out[name] = self._reread(path, failed[path])
         return out
@@ -178,11 +171,9 @@ class State(object):
                 cause = "%s: %s" % (type(e).__name__, e)
         raise StateReadError("No se pudo leer %s (%s)" % (path, cause))
 
-    def write(self, name, value, shared=False):
-        if shared and self.dry_run:
-            return
+    def write(self, name, value):
         data = json.dumps(value, ensure_ascii=False, indent=1, default=str)
-        self.folder.upload_data(self._path(name, shared), data.encode("utf-8"))
+        self.folder.upload_data(self._path(name), data.encode("utf-8"))
 
     # ---- datos con significado ------------------------------------------
     def cycle(self):
@@ -196,7 +187,7 @@ class State(object):
     # usuarios simultáneos (la webapp debe correr en un solo proceso).
     def _marks(self):
         names = ["marks_%s" % n for n in self.nicks]
-        docs = self._read_many_strict(["conserved"] + names, shared=True)
+        docs = self._read_many_strict(["conserved"] + names)
         merged = {bid: dict(info, ts=0) for bid, info in (docs.get("conserved") or {}).items()}
         for name in names:
             for bid, mark in (docs.get(name) or {}).items():
@@ -218,12 +209,12 @@ class State(object):
         if nick not in self.nicks:
             raise ValueError("El servidor %s no pertenece al scope %s" % (nick, self.scope))
         merged = self._marks()
-        own = self.read_strict(name, {}, shared=True)
+        own = self.read_strict(name, {})
         for bid, mark in changes.items():
             # Siempre posterior a la marca vigente, aunque los relojes difieran.
             ts = max(time.time(), (merged.get(bid) or {}).get("ts", 0) + 0.001)
             own[bid] = dict(mark, ts=ts)
-        self.write(name, own, shared=True)
+        self.write(name, own)
 
     def conserve(self, nick, items):
         """items: {id: datos del bundle y de quién lo marcó}."""
@@ -245,10 +236,10 @@ class State(object):
 
     def migrated(self):
         """conserved.json solo lo escribe la migración: si existe, ya se hizo."""
-        return self.read_strict("conserved", None, shared=True) is not None
+        return self.read_strict("conserved", None) is not None
 
     def save_migrated(self, value):
-        self.write("conserved", value, shared=True)
+        self.write("conserved", value)
 
     # Bundles que el usuario confirmó con "Eliminar ahora"; los lee el scenario.
     def purge_request(self):
@@ -258,10 +249,10 @@ class State(object):
         self.write("purge_request", value)
 
     def deleted(self):
-        return self.read_strict("deleted", {}, shared=True)
+        return self.read_strict("deleted", {})
 
     def save_deleted(self, value):
-        self.write("deleted", value, shared=True)
+        self.write("deleted", value)
 
     def backups(self):
         return self.read_strict("backups", {})
@@ -278,7 +269,7 @@ class State(object):
     # ---- historial y avance de RESPALDO -----------------------------------
     # Un archivo por corrida: PROD y COB comparten scope y no deben pisarse.
     def _runs_dir(self):
-        return "%s/%s/" % (self.base, "runs_dryrun" if self.dry_run else "runs")
+        return "%s/runs/" % self.base
 
     def save_run(self, summary):
         data = json.dumps(summary, ensure_ascii=False, indent=1, default=str)
@@ -306,7 +297,7 @@ class State(object):
 
     def current_lock(self, owner, ttl_horas):
         """Candado vigente de ese dueño, o None si no hay o ya venció."""
-        lock = self.read(self._lock_name(owner), None, shared=True)
+        lock = self.read(self._lock_name(owner), None)
         try:
             since = datetime.strptime(lock["at"], "%Y-%m-%d %H:%M:%S")
         except Exception:
@@ -318,8 +309,7 @@ class State(object):
         writer = csv.DictWriter(out, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-        sub = "reports_dryrun" if self.dry_run else "reports"
-        path = "%s/%s/%s" % (self.base, sub, filename)
+        path = "%s/reports/%s" % (self.base, filename)
         self.folder.upload_data(path, out.getvalue().encode("utf-8"))
         return path
 
@@ -340,12 +330,10 @@ class State(object):
         """Candado de mejor esfuerzo (S3 no tiene escritura atómica condicional).
         RESPALDO y DEPURACION se excluyen entre sí. Dos RESPALDO del mismo scope
         (PROD y COB) sí pueden coincidir: suben los mismos archivos."""
-        if self.dry_run:
-            return True, None
         # Primero se anuncia y luego se revisa: si dos arrancan a la vez, al
         # menos uno ve al otro.
         self.write(self._lock_name(owner),
-                   {"owner": owner, "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, shared=True)
+                   {"owner": owner, "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
         kinds = ["DEPURACION"] if owner.startswith("RESPALDO@") else ["DEPURACION", "RESPALDO"]
         for kind in kinds:
             for nick in self.nicks:
@@ -357,9 +345,7 @@ class State(object):
         return True, None
 
     def release_lock(self, owner):
-        if self.dry_run:
-            return
         try:
-            self.folder.delete_path(self._path(self._lock_name(owner), shared=True))
+            self.folder.delete_path(self._path(self._lock_name(owner)))
         except Exception:
             pass

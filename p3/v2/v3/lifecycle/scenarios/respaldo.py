@@ -27,12 +27,12 @@ if not server["known"]:
     print("Host fuera del mapa de servidores: no se respalda nada.")
 else:
     folder = dataiku.Folder(settings.folder)
-    state = open_state(settings, server, folder, dry_run=settings.dry_run)
+    state = open_state(settings, server, folder)
     started = datetime.now()
     run = {"id": "%s_%s" % (started.strftime("%Y%m%d_%H%M%S"), server["nickname"]),
            "servidor": server["nickname"], "origen": params.get("origen") or "programado",
            "usuario": params.get("usuario") or "", "forzado": force,
-           "inicio": started.strftime(FMT), "dry_run": settings.dry_run}
+           "inicio": started.strftime(FMT)}
 
     def on_progress(done, total, project, stats):
         try:

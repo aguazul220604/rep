@@ -37,7 +37,7 @@ elif not server.get("cleanup"):
     print("Este servidor no depura su pool (lo hace otro servidor del mismo scope).")
 else:
     folder = dataiku.Folder(settings.folder)
-    state = open_state(settings, server, folder, dry_run=settings.dry_run)
+    state = open_state(settings, server, folder)
     state.require_all_servers()
     owner = "DEPURACION@" + server["nickname"]
     ok, holder = state.acquire_lock(owner, settings.lock_ttl_horas)

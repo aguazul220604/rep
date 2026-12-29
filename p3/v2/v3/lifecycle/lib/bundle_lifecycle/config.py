@@ -38,7 +38,6 @@ DEFAULTS = {
     "LC_VENTANA_DIAS_HABILES": 1,
     "LC_FESTIVOS": "",                   # "2027-01-01,2027-02-01,..."
     "LC_TZ": "America/Mexico_City",
-    "LC_DRY_RUN": "true",                # primera ejecución en cada servidor: simulación
     "LC_LOCK_TTL_HORAS": 6,
     "LC_WEBAPP_URL": "",
     "LC_MIGRAR_HISTORICAL": "true",              # false: no hay nada que migrar de la webapp anterior
@@ -72,7 +71,6 @@ class Settings(object):
         self.ventana_dias_habiles = max(1, int(raw["LC_VENTANA_DIAS_HABILES"]))
         self.festivos = _parse_dates(raw["LC_FESTIVOS"])
         self.tz = str(raw["LC_TZ"])
-        self.dry_run = str(raw["LC_DRY_RUN"]).strip().lower() in ("1", "true", "yes", "si", "sí")
         self.lock_ttl_horas = float(raw["LC_LOCK_TTL_HORAS"])
         self.webapp_url = str(raw["LC_WEBAPP_URL"])
         self.migrar_historical = str(raw["LC_MIGRAR_HISTORICAL"]).strip().lower() not in ("0", "false", "no")

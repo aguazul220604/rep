@@ -410,16 +410,12 @@ function renderContextHeader() {
     ? `<span class="context-sep" aria-hidden="true">·</span>
     <span class="context-item"><span class="context-label">Alcance</span><strong>PROD/COB compartido</strong></span>`
     : "";
-  const dry = window.AppState.settings?.dry_run
-    ? `<span class="context-sep" aria-hidden="true">·</span>
-    <span class="context-item"><span class="context-label">Modo</span><strong>Simulación</strong></span>`
-    : "";
   return `<div class="context-bar">
     <span class="context-item"><span class="context-label">Ambiente</span><strong>${escHtml(s.environment || "—")}</strong></span>
     <span class="context-sep" aria-hidden="true">·</span>
     <span class="context-item"><span class="context-label">Servidor</span><strong>${escHtml(s.nickname || s.hostname || "—")}</strong></span>
     <span class="context-sep" aria-hidden="true">·</span>
-    <span class="context-item"><span class="context-label">Folder</span><strong>${escHtml(s.folder || "—")}</strong></span>${scopeItem}${dry}
+    <span class="context-item"><span class="context-label">Folder</span><strong>${escHtml(s.folder || "—")}</strong></span>${scopeItem}
   </div>`;
 }
 
@@ -623,9 +619,6 @@ function openBundleInfo(id, opener) {
 function renderCycleBanner() {
   const app = window.AppState;
   const s = app.settings || {};
-  const dry = s.dry_run
-    ? `<p class="state-sub"><strong>Modo simulación activo:</strong> los scenarios calculan y reportan, pero no cargan ni eliminan archivos.</p>`
-    : "";
   const role =
     app.server.shared_pool && !app.server.cleanup
       ? `<p class="state-sub">Este servidor comparte el pool con PROD. Las marcas realizadas aquí aplican para ambos; la depuración la ejecuta PROD.</p>`
@@ -633,18 +626,18 @@ function renderCycleBanner() {
   if (app.mode === "pending" && !app.cycle.notice_sent_at) {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")}: aviso sin confirmar</p>
-      <p class="state-sub">El envío del correo está pendiente de confirmación. Mientras no se confirme, no se elimina ningún bundle; el siguiente día hábil se reenvía con un nuevo plazo. Los bundles pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}${dry}
+      <p class="state-sub">El envío del correo está pendiente de confirmación. Mientras no se confirme, no se elimina ningún bundle; el siguiente día hábil se reenvía con un nuevo plazo. Los bundles pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}
     </div>`;
   }
   if (app.mode === "pending") {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")} en curso</p>
-      <p class="state-sub">Los bundles marcados <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, deben marcarse como <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}${dry}
+      <p class="state-sub">Los bundles marcados <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, deben marcarse como <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}
     </div>`;
   }
   return `<div class="state-block cycle-banner">
     <p class="state-word">Sin ciclo en curso</p>
-    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Vista previa de los bundles que se incluirían en ese aviso; pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}${dry}
+    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Vista previa de los bundles que se incluirían en ese aviso; pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}
   </div>`;
 }
 
@@ -683,15 +676,13 @@ function keptAction(b) {
 
 function renderPurgeJob() {
   const app = window.AppState;
-  const dry = app.settings?.dry_run;
   const n = bundlesToDelete().length;
   const reason = app.purgeBlockReason;
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
-  const text = dry
-    ? "Simula la eliminación de los bundles marcados como «Se eliminará» y genera el reporte. No se elimina ningún archivo."
-    : "Elimina de S3, de forma inmediata, los bundles marcados como «Se eliminará». Al finalizar se envía un correo con el resultado. Esta acción es irreversible.";
-  return `<div class="backup-head"><div><h3 class="field-label">${dry ? "Simular eliminación" : "Eliminación inmediata"}</h3><p class="state-sub">${text}</p></div>
-    <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `${dry ? "Simular" : "Eliminar"} (${n})`}</button></div>
+  const text =
+    "Elimina de S3, de forma inmediata, los bundles marcados como «Se eliminará». Al finalizar se envía un correo con el resultado. Esta acción es irreversible.";
+  return `<div class="backup-head"><div><h3 class="field-label">Eliminación inmediata</h3><p class="state-sub">${text}</p></div>
+    <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `Eliminar (${n})`}</button></div>
     <p class="state-sub">Para incluir la última versión de un proyecto, se debe seleccionar <strong>Última versión</strong> en el renglón correspondiente. La selección no se conserva: la depuración automática nunca elimina la última versión.</p>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
@@ -878,7 +869,7 @@ function renderBackupRuns(runs) {
     .map((r) => {
       const st = r.stats || {};
       const origin = r.origen === "webapp" ? `Manual · ${fmtText(r.usuario)}` : "Programado";
-      return `<tr><td class="cell-date">${escHtml(fmtText(r.inicio))}</td><td class="cell-date">${escHtml(fmtText(r.fin))}</td><td>${escHtml(fmtText(r.servidor))}</td><td>${escHtml(origin)}${r.dry_run ? " (simulación)" : ""}</td><td>${st.subidos ?? 0}</td><td>${st.sin_cambios ?? st.omitidos_existentes ?? 0}</td><td>${escHtml(runDetail(r))}</td></tr>`;
+      return `<tr><td class="cell-date">${escHtml(fmtText(r.inicio))}</td><td class="cell-date">${escHtml(fmtText(r.fin))}</td><td>${escHtml(fmtText(r.servidor))}</td><td>${escHtml(origin)}</td><td>${st.subidos ?? 0}</td><td>${st.sin_cambios ?? st.omitidos_existentes ?? 0}</td><td>${escHtml(runDetail(r))}</td></tr>`;
     })
     .join("");
   return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Historial de ejecuciones">
@@ -911,7 +902,7 @@ function renderRespaldos() {
       <div class="amount-foot">${kv("Retención", `${s.retencion_dias} días`)}${kv("Ciclo", cycleDescription(s))}${kv(
         "Ventana",
         `${s.ventana_dias_habiles} día(s) hábil(es)`,
-      )}${kv("Próximo aviso", s.proximo_aviso)}${kv("Modo", s.dry_run ? "Simulación" : "Real")}</div>
+      )}${kv("Próximo aviso", s.proximo_aviso)}</div>
     </section>
     ${slipClose("Los respaldos y la depuración los ejecutan los scenarios RESPALDO y AVISO_DEPURACION", "BN-03")}`;
 }
@@ -1196,12 +1187,11 @@ async function followPurge(requestId) {
       failures = 0;
       const r = st.last_result || {};
       if (r.solicitud === requestId) {
-        const what = r.dry_run ? "Simulación terminada: se eliminarían" : "Eliminación terminada:";
         const parts = [plural(r.eliminados, "bundle", "bundles")];
         if (r.conservados) parts.push(`${r.conservados} conservados`);
         if (r.omitidos) parts.push(`${r.omitidos} omitidos por no cumplir la regla`);
         if (r.errores) parts.push(`${r.errores} con error`);
-        return `${what} ${parts.join(" · ")}. El detalle está disponible en «Reporte de la última depuración».`;
+        return `Eliminación terminada: ${parts.join(" · ")}. El detalle está disponible en «Reporte de la última depuración».`;
       }
       if (st.running) {
         seenRunning = true;
@@ -1224,21 +1214,18 @@ async function startPurge() {
   const app = window.AppState;
   const targets = bundlesToDelete();
   if (app.busy || app.purgeJob.active || app.purgeBlockReason || !targets.length) return;
-  const dry = app.settings?.dry_run;
   const count = plural(targets.length, "bundle", "bundles");
   const empty = projectsLeftEmpty();
   const names = empty.slice(0, 5).join(", ") + (empty.length > 5 ? ` y ${empty.length - 5} más` : "");
   const isLatest = (b) => app.latestToDelete.has(b.id);
   const latest = targets.filter(isLatest).length;
   const ok = await window.confirmAction({
-    title: dry ? "Simular eliminación" : "Eliminación inmediata",
+    title: "Eliminación inmediata",
     message:
-      (dry
-        ? `Se simulará la eliminación de ${count}. No se eliminará ningún archivo de S3.`
-        : `Se eliminarán de S3 ${count} de forma definitiva, sin aviso previo a los usuarios.`) +
+      `Se eliminarán de S3 ${count} de forma definitiva, sin aviso previo a los usuarios.` +
       (latest ? ` ${latest} ${latest === 1 ? "es la última versión de su proyecto" : "son la última versión de su proyecto"}.` : "") +
       (empty.length ? ` Sin ningún respaldo en S3: ${names}.` : ""),
-    confirmLabel: dry ? "Simular" : "Eliminar",
+    confirmLabel: "Eliminar",
   });
   if (!ok || app.purgeJob.active) return;
   hideError();

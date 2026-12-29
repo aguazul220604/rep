@@ -11,7 +11,6 @@ Cambios respecto a s3.py:
     el mismo nombre {fecha}.zip, sin modificar el proyecto. Queda como aviso, no error.
   - Sin API key en el código: usa dataiku.api_client() (usuario del scenario).
   - Un host fuera del mapa de servidores no hace nada.
-  - Modo simulación (LC_DRY_RUN): calcula y reporta, no sube.
 """
 import os
 from datetime import datetime
@@ -55,9 +54,6 @@ def run_legacy(folder, state, settings, log=print):
                 continue
             if inventory.norm(s3_path) in existing or _exists_with_prefix(s3_path, existing):
                 stats["omitidos_existentes"] += 1
-                continue
-            if settings.dry_run:
-                stats["subidos"] += 1
                 continue
             try:
                 with open(local, "rb") as fh:
@@ -162,10 +158,6 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
 
         bundle = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         s3_path = "dataiku/%s/%s/%s/%s.zip" % (server["env"], server["nickname"], pkey, bundle)
-        if settings.dry_run:
-            stats["subidos"] += 1
-            continue
-
         project = client.get_project(pkey)
         created = False
         notice = ""

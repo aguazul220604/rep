@@ -19,6 +19,31 @@ from .state import StateReadError
 REPORT_COLUMNS = ["id", "s3_path", "proyecto", "bundle_name", "fecha", "size_mb", "resultado"]
 
 
+WEBAPP_NAME = "Backup S3 Management"
+
+
+def webapp_url(settings, server, log=print):
+    """Liga para los correos: LC_WEBAPP_URL si está definida; si no, la de la
+    webapp de este proyecto. Si no se encuentra, el correo sale sin liga."""
+    if settings.webapp_url.strip():
+        return settings.webapp_url.strip()
+    try:
+        import dataiku
+        project = dataiku.api_client().get_default_project()
+        apps = [(a.name, a.id) for a in project.list_webapps()]
+        named = [a for a in apps if a[0] == WEBAPP_NAME]
+        apps = named or apps
+        if len(apps) != 1:
+            raise ValueError("hay %d webapps posibles" % len(apps))
+        url = "https://%s/webapps/%s/%s" % (server["hostname"], project.project_key, apps[0][1])
+        log("Liga de la webapp: %s" % url)
+        return url
+    except Exception as e:
+        log("AVISO: no se pudo obtener la liga de la webapp; defina LC_WEBAPP_URL (%s: %s)"
+            % (type(e).__name__, e))
+        return ""
+
+
 def _fmt(d):
     return d.strftime("%Y-%m-%d") if d else ""
 
@@ -71,9 +96,9 @@ def run(folder, state, settings, server, log=print, now=None):
     today = now.date()
     outcome = {"lc_accion": "ninguna", "lc_enviar_aviso": "false", "lc_enviar_resultado": "false",
                "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
-               "lc_webapp_url": settings.webapp_url,
-               "webapp_url": settings.webapp_url}
+               "lc_webapp_url": "", "webapp_url": ""}
 
+    outcome["lc_webapp_url"] = outcome["webapp_url"] = webapp_url(settings, server, log)
     seed_conserved_from_historical(state, settings, log)
     cycle = state.cycle()
 
@@ -95,7 +120,13 @@ def run(folder, state, settings, server, log=print, now=None):
         return _notice(folder, state, settings, cycle, now, outcome, log)
 
     nxt = cal.next_notice(today, settings)
-    log("Sin acciones. Próximo aviso: %s" % _fmt(nxt))
+    if not cal.is_cycle_month(today, settings):
+        reason = "este mes no es de ciclo (LC_CICLO_MESES=%d)" % settings.ciclo_meses
+    elif cal.cycle_id(today) == cycle.get("last_cycle_id"):
+        reason = "el ciclo %s ya se hizo" % cycle["last_cycle_id"]
+    else:
+        reason = "aún no llega el día del aviso"
+    log("Sin acciones: %s. Próximo aviso: %s" % (reason, _fmt(nxt)))
     outcome["lc_proximo_aviso"] = _fmt(nxt)
     return outcome
 
@@ -234,12 +265,13 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
                                 solicitud=request["id"], usuario=request.get("usuario", ""))
     state.save_cycle(cycle)
     log("Depuración manual de %s: %s" % (request.get("usuario"), stats))
+    url = webapp_url(settings, server, log)
     return {
         "lc_accion": "depuracion", "lc_enviar_aviso": "false",
         "lc_enviar_resultado": "true" if items else "false",
         "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
-        "lc_webapp_url": settings.webapp_url,
-        "webapp_url": settings.webapp_url, "lc_ciclo": "Manual",
+        "lc_webapp_url": url,
+        "webapp_url": url, "lc_ciclo": "Manual",
         "lc_usuario": request.get("usuario", ""), "lc_reporte": report,
         "lc_eliminados": str(stats["eliminados"]), "lc_conservados": str(stats["conservados"]),
         "lc_errores": str(stats["errores"]),

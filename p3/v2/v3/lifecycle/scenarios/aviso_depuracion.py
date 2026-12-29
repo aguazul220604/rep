@@ -6,7 +6,7 @@
 #   2. "Send message" (aviso, plantilla emails/aviso.html)
 #        Run condition: variable lc_enviar_aviso == "true"
 #   3. "Execute Python code" con confirmar_aviso.py
-#        MISMA condición que el paso 2, y solo si ningún paso anterior falló.
+#        "If no prior step failed", y el paso 2 con "Fail on send failure".
 #        Sin esta confirmación no se borra nada: el aviso se reenvía.
 #   4. "Send message" (resultado, plantilla emails/resultado.html)
 #        Run condition: variable lc_enviar_resultado == "true"

@@ -6,6 +6,9 @@ Cambios respecto a s3.py:
   - NEW solo respalda proyectos que cambiaron desde su último respaldo o cuyo
     último respaldo ya no está en S3 (se eliminó desde la webapp), salvo con
     force=True (botón "Respaldar ahora"), que los respalda todos.
+  - NEW: si el bundle de un proyecto no se puede generar (p. ej. incluye un
+    modelo guardado que ya se borró), se sube la exportación del proyecto con
+    el mismo nombre {fecha}.zip, sin modificar el proyecto. Queda como aviso, no error.
   - Sin API key en el código: usa dataiku.api_client() (usuario del scenario).
   - Un host fuera del mapa de servidores no hace nada.
   - Modo simulación (LC_DRY_RUN): calcula y reporta, no sube.
@@ -104,10 +107,37 @@ def _last_modified(project_info):
     return tag.get("lastModifiedOn") or 0
 
 
+def _close(stream):
+    try:
+        stream.close()
+    except Exception:
+        pass
+
+
+def _upload(folder, s3_path, stream):
+    try:
+        raw = getattr(stream, "raw", stream)
+        if hasattr(raw, "decode_content"):
+            raw.decode_content = True
+        folder.upload_stream(s3_path, raw)
+    finally:
+        # Sin cerrar el stream, el cliente de DSS queda inutilizable.
+        _close(stream)
+
+
+def _project_export(project, cause):
+    """Exportación del proyecto, que no usa la configuración de bundles. Con las
+    opciones por defecto no incluye datos ni modelos guardados."""
+    try:
+        return project.get_export_stream()
+    except Exception as e:
+        raise RuntimeError("%s | Exportación de proyecto: %s" % (_err(cause)[:120], _err(e)[:70]))
+
+
 def run_new(folder, state, settings, server, log=print, force=False, on_progress=None):
     client = _client()
     backups = state.backups()
-    stats = {"subidos": 0, "sin_cambios": 0, "errores": 0}
+    stats = {"subidos": 0, "sin_cambios": 0, "alternos": 0, "errores": 0}
     errors = []
 
     try:
@@ -138,20 +168,22 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
 
         project = client.get_project(pkey)
         created = False
+        notice = ""
         try:
-            project.export_bundle(bundle)
-            created = True
-            stream = project.get_exported_bundle_archive_stream(bundle)
-            raw = getattr(stream, "raw", stream)
-            if hasattr(raw, "decode_content"):
-                raw.decode_content = True
-            folder.upload_stream(s3_path, raw)
             try:
-                stream.close()
-            except Exception:
-                pass
+                project.export_bundle(bundle)
+                created = True
+                stream = project.get_exported_bundle_archive_stream(bundle)
+            except Exception as e:
+                stream = _project_export(project, e)
+                notice = _err(e)
+                log("AVISO %s: sin bundle, se sube la exportación del proyecto -> %s" % (pkey, notice))
+            _upload(folder, s3_path, stream)
             backups[pkey] = {"last_status": "ok", "last_modified_on": modified,
                              "last_s3_path": s3_path, "at": _now()}
+            if notice:
+                backups[pkey]["aviso"] = notice
+                stats["alternos"] += 1
             stats["subidos"] += 1
         except Exception as e:
             backups[pkey] = dict(prev, last_status="error", last_error=_err(e), at=_now())

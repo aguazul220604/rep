@@ -22,7 +22,10 @@ def classify(records, now, settings, conserved, backups=None):
     candidates, protected = [], []
     for proyecto, items in by_project.items():
         items.sort(key=lambda r: (r["fecha"], r["bundle_name"]), reverse=True)
-        failed = (backups.get(proyecto) or {}).get("last_status") == "error"
+        last = backups.get(proyecto) or {}
+        # Con "aviso" solo se subió la exportación del proyecto, sin los datos ni
+        # modelos que sí puede traer un bundle: los anteriores se protegen igual.
+        failed = last.get("last_status") == "error" or bool(last.get("aviso"))
         for idx, rec in enumerate(items):
             if idx == 0:
                 protected.append((rec, "ultima_version"))

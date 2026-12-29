@@ -857,7 +857,7 @@ function renderBackupProjects(projects) {
   const rows = items
     .map(
       (p) =>
-        `<tr><td class="project-cell">${escHtml(p.proyecto)}</td><td class="cell-date">${escHtml(fmtText(p.fecha))}</td><td>${ago(p.dias)}</td><td>${p.versiones}</td><td title="${escAttr(p.s3_path || "")}">${escHtml(fmtText(p.bundle_name))}</td><td>${p.error ? `✖ Error en el último intento: ${escHtml(p.error)}` : "✔ Respaldado"}</td></tr>`,
+        `<tr><td class="project-cell">${escHtml(p.proyecto)}</td><td class="cell-date">${escHtml(fmtText(p.fecha))}</td><td>${ago(p.dias)}</td><td>${p.versiones}</td><td title="${escAttr(p.s3_path || "")}">${escHtml(fmtText(p.bundle_name))}</td><td>${p.error ? `✖ Error en el último intento: ${escHtml(p.error)}` : p.aviso ? `⚠ Respaldado como exportación de proyecto; no se pudo generar el bundle: ${escHtml(p.aviso)}` : "✔ Respaldado"}</td></tr>`,
     )
     .join("");
   return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Último respaldo por proyecto">
@@ -868,7 +868,9 @@ function renderBackupProjects(projects) {
 function runDetail(r) {
   if (r.fallo) return `✖ ${r.fallo}`;
   const errors = (r.errores || []).map((e) => `${e.proyecto || e.archivo}: ${e.error}`);
-  return errors.length ? `✖ ${errors.join(" · ")}` : "✔ Sin errores";
+  const alt = Number(r.stats?.alternos) || 0;
+  const note = alt ? ` · ⚠ ${alt} como exportación de proyecto` : "";
+  return (errors.length ? `✖ ${errors.join(" · ")}` : "✔ Sin errores") + note;
 }
 
 function renderBackupRuns(runs) {

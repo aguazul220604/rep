@@ -4,7 +4,7 @@ La webapp no borra: el borrado lo hace el scenario AVISO_DEPURACION, por
 calendario o cuando se lanza aquí con "Eliminación inmediata".
 Aquí el usuario consulta el ciclo y marca "Conservar" o "Liberar" bundles.
 Toda la lógica vive en la librería del proyecto `bundle_lifecycle`, la misma
-que usan los scenarios, y el estado se comparte vía S3 (_lifecycle/{scope}/).
+que usan los scenarios, y el estado vive en la carpeta LC_STATE_FOLDER (_lifecycle/{scope}/).
 """
 import csv
 import io
@@ -20,7 +20,7 @@ from flask import jsonify, request, send_file
 from bundle_lifecycle import calendar_rules as cal
 from bundle_lifecycle import inventory, retention
 from bundle_lifecycle.config import Settings, detect_server
-from bundle_lifecycle.state import State, StateReadError
+from bundle_lifecycle.state import State, StateReadError, open_state
 
 SCAN_TTL_S = 300
 _CACHE = {"key": None, "ts": 0.0, "records": None, "scan_ts": "", "run_id": None}
@@ -51,16 +51,16 @@ def _context():
     folder = dataiku.Folder(settings.folder)
     # La webapp siempre trabaja sobre el estado real; en simulación muestra
     # además la lista congelada de la simulación (ver _cycle_for_view).
-    state = State(folder, server["scope"], dry_run=False, servers=settings.servers)
+    state = open_state(settings, server, folder)
     return settings, server, folder, state
 
 
-def _view_state(settings, folder, server):
-    return State(folder, server["scope"], dry_run=settings.dry_run, servers=settings.servers)
+def _view_state(settings, state, server):
+    return State(state.folder, server["scope"], dry_run=settings.dry_run, servers=settings.servers)
 
 
-def _cycle_for_view(settings, folder, server):
-    return _view_state(settings, folder, server).cycle()
+def _cycle_for_view(settings, state, server):
+    return _view_state(settings, state, server).cycle()
 
 
 def _auth():
@@ -142,7 +142,7 @@ def _err(message, code=400, **extra):
 
 @app.errorhandler(StateReadError)
 def _state_read_error(e):
-    return _err("No fue posible leer el estado en S3; no se guardó ningún cambio. %s" % e, 503)
+    return _err("No fue posible leer el estado; no se guardó ningún cambio. %s" % e, 503)
 
 
 # --------------------------------------------------------------------------
@@ -185,10 +185,10 @@ def api_status():
                "settings": _settings_payload(settings, today)}
     if state is None:
         return jsonify(payload)
-    cycle = _cycle_for_view(settings, folder, server)
+    cycle = _cycle_for_view(settings, state, server)
     payload["cycle"] = {k: cycle.get(k) for k in
                         ("status", "cycle_id", "notice_at", "notice_sent_at", "deadline", "last_cycle_id", "last_result")}
-    payload["last_backup"] = _view_state(settings, folder, server).last_backup()
+    payload["last_backup"] = _view_state(settings, state, server).last_backup()
     payload["conserved_count"] = len(state.conserved())
     return jsonify(payload)
 
@@ -204,7 +204,7 @@ def api_bundles():
 
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
-    run_id = _view_state(settings, folder, server).last_backup().get("id") or ""
+    run_id = _view_state(settings, state, server).last_backup().get("id") or ""
     try:
         records, scan_ts, cache_hit = _records(folder, server["scope"], force, run_id)
     except Exception as e:
@@ -213,9 +213,9 @@ def api_bundles():
     sizes_pending = _fill_sizes(folder, records, SIZES_BUDGET_FULL_S if full else SIZES_BUDGET_S)
 
     conserved = state.conserved()
-    backups = _view_state(settings, folder, server).backups()
+    backups = _view_state(settings, state, server).backups()
     candidates, protected = retention.classify(records, now, settings, conserved, backups)
-    cycle = _cycle_for_view(settings, folder, server)
+    cycle = _cycle_for_view(settings, state, server)
 
     if cycle.get("status") == "pending":
         mode = "pending"
@@ -299,7 +299,7 @@ def api_conserve():
 
     records, _, _ = _records(folder, server["scope"])
     known = {r["id"]: r for r in records}
-    cycle = _cycle_for_view(settings, folder, server)
+    cycle = _cycle_for_view(settings, state, server)
     for it in cycle.get("items", []):
         known.setdefault(it["id"], it)
     missing = [i for i in ids if i not in known]
@@ -331,7 +331,7 @@ def api_release():
     ids, _motivo = _ids_from_body()
     if ids is None:
         return _err("Se requiere una lista 'ids'.")
-    released = state.release(server["nickname"], ids, _user(), _cycle_for_view(settings, folder, server))
+    released = state.release(server["nickname"], ids, _user(), _cycle_for_view(settings, state, server))
     return jsonify({"status": "success", "liberados": len(released)})
 
 
@@ -380,7 +380,7 @@ def api_backups():
                         "block_reason": _backup_block_reason(settings, server, {})})
     force = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
     now = cal.now_local(settings.tz)
-    view = _view_state(settings, folder, server)
+    view = _view_state(settings, state, server)
     run_id = view.last_backup().get("id") or ""
     try:
         records, scan_ts, _ = _records(folder, server["scope"], force, run_id)
@@ -399,6 +399,8 @@ def api_backups():
     for pkey, info in backups.items():
         if info.get("last_status") == "error":
             projects.setdefault(pkey, {"versiones": 0, "fecha": None})["error"] = info.get("last_error") or "Error"
+        elif info.get("aviso") and pkey in projects:
+            projects[pkey]["aviso"] = info["aviso"]
 
     rows = []
     for pkey, row in projects.items():
@@ -422,7 +424,7 @@ def api_backup_status():
         running = _backup_scenario(settings).get_current_run() is not None
     except Exception as e:
         return _err("No fue posible consultar el scenario %s: %s" % (settings.scenario_respaldo, e), 500)
-    view = _view_state(settings, folder, server)
+    view = _view_state(settings, state, server)
     last = view.last_backup()
     progress = view.progress() if running else {}
     # El avance de una corrida ya terminada no corresponde a la que apenas inicia.
@@ -487,7 +489,7 @@ def api_purge_status():
         running = _purge_scenario(settings).get_current_run() is not None
     except Exception as e:
         return _err("No fue posible consultar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
-    result = _cycle_for_view(settings, folder, server).get("last_result") or {}
+    result = _cycle_for_view(settings, state, server).get("last_result") or {}
     return jsonify({"status": "success", "running": running, "last_result": result})
 
 
@@ -495,7 +497,7 @@ def api_purge_status():
 def api_purge_run():
     settings, server, folder, state = _context()
     auth = _auth()
-    cycle = _cycle_for_view(settings, folder, server) if state else {}
+    cycle = _cycle_for_view(settings, state, server) if state else {}
     reason = _purge_block_reason(settings, server, auth, cycle)
     if reason:
         return _err(reason, 403)
@@ -508,7 +510,7 @@ def api_purge_run():
             or not ids + latest:
         return _err("Se requiere una lista 'ids' o 'ultimas'.")
 
-    view = _view_state(settings, folder, server)
+    view = _view_state(settings, state, server)
     now = cal.now_local(settings.tz)
     try:
         records, _, _ = _records(folder, server["scope"], force=True)
@@ -582,7 +584,7 @@ def api_global_report():
     records, _, _ = _records(folder, server["scope"])
     _fill_sizes(folder, records, SIZES_BUDGET_FULL_S)
     conserved = state.conserved()
-    backups = _view_state(settings, folder, server).backups()
+    backups = _view_state(settings, state, server).backups()
     candidates, protected = retention.classify(records, now, settings, conserved, backups)
     rows = []
     for rec in candidates:
@@ -608,13 +610,13 @@ def api_last_report():
     settings, server, folder, state = _context()
     if state is None:
         return _err("Servidor no identificado.", 409)
-    cycle = _cycle_for_view(settings, folder, server)
+    cycle = _cycle_for_view(settings, state, server)
     path = (cycle.get("last_result") or {}).get("reporte")
     allowed = "/_lifecycle/%s/" % server["scope"]
     if not path or not path.startswith(allowed):
         return _err("No existen reportes de depuración.", 404)
     try:
-        with folder.get_download_stream(path) as stream:
+        with state.folder.get_download_stream(path) as stream:
             data = stream.read()
     except Exception:
         return _err("No se encontró el reporte %s." % path, 404)

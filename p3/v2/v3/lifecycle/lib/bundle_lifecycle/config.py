@@ -30,6 +30,7 @@ STATE_ROOT = "_lifecycle"
 
 DEFAULTS = {
     "LC_FOLDER": "S3_Bundle_Backup_Path",
+    "LC_STATE_FOLDER": "Backup_Lifecycle_State",  # JSON y reportes, separados de los respaldos
     "LC_RETENCION_DIAS": 180,
     "LC_CICLO_MESES": 3,
     "LC_CICLO_MES_INICIO": 1,            # 1 = ene/abr/jul/oct con ciclo de 3 meses
@@ -63,6 +64,7 @@ class Settings(object):
         raw.update(overrides or {})
         self.raw = raw
         self.folder = str(raw["LC_FOLDER"])
+        self.state_folder = str(raw["LC_STATE_FOLDER"]).strip()
         self.retencion_dias = max(1, int(raw["LC_RETENCION_DIAS"]))
         self.ciclo_meses = max(1, int(raw["LC_CICLO_MESES"]))
         self.ciclo_mes_inicio = min(12, max(1, int(raw["LC_CICLO_MES_INICIO"])))

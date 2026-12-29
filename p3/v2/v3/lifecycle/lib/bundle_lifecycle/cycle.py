@@ -32,7 +32,7 @@ def _historical_exists():
 def seed_conserved_from_historical(state, settings, log=print):
     """Primera ejecución real: respeta lo que ya se conservó con la webapp
     anterior (dataset `historical` de la instancia). Se hace una sola vez, haya
-    o no marcas nuevas. Si el dataset existe y no se puede leer, se detiene:
+    o no marcas nuevas; después todo vive en JSON y el dataset ya no se lee. Si el dataset existe y no se puede leer, se detiene:
     seguir borraría lo que ahí se conservó."""
     if state.dry_run or state.migrated():
         return

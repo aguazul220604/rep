@@ -18,7 +18,7 @@ from dataiku.scenario import Scenario
 
 from bundle_lifecycle import cycle
 from bundle_lifecycle.config import Settings, detect_server
-from bundle_lifecycle.state import State
+from bundle_lifecycle.state import open_state
 
 settings = Settings()
 server = detect_server(settings)
@@ -37,7 +37,8 @@ elif not server.get("cleanup"):
     print("Este servidor no depura su pool (lo hace otro servidor del mismo scope).")
 else:
     folder = dataiku.Folder(settings.folder)
-    state = State(folder, server["scope"], dry_run=settings.dry_run, servers=settings.servers)
+    state = open_state(settings, server, folder, dry_run=settings.dry_run)
+    state.require_all_servers()
     owner = "DEPURACION@" + server["nickname"]
     ok, holder = state.acquire_lock(owner, settings.lock_ttl_horas)
     if not ok:

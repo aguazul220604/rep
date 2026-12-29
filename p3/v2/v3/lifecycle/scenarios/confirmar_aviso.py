@@ -7,13 +7,12 @@ import dataiku
 
 from bundle_lifecycle import calendar_rules, cycle
 from bundle_lifecycle.config import Settings, detect_server
-from bundle_lifecycle.state import State
+from bundle_lifecycle.state import open_state
 
 settings = Settings()
 server = detect_server(settings)
 if server["known"] and server.get("cleanup"):
-    state = State(dataiku.Folder(settings.folder), server["scope"],
-                  dry_run=settings.dry_run, servers=settings.servers)
+    state = open_state(settings, server, dataiku.Folder(settings.folder), dry_run=settings.dry_run)
     cycle.confirm_notice(state, now=calendar_rules.now_local(settings.tz))
 else:
     print("Este servidor no depura: no hay aviso que confirmar.")

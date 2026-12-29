@@ -1,8 +1,10 @@
-"""Estado compartido del ciclo, guardado en el propio bucket.
+"""Estado compartido del ciclo, en su propia carpeta administrada (LC_STATE_FOLDER).
 
-Vive en S3 (no en datasets de cada instancia) para que PROD y COB, que
-comparten el pool LEGACY, vean exactamente lo mismo.
+La carpeta de los respaldos (LC_FOLDER) solo guarda respaldos. En PROD y COB,
+que comparten el pool LEGACY, la carpeta de estado debe apuntar a la misma ruta
+de S3: así ven las mismas marcas. AVISO_DEPURACION lo comprueba antes de actuar.
 
+  _lifecycle/{scope}/server_{NICK}.json  ese servidor ya usa esta carpeta
   _lifecycle/{scope}/cycle.json       lista congelada y resultado del último ciclo
   _lifecycle/{scope}/conserved.json   conservados migrados de la webapp anterior; lo
                                       escribe una sola vez la migración
@@ -35,6 +37,53 @@ class StateReadError(Exception):
     """Un archivo de estado existe (o no se sabe si existe) y no se pudo leer."""
 
 
+def open_state(settings, server, backups_folder, dry_run=False, log=print):
+    """Abre la carpeta de estado. La primera vez que la usa un servidor, copia
+    ahí lo que tenía en la carpeta de respaldos (sin borrar el original)."""
+    if not settings.state_folder or settings.state_folder == settings.folder:
+        raise StateReadError("LC_STATE_FOLDER debe ser una carpeta distinta de %s" % settings.folder)
+    try:
+        import dataiku
+        folder = dataiku.Folder(settings.state_folder)
+        state = State(folder, server["scope"], dry_run=dry_run, servers=settings.servers)
+        paths = state.paths()
+    except Exception as e:
+        raise StateReadError("No se pudo abrir la carpeta de estado %s; verifique que exista en el "
+                             "proyecto (%s: %s)" % (settings.state_folder, type(e).__name__, e))
+    if state.server_path(server["nickname"]) not in paths:
+        _copy_previous(state, server["nickname"], backups_folder, set(paths), log)
+    return state
+
+
+def _copy_previous(state, nick, source, present, log):
+    prefix = state.base + "/"
+    own = "marks_%s.json" % nick
+    copied = 0
+    try:
+        found = []
+        for path in source.list_paths_in_partition() or []:
+            name = "/" + path.lstrip("/")
+            if not name.startswith(prefix):
+                continue
+            rel = name[len(prefix):]
+            # Las marcas de otro servidor las copia él mismo: hasta que se
+            # actualice puede seguir escribiéndolas en la carpeta anterior.
+            if rel.startswith(("lock_", "progress")) or (rel.startswith("marks_") and rel != own):
+                continue
+            if name not in present:
+                found.append((rel != own, name, path))
+        for _order, name, path in sorted(found):
+            with source.get_download_stream(path) as s:
+                state.folder.upload_data(name, s.read())
+            copied += 1
+    except Exception as e:
+        raise StateReadError("No se pudo copiar el estado anterior; se reintenta en la siguiente "
+                             "apertura (%s: %s)" % (type(e).__name__, e))
+    # Al final: si la copia se interrumpe, se retoma.
+    state.register_server(nick, copied)
+    log("Estado de %s en la carpeta nueva: %d archivos copiados." % (nick, copied))
+
+
 class State(object):
     def __init__(self, folder, scope, dry_run=False, servers=None):
         self.folder = folder
@@ -42,6 +91,26 @@ class State(object):
         self.dry_run = dry_run
         self.base = "/%s/%s" % (STATE_ROOT, scope)
         self.nicks = nicknames_of_scope(scope, servers)
+
+    def paths(self):
+        return ["/" + p.lstrip("/") for p in self.folder.list_paths_in_partition() or []]
+
+    def server_path(self, nick):
+        return "%s/server_%s.json" % (self.base, nick)
+
+    def register_server(self, nick, copied=0):
+        data = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "copiados": copied}
+        self.folder.upload_data(self.server_path(nick), json.dumps(data).encode("utf-8"))
+
+    def require_all_servers(self):
+        """Se detiene si algún servidor del scope no usa esta misma carpeta: sus
+        "Conservar" no se verían aquí y se borrarían."""
+        paths = set(self.paths())
+        missing = [n for n in self.nicks if self.server_path(n) not in paths]
+        if missing:
+            raise StateReadError(
+                "No se depura: %s aún no usa esta carpeta de estado. Actualice ese servidor, apunte su "
+                "carpeta a la misma ruta de S3 y abra ahí la webapp una vez." % ", ".join(missing))
 
     def _path(self, name, shared=False):
         # conserved y deleted se leen siempre del archivo real: son decisiones

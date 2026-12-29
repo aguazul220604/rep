@@ -4,7 +4,7 @@ La webapp no borra: el borrado lo hace el scenario AVISO_DEPURACION, por
 calendario o cuando se lanza aquí con "Eliminación inmediata".
 Aquí el usuario consulta el ciclo y marca "Conservar" o "Liberar" bundles.
 Toda la lógica vive en la librería del proyecto `bundle_lifecycle`, la misma
-que usan los scenarios, y el estado vive en la carpeta LC_STATE_FOLDER (_lifecycle/{scope}/).
+que usan los scenarios, y el estado vive en la carpeta LC_STATE_FOLDER (lifecycle/{scope}/).
 """
 import csv
 import io
@@ -595,7 +595,7 @@ def api_last_report():
         return _err("Servidor no identificado.", 409)
     cycle = state.cycle()
     path = (cycle.get("last_result") or {}).get("reporte")
-    allowed = "/_lifecycle/%s/" % server["scope"]
+    allowed = state.base + "/"
     if not path or not path.startswith(allowed):
         return _err("No existen reportes de depuración.", 404)
     try:

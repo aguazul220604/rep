@@ -26,7 +26,10 @@ DEFAULT_SERVERS = {
 LEGACY_BASE_DIR = "/dataiku/dss_data/bundle_activation_backups/"
 PROJECT_BUNDLES_SEGMENT = "project_bundles"
 NEW_FLOW_EXTENSIONS = (".zip", ".gz", ".tar.gz", ".tgz")
-STATE_ROOT = "_lifecycle"
+STATE_ROOT = "_lifecycle"  # ubicación anterior, en la carpeta de respaldos
+# En LC_STATE_FOLDER, sin guion bajo: HDFS trata como ocultas las rutas que
+# empiezan con "_" y DSS no las lista.
+STATE_DIR = "lifecycle"
 
 DEFAULTS = {
     "LC_FOLDER": "S3_Bundle_Backup_Path",

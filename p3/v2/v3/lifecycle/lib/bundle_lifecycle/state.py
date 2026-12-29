@@ -4,19 +4,19 @@ La carpeta de los respaldos (LC_FOLDER) solo guarda respaldos. En PROD y COB,
 que comparten el pool LEGACY, la carpeta de estado debe apuntar a la misma ruta
 (HDFS): así ven las mismas marcas. AVISO_DEPURACION lo comprueba antes de actuar.
 
-  _lifecycle/{scope}/server_{NICK}.json  ese servidor ya usa esta carpeta
-  _lifecycle/{scope}/cycle.json       lista congelada y resultado del último ciclo
-  _lifecycle/{scope}/conserved.json   conservados migrados de la webapp anterior; lo
+  lifecycle/{scope}/server_{NICK}.json  ese servidor ya usa esta carpeta
+  lifecycle/{scope}/cycle.json       lista congelada y resultado del último ciclo
+  lifecycle/{scope}/conserved.json   conservados migrados de la webapp anterior; lo
                                       escribe una sola vez la migración
-  _lifecycle/{scope}/marks_{NICK}.json  "Conservar" y "Liberar" hechos desde la webapp
+  lifecycle/{scope}/marks_{NICK}.json  "Conservar" y "Liberar" hechos desde la webapp
                                       de cada servidor (gana la marca más reciente)
-  _lifecycle/{scope}/deleted.json     registro de borrados (evita re-subidas)
-  _lifecycle/{scope}/backups.json     último respaldo por proyecto (flujo NEW)
-  _lifecycle/{scope}/last_backup.json resumen de la última corrida de RESPALDO
-  _lifecycle/{scope}/progress.json    avance de la corrida de RESPALDO en curso
-  _lifecycle/{scope}/runs/*.json      historial: un archivo por corrida de RESPALDO
-  _lifecycle/{scope}/lock_*.json      candado entre RESPALDO y DEPURACION, uno por dueño
-  _lifecycle/{scope}/reports/*.csv    reportes de cada depuración
+  lifecycle/{scope}/deleted.json     registro de borrados (evita re-subidas)
+  lifecycle/{scope}/backups.json     último respaldo por proyecto (flujo NEW)
+  lifecycle/{scope}/last_backup.json resumen de la última corrida de RESPALDO
+  lifecycle/{scope}/progress.json    avance de la corrida de RESPALDO en curso
+  lifecycle/{scope}/runs/*.json      historial: un archivo por corrida de RESPALDO
+  lifecycle/{scope}/lock_*.json      candado entre RESPALDO y DEPURACION, uno por dueño
+  lifecycle/{scope}/reports/*.csv    reportes de cada depuración
 """
 import csv
 import io
@@ -25,7 +25,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from .config import STATE_ROOT, nicknames_of_scope
+from .config import STATE_DIR, STATE_ROOT, nicknames_of_scope
 
 _MARKS_LOCK = threading.Lock()
 _COPY_LOCK = threading.Lock()
@@ -44,8 +44,8 @@ def open_state(settings, server, backups_folder, log=print):
         raise StateReadError("LC_STATE_FOLDER debe ser una carpeta distinta de %s" % settings.folder)
     try:
         import dataiku
-        folder = dataiku.Folder(settings.state_folder)
-        state = State(folder, server["scope"], servers=settings.servers)
+        state = State(dataiku.Folder(settings.state_folder), server["scope"], servers=settings.servers,
+                      reopen=lambda: dataiku.Folder(settings.state_folder))
         paths = state.paths()
     except Exception as e:
         raise StateReadError("No se pudo abrir la carpeta de estado %s; verifique que exista en el "
@@ -60,21 +60,28 @@ def open_state(settings, server, backups_folder, log=print):
                 raise StateReadError("No se pudo leer la carpeta de estado %s (%s: %s)"
                                      % (settings.state_folder, type(e).__name__, e))
             if state.server_path(server["nickname"]) not in paths:
-                _copy_previous(state, server["nickname"], backups_folder, set(paths), log)
+                # Si el registro se puede leer pero no aparece en el listado, no se
+                # copia: se escribiría el estado anterior encima del vigente.
+                if not state.read("server_" + server["nickname"], None):
+                    _copy_previous(state, server["nickname"], backups_folder, set(paths), log)
+                if state.server_path(server["nickname"]) not in state.paths():
+                    raise StateReadError("La carpeta %s guarda los archivos pero DSS no los lista; revise su "
+                                         "configuración." % settings.state_folder)
     return state
 
 
 def _copy_previous(state, nick, source, present, log):
-    prefix = state.base + "/"
+    prefix = "/%s/%s/" % (STATE_ROOT, state.scope)  # ubicación anterior
     own = "marks_%s.json" % nick
     copied = 0
     try:
         found = []
         for path in source.list_paths_in_partition() or []:
-            name = "/" + path.lstrip("/")
-            if not name.startswith(prefix):
+            old = "/" + path.lstrip("/")
+            if not old.startswith(prefix):
                 continue
-            rel = name[len(prefix):]
+            rel = old[len(prefix):]
+            name = "%s/%s" % (state.base, rel)
             # Las marcas de otro servidor las copia él mismo: hasta que se
             # actualice puede seguir escribiéndolas en la carpeta anterior.
             if rel.startswith(("lock_", "progress")) or (rel.startswith("marks_") and rel != own):
@@ -94,14 +101,17 @@ def _copy_previous(state, nick, source, present, log):
 
 
 class State(object):
-    def __init__(self, folder, scope, servers=None):
+    def __init__(self, folder, scope, servers=None, root=STATE_DIR, reopen=None):
         self.folder = folder
+        self.reopen = reopen
         self.scope = scope
-        self.base = "/%s/%s" % (STATE_ROOT, scope)
+        self.base = "/%s/%s" % (root, scope)
         self.nicks = nicknames_of_scope(scope, servers)
 
     def paths(self):
-        return ["/" + p.lstrip("/") for p in self.folder.list_paths_in_partition() or []]
+        # Se reabre la carpeta: el objeto de DSS puede recordar un listado anterior.
+        folder = self.reopen() if self.reopen else self.folder
+        return ["/" + p.lstrip("/") for p in folder.list_paths_in_partition() or []]
 
     def server_path(self, nick):
         return "%s/server_%s.json" % (self.base, nick)
@@ -149,7 +159,7 @@ class State(object):
                 failed[path] = "%s: %s" % (type(e).__name__, e)
         if failed:
             try:
-                paths = ["/" + p.lstrip("/") for p in self.folder.list_paths_in_partition() or []]
+                paths = self.paths()
             except Exception as e:
                 raise StateReadError("No se pudo leer %s ni confirmar si existe (%s)"
                                      % (", ".join(sorted(failed)), e))
@@ -278,8 +288,7 @@ class State(object):
     def runs(self, limit=30):
         """Últimas corridas, de la más reciente a la más antigua."""
         prefix = self._runs_dir()
-        paths = ["/" + p.lstrip("/") for p in self.folder.list_paths_in_partition() or []]
-        paths = sorted((p for p in paths if p.startswith(prefix) and p.endswith(".json")), reverse=True)
+        paths = sorted((p for p in self.paths() if p.startswith(prefix) and p.endswith(".json")), reverse=True)
         out = []
         for path in paths[:limit]:
             try:

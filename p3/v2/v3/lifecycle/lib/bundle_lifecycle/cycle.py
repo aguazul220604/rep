@@ -245,6 +245,16 @@ def _delete_items(folder, state, settings, items, cid, now):
     return rows, stats
 
 
+def _save_excel(state, rows, log):
+    """Los bundles ya se borraron y el estado ya se guardó: un fallo aquí no debe
+    detener el scenario. El reporte CSV sigue disponible en la webapp."""
+    try:
+        log("Reporte para el correo: %s" % state.save_last_report_excel(rows, REPORT_COLUMNS))
+    except Exception as e:
+        log("AVISO: no se pudo generar el Excel; el correo de resultado fallará por falta del "
+            "adjunto (%s: %s)" % (type(e).__name__, e))
+
+
 def run_now(folder, state, settings, server, request, log=print, now=None):
     """"Eliminar ahora" de la webapp: depura sin aviso previo. Solo borra lo que
     el usuario confirmó y que en este momento sigue cumpliendo la regla. La
@@ -270,13 +280,12 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
                                 solicitud=request["id"], usuario=request.get("usuario", ""))
     state.save_cycle(cycle)
     log("Depuración manual de %s: %s" % (request.get("usuario"), stats))
-    url = webapp_url(settings, server, log)
+    _save_excel(state, rows, log)
     return {
         "lc_accion": "depuracion", "lc_enviar_aviso": "false",
         "lc_enviar_resultado": "true" if items else "false",
         "lc_servidor": server_name(server), "lc_scope": state.scope,
-        "lc_webapp_url": url,
-        "webapp_url": url, "lc_ciclo": "Manual",
+        "lc_ciclo": "Manual",
         "lc_usuario": request.get("usuario", ""), "lc_reporte": report,
         "lc_eliminados": str(stats["eliminados"]), "lc_conservados": str(stats["conservados"]),
         "lc_errores": str(stats["errores"]),
@@ -295,6 +304,7 @@ def _purge(folder, state, settings, cycle, now, outcome, log):
     })
     state.save_cycle(cycle)
     log("Depuración %s: %s" % (cycle.get("cycle_id"), stats))
+    _save_excel(state, rows, log)
     outcome.update({
         "lc_accion": "depuracion", "lc_enviar_resultado": "true",
         "lc_ciclo": str(cycle.get("cycle_id")), "lc_reporte": report,

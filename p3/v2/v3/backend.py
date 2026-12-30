@@ -16,11 +16,10 @@ import time
 from datetime import datetime, timedelta
 
 import dataiku
-import pandas as pd
 from flask import jsonify, request, send_file
 
 from bundle_lifecycle import calendar_rules as cal
-from bundle_lifecycle import inventory, retention
+from bundle_lifecycle import inventory, report, retention
 from bundle_lifecycle.config import Settings, detect_server
 from bundle_lifecycle.state import StateReadError, open_state
 
@@ -559,25 +558,14 @@ def api_purge_run():
 REPORT_COLUMNS = ["id", "s3_path", "proyecto", "bundle_name", "fecha", "size_mb", "estado"]
 
 
+def _report_format():
+    return "xlsx" if (request.args.get("format") or "csv").lower() in ("xlsx", "excel") else "csv"
+
+
 def _report_response(rows, columns, base_name, fmt, sheet_name="Reporte"):
     if fmt == "xlsx":
         try:
-            from openpyxl.styles import Alignment, Font, PatternFill
-            from openpyxl.utils import get_column_letter
-            buffer = io.BytesIO()
-            with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                pd.DataFrame(rows, columns=columns).to_excel(writer, index=False, sheet_name=sheet_name)
-                ws = writer.sheets[sheet_name]
-                for cell in ws[1]:
-                    cell.font = Font(bold=True, color="7A0A12")
-                    cell.fill = PatternFill("solid", fgColor="F2D5D7")
-                    cell.alignment = Alignment(vertical="center")
-                ws.freeze_panes = "A2"
-                ws.auto_filter.ref = ws.dimensions
-                for idx, column in enumerate(columns, start=1):
-                    width = max([len(str(column))] + [len(str(r.get(column, ""))) for r in rows])
-                    ws.column_dimensions[get_column_letter(idx)].width = min(max(12, width + 2), 60)
-            buffer.seek(0)
+            buffer = io.BytesIO(report.excel_bytes(rows, columns, sheet_name))
             return send_file(
                 buffer, as_attachment=True, download_name="%s.xlsx" % base_name,
                 mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -596,7 +584,7 @@ def api_global_report():
     settings, server, folder, state = _context()
     if state is None:
         return _err("Servidor no identificado.", 409)
-    fmt = "xlsx" if (request.args.get("format") or "csv").lower() in ("xlsx", "excel") else "csv"
+    fmt = _report_format()
     now = cal.now_local(settings.tz)
     records, _, _ = _records(folder, server["scope"], revision=_revision(state))
     _fill_sizes(folder, records, SIZES_BUDGET_FULL_S)
@@ -623,7 +611,8 @@ def api_global_report():
 
 @app.route("/last-report", methods=["GET"])
 def api_last_report():
-    """Descarga el reporte CSV de la última depuración (lo genera el scenario)."""
+    """Descarga el reporte de la última depuración. El scenario lo guarda en CSV;
+    si se pide Excel, se convierte al descargar."""
     settings, server, folder, state = _context()
     if state is None:
         return _err("Servidor no identificado.", 409)
@@ -637,5 +626,16 @@ def api_last_report():
             data = stream.read()
     except Exception:
         return _err("No se encontró el reporte %s." % path, 404)
+    filename = path.rsplit("/", 1)[-1]
+    if _report_format() == "xlsx":
+        reader = csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""))
+        rows = list(reader)
+        for row in rows:
+            try:
+                row["size_mb"] = float(row["size_mb"])
+            except (KeyError, TypeError, ValueError):
+                pass  # tamaño desconocido: se deja como viene
+        return _report_response(rows, reader.fieldnames or [], filename.rsplit(".", 1)[0],
+                                "xlsx", "Última depuración")
     return send_file(io.BytesIO(data), mimetype="text/csv", as_attachment=True,
-                     download_name=path.rsplit("/", 1)[-1])
+                     download_name=filename)

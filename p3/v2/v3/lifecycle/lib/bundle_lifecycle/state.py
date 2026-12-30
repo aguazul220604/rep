@@ -17,6 +17,7 @@ que comparten el pool LEGACY, la carpeta de estado debe apuntar a la misma ruta
   lifecycle/{scope}/runs/*.json      historial: un archivo por corrida de RESPALDO
   lifecycle/{scope}/lock_*.json      candado entre RESPALDO y DEPURACION, uno por dueño
   lifecycle/{scope}/reports/*.csv    reportes de cada depuración
+  lifecycle/{scope}/reports/Reporte_Ultima_Depuracion.xlsx  adjunto del correo de resultado
 """
 import csv
 import io
@@ -25,10 +26,13 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+from . import report
 from .config import STATE_DIR, STATE_ROOT, nicknames_of_scope
 
 _MARKS_LOCK = threading.Lock()
 _COPY_LOCK = threading.Lock()
+# Ruta fija: el paso Send message la tiene escrita en su adjunto.
+LAST_REPORT_XLSX = "Reporte_Ultima_Depuracion.xlsx"
 READ_RETRIES = 4
 READ_WAIT_S = 0.5
 
@@ -320,6 +324,17 @@ class State(object):
         writer.writerows(rows)
         path = "%s/reports/%s" % (self.base, filename)
         self.folder.upload_data(path, out.getvalue().encode("utf-8"))
+        return path
+
+    def save_last_report_excel(self, rows, columns):
+        """Excel que adjunta el correo de resultado. Primero se quita el anterior:
+        si algo falla, el correo no debe llevar el reporte de otra depuración."""
+        path = "%s/reports/%s" % (self.base, LAST_REPORT_XLSX)
+        try:
+            self.folder.delete_path(path)
+        except Exception:
+            pass  # todavía no existe
+        self.folder.upload_data(path, report.excel_bytes(rows, columns, "Última depuración"))
         return path
 
     # ---- candado ----------------------------------------------------------

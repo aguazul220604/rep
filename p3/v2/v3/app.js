@@ -1160,8 +1160,6 @@ async function changeConserved(action, ids, bulk = false) {
     }
     if (action === "release") app.conserved = app.conserved.filter((b) => !set.has(b.id));
     app.conservedCount = Math.max(0, app.conservedCount + (action === "conserve" ? ids.length : -ids.length));
-    $("#action-result").textContent =
-      action === "conserve" ? `${plural(ids.length, "bundle marcado", "bundles marcados")} como Conservar.` : `${plural(ids.length, "bundle liberado", "bundles liberados")}.`;
     try {
       const listed = new Set(app.bundles.map((b) => b.id));
       const known = new Set(app.recent.filter((b) => b.razon !== "conservado").map((b) => b.id));
@@ -1334,21 +1332,26 @@ async function followPurge(requestId) {
   }
 }
 
+/* Una idea por párrafo; las advertencias solo aparecen cuando aplican. */
+function purgeMessage(total, latest, empty) {
+  const names = empty.slice(0, 5).join(", ") + (empty.length > 5 ? ` y ${empty.length - 5} más` : "");
+  return [
+    total === 1 ? "Se eliminará 1 bundle almacenado en S3." : `Se eliminarán ${total} bundles almacenados en S3.`,
+    "Esta acción es irreversible y se realiza sin aviso previo a los usuarios.",
+    latest ? `Incluye la última versión de ${plural(latest, "proyecto", "proyectos")}.` : "",
+    empty.length ? `${empty.length === 1 ? "Quedará" : "Quedarán"} sin respaldo en S3: ${names}.` : "",
+  ].filter(Boolean).join("\n\n");
+}
+
 async function startPurge() {
   const app = window.AppState;
   const targets = bundlesToDelete();
   if (app.busy || app.purgeJob.active || app.purgeBlockReason || !targets.length) return;
-  const count = plural(targets.length, "bundle", "bundles");
-  const empty = projectsLeftEmpty();
-  const names = empty.slice(0, 5).join(", ") + (empty.length > 5 ? ` y ${empty.length - 5} más` : "");
   const isLatest = (b) => app.latestToDelete.has(b.id);
   const latest = targets.filter(isLatest).length;
   const ok = await window.confirmAction({
     title: "Eliminación inmediata",
-    message:
-      `Se eliminarán de S3 ${count} de forma definitiva, sin aviso previo a los usuarios.` +
-      (latest ? ` ${latest} ${latest === 1 ? "es la última versión de su proyecto" : "son la última versión de su proyecto"}.` : "") +
-      (empty.length ? ` Sin ningún respaldo en S3: ${names}.` : ""),
+    message: purgeMessage(targets.length, latest, projectsLeftEmpty()),
     confirmLabel: "Eliminar",
   });
   if (!ok || app.purgeJob.active) return;
@@ -1373,6 +1376,16 @@ async function startPurge() {
   await app.loadAll({ refresh: true });
 }
 
+function selectedFormat() {
+  return $("#global-format")?.value === "xlsx" ? "xlsx" : "csv";
+}
+
+/* Según el archivo recibido: si el Excel falla, el servidor entrega CSV. */
+function formatLabel(filename) {
+  return /\.xlsx$/i.test(filename) ? "Excel" : "CSV";
+}
+
+/* Descarga el archivo y devuelve su nombre. */
 async function downloadFrom(path, fallbackName) {
   const response = await fetchWithTimeout(apiUrl(path), {}, 180000);
   if (!response.ok) {
@@ -1394,17 +1407,19 @@ async function downloadFrom(path, fallbackName) {
   a.click();
   a.remove();
   window.URL.revokeObjectURL(url);
+  return a.download;
 }
 
 window.triggerGlobalReport = async function () {
   if (window.AppState.busy) return;
   hideError();
-  const format = ($("#global-format")?.value || "csv").toLowerCase() === "xlsx" ? "xlsx" : "csv";
+  $("#action-result").textContent = "";
+  const format = selectedFormat();
   try {
     setBusy(true);
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    await downloadFrom(`${API.globalReport}?format=${format}`, `Consulta_Global_S3_${stamp}.${format}`);
-    $("#action-result").textContent = `Se generó la consulta global (${format === "xlsx" ? "Excel" : "CSV"}).`;
+    const filename = await downloadFrom(`${API.globalReport}?format=${format}`, `Consulta_Global_S3_${stamp}.${format}`);
+    $("#action-result").textContent = `Se generó la consulta global (${formatLabel(filename)}).`;
   } catch (error) {
     showError(`No fue posible generar la consulta global. ${error.message || ""}`);
   } finally {
@@ -1416,10 +1431,12 @@ window.triggerGlobalReport = async function () {
 window.triggerLastReport = async function () {
   if (window.AppState.busy) return;
   hideError();
+  $("#action-result").textContent = "";
+  const format = selectedFormat();
   try {
     setBusy(true);
-    await downloadFrom(API.lastReport, "Reporte_Limpieza.csv");
-    $("#action-result").textContent = "Se descargó el reporte de la última depuración.";
+    const filename = await downloadFrom(`${API.lastReport}?format=${format}`, `Reporte_Limpieza.${format}`);
+    $("#action-result").textContent = `Se descargó el reporte de la última depuración (${formatLabel(filename)}).`;
   } catch (error) {
     showError(`No fue posible descargar el reporte. ${error.message || ""}`);
   } finally {

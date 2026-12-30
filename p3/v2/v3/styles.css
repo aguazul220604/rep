@@ -399,6 +399,16 @@ table,
   border-color: var(--signal-deep);
   color: var(--c-blanco);
 }
+.btn-success {
+  background: var(--ok-deep);
+  border-color: var(--ok-deep);
+  color: var(--c-blanco);
+}
+.btn-success:hover {
+  background: color-mix(in srgb, var(--ok-deep) 80%, var(--c-azul-oscuro));
+  border-color: color-mix(in srgb, var(--ok-deep) 80%, var(--c-azul-oscuro));
+  color: var(--c-blanco);
+}
 
 #btn-global {
   background: var(--c-azul-grisaceo-claro);
@@ -1462,6 +1472,46 @@ footer.masthead .masthead-sub {
   max-width: 24px;
   background: var(--info);
   border-radius: 4px 4px 0 0;
+}
+/* Eliminados: encima de los vigentes, separados por una línea */
+.backup-bar.is-deleted {
+  background: var(--rule-strong);
+}
+.backup-bar.is-deleted + .backup-bar {
+  border-top: 2px solid var(--paper-raised);
+  border-radius: 0;
+}
+.backup-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  color: var(--ink-mid);
+}
+.backup-toggle,
+.backup-key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.backup-toggle {
+  cursor: pointer;
+}
+.backup-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--info-deep);
+}
+.backup-swatch {
+  width: 12px;
+  height: 12px;
+  background: var(--info);
+}
+.backup-swatch.is-deleted {
+  background: var(--rule-strong);
 }
 .backup-month {
   display: block;

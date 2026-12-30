@@ -356,7 +356,9 @@ def _backup_scenario(settings):
     return dataiku.api_client().get_default_project().get_scenario(settings.scenario_respaldo)
 
 
-def _month_counts(records, today, months=12):
+def _month_counts(records, today, deleted, months=12):
+    """Vigentes (`total`) y eliminados por mes de respaldo, y cuántos eliminados
+    no se pueden ubicar por no llevar fecha en el nombre."""
     keys = []
     y, m = today.year, today.month
     for _ in range(months):
@@ -367,7 +369,18 @@ def _month_counts(records, today, months=12):
         key = rec["fecha"].strftime("%Y-%m")
         if key in counts:
             counts[key] += 1
-    return [{"mes": k, "total": v} for k, v in counts.items()]
+    gone = dict.fromkeys(counts, 0)
+    undated = 0
+    current = {rec["id"] for rec in records}
+    for bid, info in deleted.items():
+        if bid in current:  # sigue en S3: borrado interrumpido o respaldado de nuevo
+            continue
+        fecha = inventory.date_from_name(inventory.norm(info.get("s3_path")).rsplit("/", 1)[-1])
+        if fecha is None:
+            undated += 1
+        elif fecha.strftime("%Y-%m") in gone:
+            gone[fecha.strftime("%Y-%m")] += 1
+    return [{"mes": k, "total": v, "eliminados": gone[k]} for k, v in counts.items()], undated
 
 
 @app.route("/backups", methods=["GET"])
@@ -386,6 +399,13 @@ def api_backups():
         runs = [dict(r, servidor=names.get(r.get("servidor"), r.get("servidor"))) for r in state.runs()]
     except Exception as e:
         return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
+
+    try:
+        deleted = state.deleted()
+    except Exception:
+        app.logger.exception("No se pudo leer el registro de eliminados")
+        deleted = None  # la gráfica se muestra solo con los vigentes
+    months, undated = _month_counts(records, now.date(), deleted or {})
 
     backups = state.backups()
     projects = {}
@@ -409,7 +429,7 @@ def api_backups():
                          dias=max(0, (now.date() - fecha.date()).days) if fecha else None))
     rows.sort(key=lambda r: r["proyecto"])
     return jsonify({"status": "success", "projects": rows, "runs": runs, "scan_ts": scan_ts,
-                    "months": _month_counts(records, now.date()),
+                    "months": months, "deleted_undated": None if deleted is None else undated,
                     "block_reason": _backup_block_reason(settings, server, _auth())})
 
 

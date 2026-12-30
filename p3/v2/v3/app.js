@@ -190,6 +190,7 @@ window.AppState = {
   backups: { projects: [], months: [], runs: [], block_reason: "" },
   backupJob: { active: false, progress: {}, message: "" },
   backupSort: "project",
+  backupShowDeleted: false,
   purgeBlockReason: "",
   purgeJob: { active: false, message: "" },
   latestToDelete: new Set(), // últimas versiones elegidas; no se guarda, solo aplica al botón
@@ -726,7 +727,8 @@ function renderPurgeJob() {
   const n = bundlesToDelete().length;
   const reason = app.purgeBlockReason;
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
-  return `<div class="backup-head"><p class="state-sub">Eliminación inmediata de los respaldos en S3 marcados como <strong>Se eliminará</strong>, sin esperar al próximo ciclo de depuración. Esta acción es irreversible.</p>
+  return `<h3 class="field-label">Eliminación inmediata</h3>
+    <div class="backup-head"><p class="state-sub">Depuración bajo demanda de respaldos en S3 marcados como <strong>Se eliminará</strong>, sin esperar al próximo ciclo. Esta acción es irreversible.</p>
     <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `Eliminar (${n})`}</button></div>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
@@ -866,8 +868,8 @@ function renderBackupJob() {
         <p class="state-sub backup-progress-text">${done} de ${total} proyectos · respaldando ${escHtml(fmtText(p.proyecto))} · errores: ${Number(p.stats?.errores) || 0}</p>`
       : `<p class="state-sub">Respaldo solicitado; iniciando…</p>`;
   return `<h3 class="field-label">Respaldo bajo demanda</h3>
-    <p class="state-sub">Exporta a S3 los bundles de todos los proyectos del servidor ${escHtml(serverName())}. No incluye datos, conexiones, code envs ni plugins.</p>
-    <div class="btn-row"><button class="btn btn-highlight" type="button" id="btn-backup"${reason || job.active ? " disabled" : ""}>${
+    <div class="backup-head"><p class="state-sub">Exporta a S3 los bundles de todos los proyectos del servidor ${escHtml(serverName())}.</p>
+    <button class="btn btn-success" type="button" id="btn-backup"${reason || job.active ? " disabled" : ""}>${
       job.active ? "Respaldo en curso…" : "Ejecutar respaldo"
     }</button></div>
     ${progress}
@@ -892,23 +894,44 @@ function updateBackupJob() {
   node.querySelector(".backup-progress-text").textContent = next.querySelector(".backup-progress-text").textContent;
 }
 
-function renderBackupChart(months) {
-  const max = Math.max(0, ...months.map((m) => m.total));
+function renderBackupChartHead() {
+  const app = window.AppState;
+  const undated = app.backups.deleted_undated;
+  const available = Number.isInteger(undated);
+  const on = app.backupShowDeleted && available;
+  const legend = on
+    ? `<span class="backup-key"><span class="backup-swatch"></span>Vigentes</span><span class="backup-key"><span class="backup-swatch is-deleted"></span>Eliminados</span>${
+        undated ? `<span>${undated === 1 ? "1 eliminado sin fecha no se muestra" : `${undated} eliminados sin fecha no se muestran`}</span>` : ""
+      }`
+    : "";
+  return `<h3 class="field-label">${on ? "Respaldos por mes: vigentes y eliminados" : "Respaldos vigentes en S3 por mes"}</h3>
+      <div class="backup-options"><label class="backup-toggle"${available ? "" : ' title="El registro de eliminados no está disponible"'}><input type="checkbox" id="backup-show-deleted"${on ? " checked" : ""}${available ? "" : " disabled"}>Incluir eliminados</label>${legend}</div>${renderBackupChart(app.backups.months || [], on)}`;
+}
+
+/* Cada mes agrupa por fecha de respaldo, también los eliminados. */
+function renderBackupChart(months, showDeleted) {
+  const gone = (m) => (showDeleted ? m.eliminados : 0);
+  const sum = (m) => m.total + gone(m);
+  const max = Math.max(0, ...months.map(sum));
   if (!max) return emptyBlock("Sin respaldos", "No hay respaldos en S3 de los últimos 12 meses.");
-  const peak = months.findIndex((m) => m.total === max);
+  const peak = months.findIndex((m) => sum(m) === max);
+  const height = (n) => `${((n / max) * 82).toFixed(1)}%`;
   const bars = months
     .map((m, i) => {
-      const text = `${monthLabel(m.mes)}: ${m.total}`;
-      const label = i === peak || i === months.length - 1 ? m.total : "";
+      const text = showDeleted
+        ? `${monthLabel(m.mes)}: ${plural(m.total, "vigente", "vigentes")} · ${plural(m.eliminados, "eliminado", "eliminados")}`
+        : `${monthLabel(m.mes)}: ${m.total}`;
+      const label = i === peak || i === months.length - 1 ? sum(m) : "";
+      const deletedBar = gone(m) ? `<span class="backup-bar is-deleted" style="height:${height(gone(m))}"></span>` : "";
       return `<li class="backup-col" tabindex="0" data-tip="${escAttr(text)}" aria-label="${escAttr(text)}">
-        <span class="backup-plot"><span class="backup-value">${label}</span><span class="backup-bar" style="height:${((m.total / max) * 82).toFixed(1)}%"></span></span>
+        <span class="backup-plot"><span class="backup-value">${label}</span>${deletedBar}<span class="backup-bar" style="height:${height(m.total)}"></span></span>
         <span class="backup-month">${escHtml(monthLabel(m.mes).slice(0, 3))}<br>${escHtml(m.mes.slice(2, 4))}</span></li>`;
     })
     .join("");
-  return `<ul class="backup-chart" aria-label="Respaldos vigentes en S3 por mes">${bars}</ul>
+  return `<ul class="backup-chart" aria-label="${showDeleted ? "Respaldos por mes: vigentes y eliminados" : "Respaldos vigentes en S3 por mes"}">${bars}</ul>
     <details class="backup-data"><summary>Ver datos en tabla</summary><div class="table-wrap"><table class="table">
-      <thead><tr><th scope="col">Mes</th><th scope="col">Respaldos</th></tr></thead>
-      <tbody>${months.map((m) => `<tr><td>${escHtml(monthLabel(m.mes))}</td><td>${m.total}</td></tr>`).join("")}</tbody>
+      <thead><tr><th scope="col">Mes</th>${showDeleted ? '<th scope="col">Vigentes</th><th scope="col">Eliminados</th><th scope="col">Total</th>' : '<th scope="col">Respaldos</th>'}</tr></thead>
+      <tbody>${months.map((m) => `<tr><td>${escHtml(monthLabel(m.mes))}</td><td>${m.total}</td>${showDeleted ? `<td>${m.eliminados}</td><td>${sum(m)}</td>` : ""}</tr>`).join("")}</tbody>
     </table></div></details>`;
 }
 
@@ -958,8 +981,7 @@ function renderRespaldos() {
     ${renderContextHeader()}
     ${renderTabs()}
     <section class="state-block" id="backup-job" aria-live="polite">${renderBackupJob()}</section>
-    <section class="state-block"><h3 class="field-label">Respaldos vigentes en S3 por mes</h3>
-      <p class="state-sub">Últimos 12 meses. No se incluyen los respaldos depurados.</p>${renderBackupChart(b.months || [])}</section>
+    <section class="state-block">${renderBackupChartHead()}</section>
     <section class="state-block"><div class="backup-head"><h3 class="field-label">Último respaldo por proyecto (${(b.projects || []).length})</h3>
       <button class="btn btn-secondary" type="button" id="btn-backup-sort">${app.backupSort === "age" ? "Ordenar por proyecto" : "Ordenar por antigüedad"}</button></div>${renderBackupProjects(b.projects || [])}</section>
     <section class="state-block"><h3 class="field-label">Historial de ejecuciones (últimas 30)</h3>${renderBackupRuns(b.runs || [])}</section>
@@ -1462,6 +1484,14 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("change", (e) => {
+  if (e.target?.id === "backup-show-deleted") {
+    const tableOpen = Boolean($(".backup-data")?.open);
+    window.AppState.backupShowDeleted = e.target.checked;
+    renderMain();
+    if (tableOpen && $(".backup-data")) $(".backup-data").open = true;
+    $("#backup-show-deleted")?.focus({ preventScroll: true });
+    return;
+  }
   if (!e.target?.classList?.contains("select-all-check")) return;
   const app = window.AppState;
   const conserve = e.target.checked;

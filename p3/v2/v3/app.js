@@ -868,7 +868,7 @@ function renderBackupRuns(runs) {
   const rows = runs
     .map((r) => {
       const st = r.stats || {};
-      const origin = r.origen === "webapp" ? `Manual · ${fmtText(r.usuario)}` : "Programado";
+      const origin = r.origen === "webapp" ? `Manual · ${fmtText(r.usuario)}` : r.origen === "manual" ? "Manual · DSS" : "Programado";
       return `<tr><td class="cell-date">${escHtml(fmtText(r.inicio))}</td><td class="cell-date">${escHtml(fmtText(r.fin))}</td><td>${escHtml(fmtText(r.servidor))}</td><td>${escHtml(origin)}</td><td>${st.subidos ?? 0}</td><td>${st.sin_cambios ?? st.omitidos_existentes ?? 0}</td><td>${escHtml(runDetail(r))}</td></tr>`;
     })
     .join("");

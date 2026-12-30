@@ -1,7 +1,8 @@
 # Scenario RESPALDO  ·  paso "Execute Python code"
 # Trigger sugerido: semanal (domingo 02:00, America/Mexico_City).
-# También lo lanza el botón "Respaldar ahora" de la webapp, que manda por
-# parámetros del trigger: origen, usuario y forzar (respaldar todo).
+# Respalda siempre todos los proyectos, hayan cambiado o no: por horario, a mano
+# en DSS o con el botón "Ejecutar respaldo" de la webapp, que manda por
+# parámetros del trigger: origen y usuario.
 import dataiku
 from dataiku.scenario import Scenario
 from datetime import datetime
@@ -21,7 +22,14 @@ try:
 except Exception as e:
     print("Sin parámetros de trigger: %s" % e)
     params = {}
-force = str(params.get("forzar", "")).lower() == "true"
+try:
+    trigger_type = str(Scenario().get_trigger_type() or "")
+except Exception as e:
+    print("Sin tipo de trigger: %s" % e)
+    trigger_type = ""
+# "temporal" es el tipo de los triggers por horario. Solo sirve para el historial.
+scheduled = trigger_type == "temporal"
+print("Trigger: %s | se respaldan todos los proyectos" % (trigger_type or "desconocido"))
 
 if not server["known"]:
     print("Host fuera del mapa de servidores: no se respalda nada.")
@@ -30,8 +38,8 @@ else:
     state = open_state(settings, server, folder)
     started = datetime.now()
     run = {"id": "%s_%s" % (started.strftime("%Y%m%d_%H%M%S"), server["nickname"]),
-           "servidor": server["nickname"], "origen": params.get("origen") or "programado",
-           "usuario": params.get("usuario") or "", "forzado": force,
+           "servidor": server["nickname"], "origen": params.get("origen") or ("programado" if scheduled else "manual"),
+           "usuario": params.get("usuario") or "",
            "inicio": started.strftime(FMT)}
 
     def on_progress(done, total, project, stats):
@@ -52,7 +60,7 @@ else:
             stats, errors = backup.run_legacy(folder, state, settings)
         else:
             stats, errors = backup.run_new(folder, state, settings, server,
-                                           force=force, on_progress=on_progress)
+                                           force=True, on_progress=on_progress)
     except Exception as e:
         # También queda en el historial una corrida que falló completa.
         fatal = e

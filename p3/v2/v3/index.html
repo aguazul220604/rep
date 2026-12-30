@@ -1431,18 +1431,12 @@
           <div>
             <h1 class="wordmark">
               Banamex<span class="wordmark-sub"
-                >Gestión y automatización del respaldo y la eliminación de bundles
-                (backups) de Dataiku en S3</span
+                >Gestión y Automatización del Respaldo y la Eliminación de Bundles
+                (Backups) de Dataiku en S3</span
               >
             </h1>
           </div>
         </div>
-        <dl class="masthead-meta">
-          <div>
-            <dt class="visually-hidden">Periodo</dt>
-            <dd><b id="meta-holder">Auditoría de S3</b></dd>
-          </div>
-        </dl>
       </header>
     </div>
 
@@ -1462,54 +1456,47 @@
       </div>
 
       <article class="slip" id="guide-slip" aria-labelledby="guide-title">
-        <header class="slip-head">
-          <div class="guide-heading">
-            <h2 class="slip-title" id="guide-title">Guía de uso</h2>
-            <p class="guide-subtitle">
-              Los respaldos se suben a S3 y se depuran de forma automática. Esta
-              página permite revisar cada ciclo y conservar los bundles que se
-              necesiten.
-            </p>
+        <details class="recent-details guide-details">
+          <summary class="recent-summary">
+            <span class="slip-title" id="guide-title" role="heading" aria-level="2">Guía de uso</span>
+            <span class="slip-ref">Funcionamiento</span>
+          </summary>
+          <div class="recent-body">
+            <div class="guide-grid">
+              <section class="state-block">
+                <h3 class="field-label">1 · Respaldo automático</h3>
+                <p class="state-sub">
+                  El scenario RESPALDO crea los backups de los proyectos en S3.
+                  Consultar la sección <strong>RESPALDOS</strong>.
+                </p>
+              </section>
+              <section class="state-block">
+                <h3 class="field-label">2 · Aviso</h3>
+                <p class="state-sub">
+                  <span id="guide-ciclo">Cada mes</span> se envía un correo con los
+                  bundles que se eliminarán. La última versión de cada proyecto se
+                  conserva.
+                </p>
+              </section>
+              <section class="state-block">
+                <h3 class="field-label">3 · Conservar</h3>
+                <p class="state-sub">
+                  Durante la ventana (<span id="guide-ventana">1 día hábil</span>),
+                  marcar como <strong>Conservar</strong> los bundles que deban
+                  preservarse. Quedan protegidos hasta que se liberen.
+                </p>
+              </section>
+              <section class="state-block">
+                <h3 class="field-label">4 · Depuración automática</h3>
+                <p class="state-sub">
+                  Al vencer la ventana, el scenario AVISO_DEPURACION elimina los
+                  bundles marcados como <strong>Se eliminará</strong> y genera un
+                  reporte, aunque no se realice ninguna acción.
+                </p>
+              </section>
+            </div>
           </div>
-          <p class="slip-ref">Funcionamiento</p>
-        </header>
-        <div class="guide-grid">
-          <section class="state-block">
-            <h3 class="field-label">1 · Respaldo automático</h3>
-            <p class="state-sub">
-              El scenario RESPALDO sube a S3 los bundles de los proyectos que
-              cambiaron desde su último respaldo. En <strong>Respaldos y
-              reportes</strong> se consulta el historial de
-              respaldos y es posible ejecutar un respaldo bajo demanda.
-            </p>
-          </section>
-          <section class="state-block">
-            <h3 class="field-label">2 · Aviso</h3>
-            <p class="state-sub">
-              <span id="guide-ciclo">Cada 3 meses, el primer martes</span>
-              se envía un correo con los bundles que se eliminarán: los creados
-              hace más de <span id="guide-criterio">6 meses</span>. La
-              última versión de cada proyecto no se elimina de forma automática.
-            </p>
-          </section>
-          <section class="state-block">
-            <h3 class="field-label">3 · Conservar</h3>
-            <p class="state-sub">
-              Durante la ventana (<span id="guide-ventana">1 día hábil</span>),
-              se deben marcar como <strong>Conservar</strong> los bundles que deban
-              preservarse. Quedan protegidos en todos los ciclos hasta que se
-              liberen.
-            </p>
-          </section>
-          <section class="state-block">
-            <h3 class="field-label">4 · Depuración automática</h3>
-            <p class="state-sub">
-              Al vencer la ventana, el scenario AVISO_DEPURACION elimina los
-              bundles marcados como <strong>Se eliminará</strong> y genera un reporte. Si
-              no se realiza ninguna acción, la depuración procede.
-            </p>
-          </section>
-        </div>
+        </details>
       </article>
 
       <div id="main-content-container" aria-live="polite"></div>
@@ -1569,9 +1556,6 @@
               >
                 Reporte de la última depuración
               </button>
-              <button class="btn btn-secondary" id="btn-refresh" type="button">
-                Actualizar
-              </button>
             </div>
             <p class="guard-note" id="authorize-guard" hidden></p>
             <p
@@ -1581,11 +1565,15 @@
             ></p>
           </div>
         </div>
-        <footer class="slip-foot">
-          <span>La eliminación la ejecuta el scenario AVISO_DEPURACION, al vencer la ventana o al solicitarla desde el ciclo</span>
-          <span>BN-A</span>
-        </footer>
-        <p class="size-note" id="size-note" hidden>
+        <section class="state-block last-purge" aria-labelledby="last-purge-title">
+          <h3 class="field-label" id="last-purge-title">Última depuración</h3>
+          <div id="last-purge"></div>
+        </section>
+        <section class="state-block last-purge" aria-labelledby="cycle-config-title">
+          <h3 class="field-label" id="cycle-config-title">Configuración vigente</h3>
+          <div id="cycle-config"></div>
+        </section>
+        <p class="size-note" hidden>
           Los tamaños son aproximados: se estiman con una muestra de los archivos
           de cada bundle.
         </p>
@@ -1594,14 +1582,7 @@
       <article class="slip" id="recent-slip" aria-labelledby="recent-title">
         <details class="recent-details">
           <summary class="recent-summary">
-            <span class="recent-summary-main">
-              <span class="slip-title" id="recent-title">
-                Bundles recientes
-              </span>
-              <span class="recent-summary-sub">
-                Aún no cumplen la antigüedad mínima · únicamente consulta
-              </span>
-            </span>
+            <span class="slip-title" id="recent-title">Bundles recientes</span>
             <span class="recent-summary-meta" id="recent-count">—</span>
           </summary>
           <div class="recent-body">
@@ -1616,10 +1597,14 @@
               </button>
             </div>
             <p class="recent-note">
-              Bundles que aún no alcanzan la antigüedad mínima. «Días para entrar a la
-              regla» indica el tiempo restante para que puedan incluirse en un aviso.
+              Bundles que aún no alcanzan la antigüedad mínima. «Días para entrar al
+              ciclo» indica el tiempo restante para que puedan depurarse.
             </p>
             <div id="recent-content"></div>
+            <p class="size-note" hidden>
+              Los tamaños son aproximados: se estiman con una muestra de los archivos
+              de cada bundle.
+            </p>
           </div>
         </details>
       </article>
@@ -1636,9 +1621,6 @@
       <p class="masthead-sub" style="margin: 0">
         Gestión y automatización del respaldo y la eliminación de bundles (backups) de
         Dataiku en S3
-      </p>
-      <p class="masthead-meta">
-        Respaldo y depuración automáticos · estado compartido en S3
       </p>
     </footer>
 

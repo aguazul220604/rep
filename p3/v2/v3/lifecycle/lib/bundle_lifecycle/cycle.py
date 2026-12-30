@@ -91,11 +91,16 @@ def seed_conserved_from_historical(state, settings, log=print):
     log("Migrados %d conservados desde el dataset historical" % len(seeded))
 
 
+def server_name(server):
+    """Nombre del servidor sin dominio, igual que en la webapp (sd-4c64-tuzr)."""
+    return str(server.get("hostname") or "").split(".")[0]
+
+
 def run(folder, state, settings, server, log=print, now=None):
     now = now or cal.now_local(settings.tz)
     today = now.date()
     outcome = {"lc_accion": "ninguna", "lc_enviar_aviso": "false", "lc_enviar_resultado": "false",
-               "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
+               "lc_servidor": server_name(server), "lc_scope": state.scope,
                "lc_webapp_url": "", "webapp_url": ""}
 
     outcome["lc_webapp_url"] = outcome["webapp_url"] = webapp_url(settings, server, log)
@@ -269,7 +274,7 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
     return {
         "lc_accion": "depuracion", "lc_enviar_aviso": "false",
         "lc_enviar_resultado": "true" if items else "false",
-        "lc_servidor": server.get("nickname", ""), "lc_scope": state.scope,
+        "lc_servidor": server_name(server), "lc_scope": state.scope,
         "lc_webapp_url": url,
         "webapp_url": url, "lc_ciclo": "Manual",
         "lc_usuario": request.get("usuario", ""), "lc_reporte": report,

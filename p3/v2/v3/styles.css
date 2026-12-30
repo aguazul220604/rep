@@ -59,12 +59,6 @@
   --rule: color-mix(in srgb, var(--ink) 26%, var(--paper));
   --rule-strong: color-mix(in srgb, var(--ink) 55%, var(--paper));
   --rule-light: color-mix(in srgb, var(--ink) 12%, var(--paper));
-  --rule-double: linear-gradient(
-    to bottom,
-    var(--rule-strong) 0 1px,
-    transparent 1px 4px,
-    var(--rule-strong) 4px 5px
-  );
   --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --t-display: clamp(2.4rem, 6vw, 4.25rem);
@@ -195,8 +189,6 @@ table,
   justify-content: space-between;
   align-items: baseline;
   gap: var(--s4);
-  padding-bottom: var(--s3);
-  background: var(--rule-double) bottom left / 100% 5px no-repeat;
   margin-bottom: var(--s6);
 }
 .slip-title {
@@ -216,13 +208,7 @@ table,
   white-space: nowrap;
 }
 .slip-foot {
-  margin-top: var(--s6);
-  padding-top: var(--s3);
-  border-top: 1px solid var(--rule);
-  display: flex;
-  justify-content: space-between;
-  gap: var(--s4);
-  flex-wrap: wrap;
+  margin-top: var(--s4);
   font-family: var(--font-mono);
   font-size: var(--t-label);
   letter-spacing: 0.1em;
@@ -645,6 +631,7 @@ body.confirm-open {
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
+  overflow-wrap: normal; /* los encabezados solo se parten entre palabras */
 }
 
 /* Dataiku inyecta su propio CSS de tablas (.table de Bootstrap), que fija un
@@ -673,8 +660,7 @@ body.confirm-open {
   box-shadow: inset 0 1px 0 var(--ink);
 }
 
-/* Tabla de bundles próximos: mismo tono claro que Versionamiento/Histórico,
-   con el nombre del proyecto en rojo */
+/* Bundles recientes: mismo tono claro que las demás tablas */
 #recent-slip .table th,
 #recent-slip .table td {
   color: var(--ink) !important;
@@ -683,12 +669,26 @@ body.confirm-open {
   color: var(--ink) !important;
 }
 #recent-slip .table .project-cell {
-  color: var(--signal) !important;
+  color: var(--ink) !important;
   font-weight: 700;
   border-right: 1px solid var(--rule-light);
 }
 #recent-slip .table tbody tr.project-start td {
   box-shadow: inset 0 1px 0 var(--rule-strong);
+}
+.slip[hidden] {
+  display: none;
+}
+.last-purge {
+  margin-top: var(--s4);
+}
+.last-purge .amount-foot {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--s4);
+  align-items: stretch;
+  margin-top: var(--s3);
 }
 .size-note {
   margin: var(--s4) 0 0;
@@ -765,8 +765,6 @@ body.confirm-open {
   justify-content: space-between;
   align-items: center;
   gap: var(--s4);
-  padding-bottom: var(--s3);
-  background: var(--rule-double) bottom left / 100% 5px no-repeat;
   margin-bottom: var(--s4);
 }
 .recent-summary::-webkit-details-marker {
@@ -782,18 +780,8 @@ body.confirm-open {
 .recent-details[open] .recent-summary::after {
   content: "−";
 }
-.recent-summary-main {
-  display: grid;
-  gap: var(--s1);
-}
-.recent-summary-sub {
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-soft);
-}
 .recent-summary-meta {
+  margin-left: auto;
   font-family: var(--font-mono);
   font-size: var(--t-small);
   color: var(--ink-mid);
@@ -952,12 +940,8 @@ body.confirm-open {
 .topband .masthead {
   padding-top: var(--s6);
 }
-.topband .masthead-sub,
-.topband .masthead-meta {
+.topband .masthead-sub {
   color: color-mix(in srgb, var(--c-blanco) 72%, var(--c-azul));
-}
-.topband .masthead-meta b {
-  color: var(--c-blanco);
 }
 .rose {
   color: var(--c-rojo);
@@ -992,19 +976,6 @@ body.confirm-open {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   margin-top: 2px;
-}
-.masthead-meta {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  text-align: right;
-  display: grid;
-  gap: 2px;
-  margin: 0;
-}
-.masthead-meta dd {
-  margin: 0;
 }
 .viewnav {
   max-width: calc(1800px / var(--escala));
@@ -1061,10 +1032,6 @@ footer.masthead {
 }
 footer.masthead .masthead-sub {
   color: var(--panel-ink-mid);
-}
-footer.masthead .masthead-meta {
-  color: var(--panel-ink-soft);
-  text-align: left;
 }
 
 #main-content-container {
@@ -1303,21 +1270,14 @@ footer.masthead .masthead-meta {
 #guide-slip {
   margin-bottom: var(--s8);
 }
-.guide-heading {
-  display: grid;
-  gap: var(--s1);
-}
-.guide-heading .slip-title {
+#guide-title {
   font-size: 1rem;
 }
-.guide-subtitle {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: var(--t-small);
-  line-height: 1.5;
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--ink-soft);
+.guide-details .slip-ref {
+  margin-left: auto;
+}
+.recent-details:not([open]) .recent-summary {
+  margin-bottom: 0;
 }
 .guide-grid .field-label {
   font-size: 0.625rem;
@@ -1407,7 +1367,7 @@ footer.masthead .masthead-meta {
 }
 .cycle-banner.is-pending {
   border-left-color: var(--signal);
-  background: color-mix(in srgb, var(--signal-wash) 45%, var(--paper-raised));
+  background: color-mix(in srgb, var(--signal) 14%, var(--panel-raised));
 }
 .status-toggle-btn:disabled,
 .btn:disabled {
@@ -1426,6 +1386,11 @@ footer.masthead .masthead-meta {
   align-items: center;
   gap: var(--s4);
   flex-wrap: wrap;
+}
+/* Lista de Depuración: el encabezado y el botón Eliminar quedan a la mano */
+.list-scroll {
+  max-height: calc(70vh / var(--escala));
+  overflow-y: auto;
 }
 .backup-scroll {
   max-height: 420px;
@@ -1537,6 +1502,15 @@ footer.masthead .masthead-meta {
   align-items: center;
   gap: var(--s2) var(--s3);
 }
+.latest-note {
+  display: block;
+  margin-top: var(--s1);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--c-verde-claro);
+}
 .info-btn {
   display: inline-flex;
   padding: 3px;
@@ -1625,7 +1599,7 @@ footer.masthead .masthead-meta {
 }
 
 /* Versiones que no se eliminan, dentro de la lista del ciclo */
-#main-content-container .table tbody tr.is-kept td:not(.project-cell) {
+#main-content-container .table tbody tr.is-kept td:not(.project-cell):not(.conserved-cell) {
   background: color-mix(in srgb, var(--ok) 14%, transparent);
 }
 .kept-badge {
@@ -1634,4 +1608,38 @@ footer.masthead .masthead-meta {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* Versiones conservadas: una celda por proyecto con su propia lista */
+.cycle-table {
+  min-width: 1080px;
+}
+#main-content-container .table .conserved-cell {
+  width: 32%;
+  border-left: 1px solid var(--rule-light);
+}
+.conserved-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.conserved-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--s3);
+}
+.conserved-list li + li {
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--rule-light);
+}
+.conserved-info {
+  min-width: 0;
+}
+.conserved-by {
+  display: block;
+  margin-top: var(--s1);
+  color: var(--ink-soft);
+  font-size: var(--t-label);
 }

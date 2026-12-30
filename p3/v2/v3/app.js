@@ -184,7 +184,7 @@ window.AppState = {
   section: "CICLO",
   isLoading: false,
   busy: false,
-  server: { known: true, can_edit: true, nickname: "—", environment: "—" },
+  server: { known: true, can_edit: true, environment: "—" },
   settings: {},
   cycle: {},
   backups: { projects: [], months: [], runs: [], block_reason: "" },
@@ -200,6 +200,7 @@ window.AppState = {
   recent: [],
   projects: {},
   conserved: [],
+  released: new Map(), // liberados en esta sesión: siguen a la vista hasta recargar
   scanTs: "",
   recentSort: "project",
   seenRevision: "", // respaldo, aviso o depuración más reciente incluido en pantalla
@@ -218,13 +219,15 @@ window.AppState = {
     renderPreloader("Consultando el ciclo y el pool de S3…");
     renderAll();
     try {
-      const [status, bundles] = await Promise.all([
+      const [status, bundles, conserved] = await Promise.all([
         getJson(API.status),
         getJson(API.bundles + (refresh ? "?refresh=1" : "")),
+        getJson(API.conserved),
       ]);
       this.applyData(status, bundles);
       this.latestToDelete.clear();
-      if (this.section === "CONSERVADOS") await this.loadConserved();
+      this.released.clear();
+      this.applyConserved(conserved);
       if (this.section === "RESPALDOS") await this.loadBackups();
     } catch (error) {
       console.error(error);
@@ -267,14 +270,19 @@ window.AppState = {
   /* Actualiza todas las secciones sin pantalla de carga ni perder lo que el usuario eligió. */
   async refreshQuietly({ refresh = false, fullSizes = false } = {}) {
     const query = refresh ? "?refresh=1" : fullSizes ? "?sizes=full" : "";
-    let status, bundles, backups, stamp;
+    let status, bundles, conserved, backups, stamp;
     do {
       stamp = this.changes;
-      [status, bundles] = await Promise.all([getJson(API.status), getJson(API.bundles + query)]);
+      [status, bundles, conserved] = await Promise.all([
+        getJson(API.status),
+        getJson(API.bundles + query),
+        getJson(API.conserved),
+      ]);
       // Después de /bundles, para aprovechar el escaneo que acaba de hacer.
       backups = await getJson(API.backups);
     } while (stamp !== this.changes);
     this.applyData(status, bundles);
+    this.applyConserved(conserved);
     this.backups = backups;
     // Una versión elegida que ya no es la última deja de estar elegida.
     const latest = new Set(keptVersions().filter((b) => b.razon === "ultima_version").map((b) => b.id));
@@ -283,8 +291,24 @@ window.AppState = {
   },
 
   async loadConserved() {
-    const data = await getJson(API.conserved);
+    this.applyConserved(await getJson(API.conserved));
+  },
+
+  applyConserved(data) {
     this.conserved = data.bundles || [];
+    this.conservedCount = this.conserved.length;
+    for (const b of this.conserved) this.released.delete(b.id);
+  },
+
+  /* Vuelve a clasificar los bundles después de liberar uno que no estaba en la
+     lista. Los que se conservaron en esta sesión no se quitan de "Ciclo". */
+  async reclassify() {
+    const kept = this.bundles.filter((b) => b.conservado);
+    const [status, bundles] = await Promise.all([getJson(API.status), getJson(API.bundles)]);
+    this.applyData(status, bundles);
+    const listed = new Set(this.bundles.map((b) => b.id));
+    const still = new Set(this.recent.filter((b) => b.razon === "conservado").map((b) => b.id));
+    this.bundles.push(...kept.filter((b) => !listed.has(b.id) && still.has(b.id)));
   },
 
   async loadBackups({ refresh = false } = {}) {
@@ -296,17 +320,6 @@ window.AppState = {
   async switchSection(section) {
     this.section = section;
     syncHash();
-    if (section === "CONSERVADOS") {
-      try {
-        this.isLoading = true;
-        renderAll();
-        await this.loadConserved();
-      } catch (error) {
-        showError(`No fue posible cargar los conservados: ${error.message || error}`);
-      } finally {
-        this.isLoading = false;
-      }
-    }
     if (section === "RESPALDOS") {
       try {
         this.isLoading = true;
@@ -366,7 +379,15 @@ function renderPreloader(text) {
   node.hidden = !visible;
 }
 
+/* Bloques fijos de index.html: el resumen es de Depuración; los recientes, de Respaldos. */
+function renderSectionBlocks() {
+  const backups = window.AppState.section === "RESPALDOS";
+  $("#actions-slip").hidden = backups;
+  $("#recent-slip").hidden = !backups;
+}
+
 function renderAll() {
+  renderSectionBlocks();
   renderHeaderStats();
   renderMain();
   renderSummary();
@@ -382,11 +403,14 @@ const REGLA_LABELS = {
   primer_viernes: "primer viernes",
 };
 
+function cycleFrequency(s) {
+  const meses = Number(s.ciclo_meses) || 1;
+  return meses === 1 ? "cada mes" : `cada ${meses} meses`;
+}
+
 function cycleDescription(s) {
-  const meses = Number(s.ciclo_meses) || 0;
-  const cada = meses === 1 ? "cada mes" : `cada ${meses} meses`;
   const regla = REGLA_LABELS[s.aviso_regla] || s.aviso_regla || "—";
-  return `Aviso ${cada}, el ${regla}`;
+  return `Aviso ${cycleFrequency(s)}, el ${regla}`;
 }
 
 function renderHeaderStats() {
@@ -396,12 +420,16 @@ function renderHeaderStats() {
     if (n) n.textContent = v;
   };
   const dias = Number(s.retencion_dias) || 180;
-  const antiguedad = dias % 30 === 0 ? `${dias / 30} meses` : `${dias} días`;
+  const antiguedad = dias % 30 === 0 ? plural(dias / 30, "mes", "meses") : plural(dias, "día", "días");
   set("stat-periodo-top", s.proximo_aviso ? `Próximo aviso: ${s.proximo_aviso}` : "—");
   set("stat-criterio-top", `> ${antiguedad}`);
-  set("guide-criterio", antiguedad);
-  set("guide-ciclo", cycleDescription(s).replace("Aviso cada", "Cada"));
+  set("guide-ciclo", cycleFrequency(s).replace("cada", "Cada"));
   set("guide-ventana", Number(s.ventana_dias_habiles || 1) === 1 ? "1 día hábil" : `${s.ventana_dias_habiles} días hábiles`);
+}
+
+function serverName() {
+  const s = window.AppState.server || {};
+  return String(s.hostname || "—").split(".")[0];
 }
 
 function renderContextHeader() {
@@ -413,33 +441,39 @@ function renderContextHeader() {
   return `<div class="context-bar">
     <span class="context-item"><span class="context-label">Ambiente</span><strong>${escHtml(s.environment || "—")}</strong></span>
     <span class="context-sep" aria-hidden="true">·</span>
-    <span class="context-item"><span class="context-label">Servidor</span><strong>${escHtml(s.nickname || s.hostname || "—")}</strong></span>
-    <span class="context-sep" aria-hidden="true">·</span>
-    <span class="context-item"><span class="context-label">Folder</span><strong>${escHtml(s.folder || "—")}</strong></span>${scopeItem}
+    <span class="context-item"><span class="context-label">Servidor</span><strong>${escHtml(serverName())}</strong></span>${scopeItem}
   </div>`;
 }
 
-function renderTabs() {
-  const tabs = [
-    ["CICLO", "Ciclo de depuración"],
-    ["CONSERVADOS", `Conservados (${window.AppState.conservedCount})`],
-    ["RESPALDOS", "Respaldos y reportes"],
-  ];
-  return `<div class="view-tabs" role="tablist">${tabs
+function tabList(cls, label, tabs) {
+  const { section } = window.AppState;
+  return `<div class="${cls}" role="tablist" aria-label="${escAttr(label)}">${tabs
     .map(
-      ([id, label]) =>
-        `<button class="viewnav-tab" type="button" role="tab" aria-selected="${
-          window.AppState.section === id
-        }" data-section="${id}">${escHtml(label)}</button>`,
+      ([id, text]) =>
+        `<button class="viewnav-tab" type="button" role="tab" aria-selected="${section === id}" data-section="${id}">${escHtml(text)}</button>`,
     )
     .join("")}</div>`;
+}
+
+function renderTabs() {
+  return tabList("view-tabs", "Secciones", [
+    ["CICLO", "Depuración"],
+    ["RESPALDOS", "Respaldos"],
+  ]);
+}
+
+/* Encabezado de "Depuración", con la eliminación inmediata. */
+function renderDepuracionHead() {
+  return `${renderContextHeader()}
+    ${renderTabs()}
+    <section class="state-block" id="purge-job" aria-label="Eliminación inmediata" aria-live="polite">${renderPurgeJob()}</section>`;
 }
 
 function slipOpen(title, ref) {
   return `<article class="slip"><header class="slip-head"><h2 class="slip-title">${escHtml(title)}</h2><p class="slip-ref">${escHtml(ref)}</p></header>`;
 }
-function slipClose(left, right) {
-  return `<footer class="slip-foot"><span>${escHtml(left)}</span><span>${escHtml(right)}</span></footer></article>`;
+function slipClose(text) {
+  return `<footer class="slip-foot">${escHtml(text)}</footer></article>`;
 }
 function emptyBlock(word, text) {
   return `<div class="state-block"><p class="state-word">${escHtml(word)}</p><p class="state-sub">${escHtml(text)}</p></div>`;
@@ -460,12 +494,17 @@ function renderMain() {
   if (app.isLoading) {
     host.innerHTML = `${slipOpen("Consulta en curso", "S3")}
       <div class="skeleton is-tall"></div><div class="skeleton"></div><div class="skeleton is-short"></div>
-      ${slipClose("Consulta del ciclo y del pool de S3", "…")}`;
+      ${slipClose("Consulta del ciclo y del pool de S3")}`;
     return;
   }
-  if (app.section === "CONSERVADOS") host.innerHTML = renderConservados();
-  else if (app.section === "RESPALDOS") host.innerHTML = renderRespaldos();
+  // Al volver a dibujar la misma sección, cada tabla conserva su desplazamiento.
+  const scrolls = host.dataset.shown === app.section ? $$(".table-wrap", host).map((n) => n.scrollTop) : [];
+  if (app.section === "RESPALDOS") host.innerHTML = renderRespaldos();
   else host.innerHTML = renderCiclo();
+  host.dataset.shown = app.section;
+  $$(".table-wrap", host).forEach((n, i) => {
+    if (scrolls[i]) n.scrollTop = scrolls[i];
+  });
 }
 
 function groupByProject(items) {
@@ -478,15 +517,18 @@ function groupByProject(items) {
   return groups;
 }
 
-function actionBtn(b) {
+const NEXT_CYCLE_NOTE = "En el siguiente ciclo de depuración";
+
+/* Liberado durante un ciclo en curso: no se elimina en él, sino en el siguiente. */
+function cycleNote(b) {
+  if (b.razon === "ultima_version") return "Versión más reciente";
+  return b.pospuesto && !b.conservado ? NEXT_CYCLE_NOTE : "";
+}
+
+function actionBtn(b, action = b.conservado ? "release" : "conserve") {
   const disabled = window.AppState.canEdit && !window.AppState.busy ? "" : " disabled";
-  if (b.conservado) {
-    return `<button class="status-toggle-btn conservado" type="button" data-action="release" data-id="${escAttr(b.id)}"${disabled} aria-label="Liberar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✔</span><span>Conservar</span></button>`;
-  }
-  if (b.pospuesto) {
-    return `<button class="status-toggle-btn conservado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} title="Liberado durante este ciclo: no se elimina ahora, pasa al siguiente aviso" aria-label="Conservar ${escAttr(b.bundle_name)}, liberado para el siguiente aviso"><span class="icon" aria-hidden="true">✔</span><span>Siguiente aviso</span></button>`;
-  }
-  return `<button class="status-toggle-btn descartado" type="button" data-action="conserve" data-id="${escAttr(b.id)}"${disabled} aria-label="Conservar ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">✖</span><span>Se eliminará</span></button>`;
+  const label = b.conservado ? "Conservar" : "Se eliminará";
+  return `<button class="status-toggle-btn ${b.conservado ? "conservado" : "descartado"}" type="button" data-action="${action}" data-id="${escAttr(b.id)}"${disabled} aria-label="${label}: ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">${b.conservado ? "✔" : "✖"}</span><span>${label}</span></button>`;
 }
 
 /* Qué pasa si se elimina un bundle. Solo informa: la depuración no lo usa. */
@@ -513,7 +555,7 @@ function remainingVersions(b) {
     .filter((v) => v.id !== b.id && !leaving.has(v.id))
     .map((v) => {
       const row = marked.get(v.id);
-      const motivo = row?.conservado ? "Conservado" : row?.pospuesto ? "Siguiente aviso" : v.motivo;
+      const motivo = row?.conservado ? "Conservado" : row?.pospuesto ? "Siguiente ciclo" : v.motivo;
       return { ...v, motivo };
     });
 }
@@ -565,11 +607,11 @@ function openBundleInfo(id, opener) {
   const info = window.AppState.projects[b.proyecto];
   const exists = info.existe === null ? "No se evalúa en este servidor" : info.existe ? "Sí" : "No aparece";
   const estado = window.AppState.latestToDelete.has(b.id)
-    ? "Última versión: se eliminará únicamente mediante «Eliminación inmediata»"
+    ? "Versión más reciente: se eliminará únicamente mediante «Eliminación inmediata»"
     : b.conservado
     ? "Conservado: no se eliminará"
     : b.pospuesto
-      ? "Pasa al siguiente aviso"
+      ? "Pasa al siguiente ciclo de depuración"
       : "Se eliminará si no se marca como Conservar";
   const facts = [
     ["Proyecto", b.proyecto],
@@ -637,7 +679,7 @@ function renderCycleBanner() {
   }
   return `<div class="state-block cycle-banner">
     <p class="state-word">Sin ciclo en curso</p>
-    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Vista previa de los bundles que se incluirían en ese aviso; pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}
+    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Estos bundles se incluirían en ese ciclo; pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}
   </div>`;
 }
 
@@ -666,12 +708,17 @@ function projectsLeftEmpty() {
 /* La última versión se conserva salvo que el usuario la elija para "Eliminación inmediata". */
 function keptAction(b) {
   const app = window.AppState;
-  if (b.razon !== "ultima_version" || b.conservado) {
+  // Si además está conservada, su botón está en "Versiones conservadas".
+  if (b.razon === "ultima_version" && b.conservado) {
+    return `<span class="kept-badge"><span aria-hidden="true">✔</span> Conservada</span>`;
+  }
+  if (b.razon !== "ultima_version") {
     return `<span class="kept-badge"><span aria-hidden="true">✔</span> ${escHtml(b.motivo)}${b.conservado ? " · Conservada" : ""}</span>`;
   }
   const off = app.purgeBlockReason || app.busy || app.purgeJob.active ? " disabled" : "";
   const chosen = app.latestToDelete.has(b.id);
-  return `<button class="status-toggle-btn ${chosen ? "descartado" : "conservado"}" type="button" data-latest="${escAttr(b.id)}" aria-pressed="${chosen}"${off} aria-label="Eliminar también la última versión, ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">${chosen ? "✖" : "✔"}</span><span>${chosen ? "Se eliminará" : "Última versión"}</span></button>`;
+  const label = chosen ? "Se eliminará" : "Conservar";
+  return `<button class="status-toggle-btn ${chosen ? "descartado" : "conservado"}" type="button" data-latest="${escAttr(b.id)}"${off} aria-label="${label}: ${escAttr(b.bundle_name)}, versión más reciente"><span class="icon" aria-hidden="true">${chosen ? "✖" : "✔"}</span><span>${label}</span></button>`;
 }
 
 function renderPurgeJob() {
@@ -679,92 +726,119 @@ function renderPurgeJob() {
   const n = bundlesToDelete().length;
   const reason = app.purgeBlockReason;
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
-  const text =
-    "Elimina de S3, de forma inmediata, los bundles marcados como «Se eliminará». Al finalizar se envía un correo con el resultado. Esta acción es irreversible.";
-  return `<div class="backup-head"><div><h3 class="field-label">Eliminación inmediata</h3><p class="state-sub">${text}</p></div>
+  return `<div class="backup-head"><p class="state-sub">Eliminación inmediata de los respaldos en S3 marcados como <strong>Se eliminará</strong>, sin esperar al próximo ciclo de depuración. Esta acción es irreversible.</p>
     <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `Eliminar (${n})`}</button></div>
-    <p class="state-sub">Para incluir la última versión de un proyecto, se debe seleccionar <strong>Última versión</strong> en el renglón correspondiente. La selección no se conserva: la depuración automática nunca elimina la última versión.</p>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
+}
+
+/* Dentro de cada proyecto, la más reciente primero (mismo criterio que retention.py). */
+function byProjectNewest(a, b) {
+  return (
+    String(a.proyecto).localeCompare(String(b.proyecto)) ||
+    String(b.fecha).localeCompare(String(a.fecha)) ||
+    String(b.bundle_name).localeCompare(String(a.bundle_name))
+  );
+}
+
+function existsInS3(b) {
+  return (window.AppState.projects[b.proyecto]?.versiones || []).some((v) => v.id === b.id);
+}
+
+/* Reparte las versiones entre las dos partes de la tabla. Cada una tiene un solo
+   botón: lo conservado va a "Versiones conservadas" y lo demás a "Acción". La
+   última versión siempre se ve a la izquierda, aunque esté conservada. */
+function cycleRows() {
+  const app = window.AppState;
+  const conservedIds = new Set(app.conserved.map((b) => b.id));
+  const left = [...app.bundles.filter((b) => !(b.conservado && conservedIds.has(b.id))), ...keptVersions()];
+  const leftIds = new Set(left.map((b) => b.id));
+  // Un liberado que no aparece a la izquierda (p. ej. uno reciente) sigue en su columna.
+  const right = [...app.conserved, ...[...app.released.values()].filter((b) => !leftIds.has(b.id))];
+  return { left: left.sort(byProjectNewest), right: right.sort(byProjectNewest) };
+}
+
+/* Botón y nota de una versión en la columna "Versiones conservadas". */
+function conservedAction(b) {
+  const app = window.AppState;
+  const kept = { ...b, conservado: true };
+  const exists = existsInS3(b);
+  if (!app.released.has(b.id)) return { button: actionBtn(kept), note: exists ? "" : "Ya no existe en S3" };
+  if (!exists) return { button: "", note: "Liberada · ya no existe en S3" };
+  const other = app.recent.find((x) => x.id === b.id);
+  if (!other) return { button: actionBtn(b), note: app.mode === "pending" ? NEXT_CYCLE_NOTE : "" };
+  const note = other.razon === "reciente" ? "Liberada · aún no cumple la antigüedad mínima" : other.motivo;
+  return { button: actionBtn(kept, "conserve"), note };
+}
+
+function renderConservedCell(versions, rowspan) {
+  const entries = versions
+    .map((b) => {
+      const { button, note } = conservedAction(b);
+      const tip = `Fecha del bundle: ${fmtText(b.fecha)}\nFecha de marca: ${fmtText(b.fecha_marca)}\n${b.s3_path || ""}`;
+      return `<li title="${escAttr(tip)}"><div class="conserved-info"><span>${escHtml(fmtText(b.bundle_name))}</span><span class="conserved-by">Marcado por ${escHtml(fmtText(b.por))}</span>${note ? `<span class="latest-note">${escHtml(note)}</span>` : ""}</div>${button}</li>`;
+    })
+    .join("");
+  return `<td class="conserved-cell" rowspan="${rowspan}">${entries ? `<ul class="conserved-list">${entries}</ul>` : "—"}</td>`;
+}
+
+/* Liberadas en esta sesión que el check global puede volver a conservar. */
+function releasedToRestore() {
+  return [...window.AppState.released.values()].filter(existsInS3);
+}
+
+function selectAllCheck(scope, label, checked, disabled) {
+  return `<label class="select-all"><input type="checkbox" class="select-all-check" data-scope="${scope}"${checked ? " checked" : ""}${disabled ? " disabled" : ""} aria-label="${label}" title="${label}"><span class="visually-hidden">${label}</span></label>`;
 }
 
 function renderCiclo() {
   const app = window.AppState;
   const items = app.bundles || [];
-  const kept = keptVersions();
+  const { left, right } = cycleRows();
+  const leftGroups = groupByProject(left);
+  const rightGroups = groupByProject(right);
+  const projects = [...new Set([...leftGroups.keys(), ...rightGroups.keys()])].sort((a, b) => a.localeCompare(b));
   let rows = "";
   if (items.length === 0) {
-    rows = `<tr><td colspan="5">${escHtml(
+    rows = `<tr><td colspan="6">${escHtml(
       app.mode === "pending"
-        ? "La lista congelada está vacía."
+        ? "No hay bundles en el ciclo en curso."
         : "No hay bundles que cumplan la regla de retención en este momento.",
     )}</td></tr>`;
   }
-  if (items.length + kept.length > 0) {
-    const all = [...items, ...kept].sort(
-      // Dentro de cada proyecto, la más reciente primero (mismo criterio que retention.py).
-      (a, b) =>
-        String(a.proyecto).localeCompare(String(b.proyecto)) ||
-        String(b.fecha).localeCompare(String(a.fecha)) ||
-        String(b.bundle_name).localeCompare(String(a.bundle_name)),
-    );
-    const keptIds = new Set(kept.map((b) => b.id));
-    rows += [...groupByProject(all).entries()]
-      .map(([proyecto, versions]) =>
-        versions
-          .map((b, idx) => {
-            const cell =
-              idx === 0
-                ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}</td>`
-                : "";
-            const isKept = keptIds.has(b.id);
-            const green = isKept && !app.latestToDelete.has(b.id);
-            const cls = [idx === 0 ? "project-start" : "", green ? "is-kept" : ""].join(" ").trim();
-            const action = isKept ? keptAction(b) : actionBtn(b);
-            return `<tr class="${cls}">${cell}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${action}</td></tr>`;
-          })
-          .join(""),
-      )
-      .join("");
-  }
+  const keptIds = new Set(keptVersions().map((b) => b.id));
+  rows += projects
+    .map((proyecto) => {
+      const versions = leftGroups.get(proyecto) || [];
+      const span = Math.max(1, versions.length);
+      const projectCell = `<td class="project-cell" rowspan="${span}">${escHtml(proyecto)}</td>`;
+      const conservedCell = renderConservedCell(rightGroups.get(proyecto) || [], span);
+      if (!versions.length) return `<tr class="project-start">${projectCell}<td>—</td><td>—</td><td class="cell-size">—</td><td>—</td>${conservedCell}</tr>`;
+      return versions
+        .map((b, idx) => {
+          const isKept = keptIds.has(b.id);
+          const green = isKept && !app.latestToDelete.has(b.id);
+          const cls = [idx === 0 ? "project-start" : "", green ? "is-kept" : ""].join(" ").trim();
+          const action = isKept ? keptAction(b) : actionBtn(b);
+          return `<tr class="${cls}">${idx === 0 ? projectCell : ""}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div>${cycleNote(b) ? `<span class="latest-note">${cycleNote(b)}</span>` : ""}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${action}</td>${idx === 0 ? conservedCell : ""}</tr>`;
+        })
+        .join("");
+    })
+    .join("");
+  const locked = !app.canEdit || app.busy;
   const allConserved = items.length > 0 && items.every((b) => b.conservado);
-  const disabled = items.length === 0 || !app.canEdit ? " disabled" : "";
-  const title = app.mode === "pending" ? "Lista congelada del ciclo" : "Vista previa del próximo aviso";
+  const restorable = releasedToRestore().length;
+  const title = app.mode === "pending" ? "Ciclo de depuración en curso" : "Vista previa del próximo ciclo de depuración";
   const toDelete = bundlesToDelete().length;
+  const candidates = items.filter((b) => !b.conservado).length;
   return `${slipOpen(title, "ciclo")}
-    ${renderContextHeader()}
-    ${renderTabs()}
+    ${renderDepuracionHead()}
     ${renderCycleBanner()}
-    <section class="state-block" id="purge-job" aria-live="polite">${renderPurgeJob()}</section>
-    <div class="table-wrap"><table class="table" aria-label="${escAttr(title)}">
-      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col" class="status-col-head"><label class="select-all"><input type="checkbox" class="select-all-check"${allConserved ? " checked" : ""}${disabled} aria-label="Conservar todos" title="Conservar todos"><span class="visually-hidden">Conservar todos</span></label><span class="status-col-label">Acción</span></th></tr></thead>
+    <div class="table-wrap list-scroll"><table class="table cycle-table" aria-label="${escAttr(title)}">
+      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col" class="status-col-head">${selectAllCheck("cycle", "Conservar todos", allConserved, locked || !items.length)}<span class="status-col-label">Acción</span></th><th scope="col">${selectAllCheck("conserved", "Mantener todas las versiones conservadas", app.conserved.length > 0 && !restorable, locked || !(app.conserved.length + restorable))}<span class="status-col-label">Versiones conservadas (${app.conserved.length})</span></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
-    ${slipClose(`${items.length} candidatos · ${toDelete} se eliminarán · en verde, lo que no se elimina`, "BN-01")}`;
-}
-
-function renderConservados() {
-  const app = window.AppState;
-  const items = app.conserved || [];
-  const disabled = app.canEdit && !app.busy ? "" : " disabled";
-  const rows =
-    items.length === 0
-      ? `<tr><td colspan="6">No hay bundles conservados.</td></tr>`
-      : items
-          .map(
-            (b) =>
-              `<tr><td class="project-cell">${escHtml(fmtText(b.proyecto))}</td><td title="${escAttr(b.s3_path)}">${escHtml(fmtText(b.bundle_name))}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td>${escHtml(fmtText(b.por))}<br><span class="cell-date">${escHtml(fmtText(b.fecha_marca))}</span></td><td>${escHtml(fmtText(b.motivo))}</td><td><button class="btn btn-secondary" type="button" data-action="release" data-id="${escAttr(b.id)}"${disabled}>Liberar</button></td></tr>`,
-          )
-          .join("");
-  return `${slipOpen("Bundles conservados", "conservados")}
-    ${renderContextHeader()}
-    ${renderTabs()}
-    <div class="state-block"><p class="state-sub">Los bundles conservados no se eliminan en ningún ciclo. Al <strong>Liberar</strong> uno, queda sujeto nuevamente a la regla de retención y se elimina en el <strong>siguiente</strong> aviso si la cumple (nunca en el ciclo en curso).</p></div>
-    <div class="table-wrap"><table class="table" aria-label="Conservados">
-      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Marcado por</th><th scope="col">Motivo</th><th scope="col">Acción</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table></div>
-    ${slipClose(`${items.length} bundles conservados`, "BN-02")}`;
+    ${slipClose(`${plural(candidates, "candidato", "candidatos")} · ${toDelete} se ${toDelete === 1 ? "eliminará" : "eliminarán"} · ${plural(app.conserved.length, "conservado", "conservados")} · en verde, lo que no se elimina`)}`;
 }
 
 function kv(label, value) {
@@ -792,7 +866,7 @@ function renderBackupJob() {
         <p class="state-sub backup-progress-text">${done} de ${total} proyectos · respaldando ${escHtml(fmtText(p.proyecto))} · errores: ${Number(p.stats?.errores) || 0}</p>`
       : `<p class="state-sub">Respaldo solicitado; iniciando…</p>`;
   return `<h3 class="field-label">Respaldo bajo demanda</h3>
-    <p class="state-sub">Exporta a S3 los bundles de todos los proyectos del servidor ${escHtml(app.server.nickname || "—")}. No incluye datos, conexiones, code envs ni plugins.</p>
+    <p class="state-sub">Exporta a S3 los bundles de todos los proyectos del servidor ${escHtml(serverName())}. No incluye datos, conexiones, code envs ni plugins.</p>
     <div class="btn-row"><button class="btn btn-highlight" type="button" id="btn-backup"${reason || job.active ? " disabled" : ""}>${
       job.active ? "Respaldo en curso…" : "Ejecutar respaldo"
     }</button></div>
@@ -880,15 +954,7 @@ function renderBackupRuns(runs) {
 function renderRespaldos() {
   const app = window.AppState;
   const b = app.backups || {};
-  const lr = (app.cycle || {}).last_result || {};
-  const s = app.settings || {};
-  const cycleBlock = lr.ciclo
-    ? `<div class="amount-foot">${kv("Ciclo", lr.ciclo)}${kv("Fecha", lr.fecha)}${kv("Eliminados", lr.eliminados ?? 0)}${kv(
-        "Conservados",
-        lr.conservados ?? 0,
-      )}${kv("Pospuestos", lr.pospuestos ?? 0)}${kv("Errores", lr.errores ?? 0)}</div>`
-    : emptyBlock("Sin depuraciones registradas", "No se ha completado ningún ciclo.");
-  return `${slipOpen("Respaldos y reportes", "operación")}
+  return `${slipOpen("Respaldos", "operación")}
     ${renderContextHeader()}
     ${renderTabs()}
     <section class="state-block" id="backup-job" aria-live="polite">${renderBackupJob()}</section>
@@ -897,14 +963,26 @@ function renderRespaldos() {
     <section class="state-block"><div class="backup-head"><h3 class="field-label">Último respaldo por proyecto (${(b.projects || []).length})</h3>
       <button class="btn btn-secondary" type="button" id="btn-backup-sort">${app.backupSort === "age" ? "Ordenar por proyecto" : "Ordenar por antigüedad"}</button></div>${renderBackupProjects(b.projects || [])}</section>
     <section class="state-block"><h3 class="field-label">Historial de ejecuciones (últimas 30)</h3>${renderBackupRuns(b.runs || [])}</section>
-    <section class="state-block"><h3 class="field-label">Última depuración</h3>${cycleBlock}</section>
-    <section class="state-block"><h3 class="field-label">Configuración vigente</h3>
-      <div class="amount-foot">${kv("Retención", `${s.retencion_dias} días`)}${kv("Ciclo", cycleDescription(s))}${kv(
-        "Ventana",
-        `${s.ventana_dias_habiles} día(s) hábil(es)`,
-      )}${kv("Próximo aviso", s.proximo_aviso)}</div>
-    </section>
-    ${slipClose("Los respaldos y la depuración los ejecutan los scenarios RESPALDO y AVISO_DEPURACION", "BN-03")}`;
+    </article>`;
+}
+
+function renderLastPurge() {
+  const lr = (window.AppState.cycle || {}).last_result || {};
+  return lr.ciclo
+    ? `<div class="amount-foot">${kv("Ciclo", lr.ciclo)}${kv("Fecha", lr.fecha)}${kv("Eliminados", lr.eliminados ?? 0)}${kv(
+        "Conservados",
+        lr.conservados ?? 0,
+      )}${kv("Pospuestos", lr.pospuestos ?? 0)}${kv("Errores", lr.errores ?? 0)}</div>`
+    : emptyBlock("Sin depuraciones registradas", "No se ha completado ningún ciclo.");
+}
+
+function renderCycleConfig() {
+  const s = window.AppState.settings || {};
+  if (!s.retencion_dias) return emptyBlock("Sin datos", "La configuración no está disponible.");
+  return `<div class="amount-foot">${kv("Retención", plural(s.retencion_dias, "día", "días"))}${kv("Ciclo", cycleDescription(s))}${kv(
+    "Ventana",
+    plural(s.ventana_dias_habiles, "día hábil", "días hábiles"),
+  )}${kv("Próximo aviso", s.proximo_aviso)}</div>`;
 }
 
 function renderSummary() {
@@ -927,8 +1005,11 @@ function renderSummary() {
         : `Ciclo ${app.cycle.cycle_id || ""} · depuración el ${app.deadline} 09:00`
       : `Sin ciclo en curso · próximo aviso ${app.settings?.proximo_aviso || "—"}`,
   );
-  const sizeNote = $("#size-note");
-  if (sizeNote) sizeNote.hidden = !app.sizesApprox;
+  for (const note of $$(".size-note")) note.hidden = !app.sizesApprox;
+  const lastPurge = $("#last-purge");
+  if (lastPurge) lastPurge.innerHTML = renderLastPurge();
+  const config = $("#cycle-config");
+  if (config) config.innerHTML = renderCycleConfig();
   set("stat-criterio", app.scanTs ? `Escaneo de S3: ${app.scanTs}` : "");
   const guard = $("#authorize-guard");
   if (guard) {
@@ -954,7 +1035,7 @@ function renderRecentSection() {
   const contextEl = $("#recent-context");
   const sortBtn = $("#recent-sort-btn");
   if (contextEl) {
-    contextEl.textContent = `Servidor: ${app.server.nickname || "—"}${app.scanTs ? ` · Escaneo S3: ${app.scanTs}` : ""}`;
+    contextEl.textContent = `Servidor: ${serverName()}${app.scanTs ? ` · Escaneo S3: ${app.scanTs}` : ""}`;
   }
   if (sortBtn) {
     sortBtn.textContent = app.recentSort === "proximity" ? "Ordenar por proyecto" : "Ordenar por proximidad";
@@ -998,7 +1079,7 @@ function renderRecentSection() {
     )
     .join("");
   contentEl.innerHTML = `<div class="table-wrap"><table class="table" aria-label="Bundles recientes">
-    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col">Días para entrar a la regla</th></tr></thead>
+    <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col">Días para entrar al ciclo</th></tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }
 
@@ -1007,29 +1088,31 @@ function renderRecentSection() {
    ===================================================================== */
 function setBusy(busy) {
   window.AppState.busy = busy;
-  for (const id of ["btn-global", "btn-last-report", "btn-refresh"]) {
+  for (const id of ["btn-global", "btn-last-report"]) {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = busy;
   }
 }
 
-async function changeConserved(action, ids) {
+/* `bulk`: viene del check global de "Versiones conservadas". */
+async function changeConserved(action, ids, bulk = false) {
   const app = window.AppState;
   if (app.busy || !ids.length) return;
   if (!app.canEdit) {
     showError(app.server.block_reason || "Este servidor es solo de consulta.");
     return;
   }
-  if (action === "release") {
+  // Liberar uno es reversible y no se confirma; solo al desmarcar "Conservar todos".
+  if (action === "release" && ids.length > 1) {
     const ok = await window.confirmAction({
-      title: "Liberar bundle",
-      message:
-        ids.length === 1
-          ? "El bundle dejará de estar protegido y se eliminará en el siguiente aviso si cumple la regla de retención."
-          : `${ids.length} bundles dejarán de estar protegidos y se eliminarán en el siguiente aviso si cumplen la regla de retención.`,
+      title: "Liberar bundles",
+      message: `${ids.length} bundles dejarán de estar protegidos y podrán eliminarse en el siguiente ciclo de depuración.`,
       confirmLabel: "Liberar",
     });
-    if (!ok) return;
+    if (!ok) {
+      renderMain(); // regresa la casilla a su estado anterior
+      return;
+    }
   }
   hideError();
   try {
@@ -1037,6 +1120,17 @@ async function changeConserved(action, ids) {
     await postJson(action === "release" ? API.release : API.conserve, { ids });
     app.changes += 1;
     const set = new Set(ids);
+    if (action === "release") {
+      for (const b of app.conserved) if (set.has(b.id)) app.released.set(b.id, b);
+    }
+    for (const b of app.recent) if (set.has(b.id)) b.conservado = action === "conserve";
+    // Al liberar la versión más reciente queda elegida: solo así puede eliminarse.
+    // Con el check global no: un clic elegiría la de muchos proyectos.
+    if (action === "release" && !bulk && !app.purgeBlockReason) {
+      for (const b of app.recent) if (set.has(b.id) && b.razon === "ultima_version") app.latestToDelete.add(b.id);
+    }
+    // Una versión conservada no puede seguir elegida para "Eliminación inmediata".
+    if (action === "conserve") for (const id of ids) app.latestToDelete.delete(id);
     for (const b of app.bundles) {
       if (!set.has(b.id)) continue;
       b.conservado = action === "conserve";
@@ -1045,10 +1139,18 @@ async function changeConserved(action, ids) {
     if (action === "release") app.conserved = app.conserved.filter((b) => !set.has(b.id));
     app.conservedCount = Math.max(0, app.conservedCount + (action === "conserve" ? ids.length : -ids.length));
     $("#action-result").textContent =
-      action === "conserve" ? `${ids.length} bundle(s) marcados como Conservar.` : `${ids.length} bundle(s) liberados.`;
-    if (action === "release" || app.section === "CONSERVADOS") {
-      const status = await getJson(API.status).catch(() => null);
-      if (status) app.conservedCount = status.conserved_count || 0;
+      action === "conserve" ? `${plural(ids.length, "bundle marcado", "bundles marcados")} como Conservar.` : `${plural(ids.length, "bundle liberado", "bundles liberados")}.`;
+    try {
+      const listed = new Set(app.bundles.map((b) => b.id));
+      const known = new Set(app.recent.filter((b) => b.razon !== "conservado").map((b) => b.id));
+      if (action === "release" && ids.some((id) => !listed.has(id) && !known.has(id))) {
+        await app.reclassify();
+      } else if (action === "release") {
+        app.conservedCount = (await getJson(API.status)).conserved_count || 0;
+      }
+      if (action === "conserve") await app.loadConserved();
+    } catch (error) {
+      showError(`El cambio se guardó, pero no fue posible actualizar la lista: ${error.message || error}`, true);
     }
   } catch (error) {
     showError(`No fue posible guardar el cambio: ${error.message || error}`);
@@ -1156,7 +1258,7 @@ async function startBackup() {
   if (app.backupJob.active || app.backups.block_reason) return;
   const ok = await window.confirmAction({
     title: "Ejecutar respaldo",
-    message: `Se exportarán a S3 los bundles de todos los proyectos del servidor ${app.server.nickname}. El proceso puede tardar varios minutos; no es necesario mantener esta página abierta.`,
+    message: `Se exportarán a S3 los bundles de todos los proyectos del servidor ${serverName()}. El proceso puede tardar varios minutos; no es necesario mantener esta página abierta.`,
     confirmLabel: "Respaldar",
   });
   if (!ok || app.backupJob.active) return;
@@ -1314,8 +1416,7 @@ function syncHash() {
 
 function applyHash() {
   const h = (location.hash || "").toLowerCase();
-  if (h.includes("conservados")) window.AppState.section = "CONSERVADOS";
-  else if (h.includes("respaldos")) window.AppState.section = "RESPALDOS";
+  if (h.includes("respaldos")) window.AppState.section = "RESPALDOS";
   else window.AppState.section = "CICLO";
 }
 
@@ -1346,7 +1447,7 @@ document.addEventListener("click", (e) => {
     if (!chosen.delete(id)) chosen.add(id);
     renderMain();
     renderSummary();
-    $(`[data-latest="${CSS.escape(id)}"]`)?.focus();
+    $(`[data-latest="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
     return;
   }
   const info = e.target?.closest?.("[data-info]");
@@ -1364,6 +1465,11 @@ document.addEventListener("change", (e) => {
   if (!e.target?.classList?.contains("select-all-check")) return;
   const app = window.AppState;
   const conserve = e.target.checked;
+  if (e.target.dataset.scope === "conserved") {
+    const list = conserve ? releasedToRestore() : app.conserved;
+    changeConserved(conserve ? "conserve" : "release", list.map((b) => b.id), true);
+    return;
+  }
   const ids = app.bundles.filter((b) => Boolean(b.conservado) !== conserve).map((b) => b.id);
   changeConserved(conserve ? "conserve" : "release", ids);
 });
@@ -1376,7 +1482,6 @@ document.addEventListener("DOMContentLoaded", () => {
     hideError();
     window.AppState.loadAll({ refresh: true });
   });
-  $("#btn-refresh")?.addEventListener("click", () => window.AppState.loadAll({ refresh: true }));
   $("#recent-sort-btn")?.addEventListener("click", () => {
     const app = window.AppState;
     app.recentSort = app.recentSort === "proximity" ? "project" : "proximity";

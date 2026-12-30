@@ -381,7 +381,9 @@ def api_backups():
     revision = _revision(state)
     try:
         records, scan_ts, _ = _records(folder, server["scope"], force, revision)
-        runs = state.runs()
+        # El registro guarda el nickname; en pantalla se muestra el nombre del servidor.
+        names = {i["nickname"]: ident for ident, i in settings.servers.items()}
+        runs = [dict(r, servidor=names.get(r.get("servidor"), r.get("servidor"))) for r in state.runs()]
     except Exception as e:
         return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
 

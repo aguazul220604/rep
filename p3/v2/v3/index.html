@@ -25,11 +25,12 @@
     <div class="topband">
       <div class="topbar">
         <div class="topbar-inner">
-          <span class="topbar-clock" id="topbar-clock">—</span>
-          <nav class="topbar-links" aria-label="Utilidades">
-            <span id="stat-periodo-top">Fecha</span>
-            <span id="stat-criterio-top">&gt; meses</span>
-          </nav>
+          <div class="topbar-links" id="server-context"></div>
+          <div class="topbar-links">
+            <span id="stat-criterio-top">Retención: —</span>
+            <span id="stat-periodo-top">Próximo aviso: —</span>
+            <span class="topbar-clock" id="topbar-clock">—</span>
+          </div>
         </div>
       </div>
       <header class="masthead">
@@ -1438,6 +1439,10 @@
           </div>
         </div>
       </header>
+      <nav class="viewnav" aria-label="Secciones">
+        <button class="viewnav-tab" type="button" data-section="CICLO">Depuración</button>
+        <button class="viewnav-tab" type="button" data-section="RESPALDOS">Respaldos</button>
+      </nav>
     </div>
 
     <main class="page">
@@ -1459,7 +1464,6 @@
         <details class="recent-details guide-details">
           <summary class="recent-summary">
             <span class="slip-title" id="guide-title" role="heading" aria-level="2">Guía de uso</span>
-            <span class="slip-ref">Funcionamiento</span>
           </summary>
           <div class="recent-body">
             <div class="guide-grid">
@@ -1471,27 +1475,46 @@
                 </p>
               </section>
               <section class="state-block">
-                <h3 class="field-label">2 · Aviso</h3>
+                <h3 class="field-label">2 · Aviso y estado</h3>
                 <p class="state-sub">
                   <span id="guide-ciclo">Cada mes</span> se envía un correo con los
-                  bundles que se eliminarán. La última versión de cada proyecto se
-                  conserva.
+                  bundles que se eliminarán.
+                </p>
+                <p class="state-sub">
+                  En la tabla, la columna <strong>Estado</strong> indica qué pasará con cada
+                  versión: <strong>Se eliminará</strong>, <strong>Siguiente ciclo</strong>, <strong>Protegida</strong> o
+                  <strong>Conservada</strong>. El ciclo nunca elimina la versión más reciente
+                  de cada proyecto.
                 </p>
               </section>
               <section class="state-block">
-                <h3 class="field-label">3 · Conservar</h3>
+                <h3 class="field-label">3 · Conservar y liberar</h3>
                 <p class="state-sub">
-                  Durante la ventana (<span id="guide-ventana">1 día hábil</span>),
-                  marcar como <strong>Conservar</strong> los bundles que deban
-                  preservarse. Quedan protegidos hasta que se liberen.
+                  <strong>Conservar</strong> protege una versión y la pasa a
+                  <strong>Versiones conservadas</strong>. Con un ciclo en curso, debe hacerse
+                  antes de que venza la ventana (<span id="guide-ventana">1 día hábil</span>).
+                </p>
+                <p class="state-sub">
+                  <strong>Liberar</strong> quita esa protección; si la versión está en el ciclo
+                  en curso, pasa al siguiente.
+                </p>
+                <p class="state-sub">
+                  <strong>Conservar todos</strong> y <strong>Liberar todas</strong> aplican el cambio en
+                  bloque, con confirmación.
                 </p>
               </section>
               <section class="state-block">
-                <h3 class="field-label">4 · Depuración automática</h3>
+                <h3 class="field-label">4 · Depuración</h3>
                 <p class="state-sub">
-                  Al vencer la ventana, el scenario AVISO_DEPURACION elimina los
-                  bundles con estado <strong>Se eliminará</strong> y genera un
+                  <strong>Automática:</strong> Al vencer la ventana, el scenario AVISO_DEPURACION
+                  elimina los bundles con estado <strong>Se eliminará</strong> y genera un
                   reporte, aunque no se realice ninguna acción.
+                </p>
+                <p class="state-sub">
+                  <strong>Inmediata:</strong> Sin ciclo en curso, los usuarios autorizados pueden
+                  eliminarlos con el botón <strong>Eliminar</strong>. Para incluir la versión más
+                  reciente de un proyecto, primero se elige con
+                  <strong>Descartar</strong>.
                 </p>
               </section>
             </div>
@@ -1508,30 +1531,10 @@
         style="margin-top: var(--s8)"
       >
         <header class="slip-head">
-          <h2 class="slip-title" id="actions-title">Resumen del ciclo</h2>
-          <p class="slip-ref">auditoría</p>
+          <h2 class="slip-title" id="actions-title">Reportes y configuración</h2>
         </header>
-        <div class="slip-grid">
-          <div class="amount-box">
-            <span class="field-label">Bundles en la lista</span>
-            <p class="amount" aria-label="Bundles en la lista">
-              <span id="stat-total">—</span>
-            </p>
-            <div class="amount-foot">
-              <div class="date-box">
-                <span class="field-label">Se eliminarán</span>
-                <span id="stat-liberar">—</span>
-              </div>
-              <div class="date-box">
-                <span class="field-label">Conservados (total)</span>
-                <span id="stat-resultante">—</span>
-              </div>
-            </div>
-            <p class="amount-words" id="stat-periodo">—</p>
-            <p class="amount-words" id="stat-criterio"></p>
-          </div>
+        <div class="report-actions">
           <div>
-            <span class="field-label">Acciones</span>
             <div class="btn-row">
               <label class="visually-hidden" for="global-format"
                 >Formato de descarga</label
@@ -1614,7 +1617,7 @@
       class="masthead"
       style="
         padding-top: var(--s6);
-        border-top: 1px solid var(--rule);
+        border-top: 1px solid var(--panel-rule);
         margin-top: var(--s8);
       "
     >

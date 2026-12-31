@@ -10,8 +10,9 @@ Cambios respecto a s3.py:
     modelo guardado que ya se borró), se sube la exportación del proyecto con
     el mismo nombre {fecha}.zip, sin modificar el proyecto. Queda como aviso, no error.
   - Sin API key en el código. NEW lista y exporta los proyectos con la API key
-    guardada como secreto del usuario de Run as (LC_API_KEY_SECRET), o con los
-    permisos de ese usuario si la variable está vacía.
+    del secreto indicado en LC_API_KEY_SECRET; si esa variable está vacía, con
+    la de la variable de entorno DSS_API_KEY; y si tampoco existe, con los
+    permisos del usuario de Run as.
   - Un host fuera del mapa de servidores no hace nada.
 """
 import os
@@ -96,17 +97,30 @@ def _secret(name):
     return ""
 
 
-def _client(settings, server):
-    host, key = os.environ.get("DSS_HOST"), os.environ.get("DSS_API_KEY")
+def _env_api_key():
+    return os.environ.get("DSS_API_KEY", "").strip()
+
+
+def _auth_source(settings):
     if settings.api_key_secret:
-        host = settings.dss_url or "http://%s:11000" % server["hostname"]
+        return "API key"
+    return "API key de DSS_API_KEY" if _env_api_key() else "permisos del usuario de Run as"
+
+
+def _client(settings, server):
+    default_host = settings.dss_url or "http://%s:11000" % server["hostname"]
+    if settings.api_key_secret:
+        host = default_host
         key = _secret(settings.api_key_secret)
         if not key:
             # Seguir con los permisos del usuario respaldaría solo los proyectos
             # que él ve, sin marcar error.
             raise RuntimeError("El usuario de Run as no tiene el secreto '%s' (LC_API_KEY_SECRET); "
                                "no se respalda nada." % settings.api_key_secret)
-    if host and key:
+    else:
+        host = os.environ.get("DSS_HOST", "").strip() or default_host
+        key = _env_api_key()
+    if key:
         import dataikuapi
         client = dataikuapi.DSSClient(host, key)
         try:
@@ -164,7 +178,7 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
     existing = {_strip_dataiku(p) for p in folder.list_paths_in_partition() or []}
     projects = sorted((p for p in projects if p.get("projectKey")), key=lambda p: p["projectKey"])
     log("Proyectos visibles: %d (%s)" % (
-        len(projects), "API key" if settings.api_key_secret else "permisos del usuario de Run as"))
+        len(projects), _auth_source(settings)))
     for idx, info in enumerate(projects):
         pkey = info["projectKey"]
         if on_progress:

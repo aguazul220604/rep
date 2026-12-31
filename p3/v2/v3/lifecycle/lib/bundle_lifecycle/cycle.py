@@ -16,7 +16,9 @@ from . import calendar_rules as cal
 from . import inventory, retention
 from .state import StateReadError
 
-REPORT_COLUMNS = ["id", "s3_path", "proyecto", "bundle_name", "fecha", "size_mb", "resultado"]
+# fecha_creacion: la del bundle. fecha_depuracion: cuándo corrió la depuración.
+REPORT_COLUMNS = ["id", "s3_path", "proyecto", "bundle_name", "fecha_creacion", "fecha_depuracion",
+                  "size_mb", "resultado"]
 
 
 WEBAPP_NAME = "Backup S3 Management"
@@ -211,7 +213,7 @@ def _delete_items(folder, state, settings, items, cid, now):
     state.save_deleted(deleted)
 
     for item in items:
-        row = dict(item)
+        row = dict(item, fecha_creacion=item["fecha"], fecha_depuracion=stamp)
         rec = current.get(item["id"])
         if item["id"] in conserved:
             row["resultado"] = "Conservado"
@@ -220,6 +222,7 @@ def _delete_items(folder, state, settings, items, cid, now):
                 deleted.pop(item["id"], None)
         elif rec is None and (deleted.get(item["id"]) or {}).get("ciclo") == cid:
             row["resultado"] = "Eliminado"  # en una corrida anterior que se interrumpió
+            row["fecha_depuracion"] = deleted[item["id"]].get("fecha") or stamp
             stats["eliminados"] += 1
         elif item["id"] in released:
             row["resultado"] = "Liberado: pasa al siguiente aviso"

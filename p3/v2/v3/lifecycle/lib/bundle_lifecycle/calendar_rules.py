@@ -12,20 +12,21 @@ def now_local(tz_name):
         return datetime.now()
 
 
-def is_business_day(d, festivos):
-    return d.weekday() < 5 and d not in festivos
+def is_business_day(d):
+    """Lunes a viernes. Los festivos no se consideran."""
+    return d.weekday() < 5
 
 
-def next_business_day(d, festivos):
+def next_business_day(d):
     d = d + timedelta(days=1)
-    while not is_business_day(d, festivos):
+    while not is_business_day(d):
         d += timedelta(days=1)
     return d
 
 
-def add_business_days(d, n, festivos):
+def add_business_days(d, n):
     for _ in range(n):
-        d = next_business_day(d, festivos)
+        d = next_business_day(d)
     return d
 
 
@@ -34,16 +35,16 @@ def is_cycle_month(d, settings):
 
 
 def notice_date(year, month, settings):
-    """Día del aviso en un mes de ciclo. Si cae en festivo, se recorre al
-    siguiente día hábil."""
+    """Día del aviso en un mes de ciclo. Si cae en fin de semana, se recorre
+    al siguiente día hábil."""
     regla = settings.aviso_regla
     d = date(year, month, 1)
     if regla.startswith("primer_") and regla[len("primer_"):] in WEEKDAYS:
         target = WEEKDAYS[regla[len("primer_"):]]
         while d.weekday() != target:
             d += timedelta(days=1)
-    if not is_business_day(d, settings.festivos):
-        d = next_business_day(d, settings.festivos)
+    if not is_business_day(d):
+        d = next_business_day(d)
     return d
 
 
@@ -61,13 +62,14 @@ def notice_due(today, settings, last_cycle_id):
     return today >= notice_date(today.year, today.month, settings)
 
 
-def next_notice(today, settings):
-    """Fecha del próximo aviso, para mostrarla en la webapp."""
+def next_notice(today, settings, last_cycle_id=None):
+    """Fecha del próximo aviso, para mostrarla en la webapp. Omite el ciclo que
+    ya se hizo: puede cerrarse el mismo día del aviso."""
     y, m = today.year, today.month
     for _ in range(24):
         if is_cycle_month(date(y, m, 1), settings):
             d = notice_date(y, m, settings)
-            if d >= today:
+            if d >= today and cycle_id(d) != last_cycle_id:
                 return d
         m += 1
         if m > 12:

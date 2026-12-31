@@ -38,11 +38,12 @@ DEFAULTS = {
     "LC_CICLO_MESES": 3,
     "LC_CICLO_MES_INICIO": 1,            # 1 = ene/abr/jul/oct con ciclo de 3 meses
     "LC_AVISO_REGLA": "primer_martes",   # primer_dia_habil | primer_lunes ... primer_viernes
-    "LC_VENTANA_DIAS_HABILES": 1,
-    "LC_FESTIVOS": "",                   # "2027-01-01,2027-02-01,..."
+    "LC_VENTANA_DIAS_HABILES": 2,        # lunes a viernes; los festivos no se consideran
     "LC_TZ": "America/Mexico_City",
     "LC_LOCK_TTL_HORAS": 6,
     "LC_WEBAPP_URL": "",
+    "LC_API_KEY_SECRET": "",   # NOMBRE del secreto (no la key) con la API key que usa RESPALDO
+    "LC_DSS_URL": "",          # URL de DSS para esa API key; vacía: http://{hostname}:11000
     "LC_MIGRAR_HISTORICAL": "true",              # false: no hay nada que migrar de la webapp anterior
     "LC_SCENARIO_RESPALDO": "RESPALDO",          # id del scenario que lanza el botón
     "LC_GRUPOS_RESPALDO": "administrators",      # grupos DSS que pueden usarlo, separados por coma
@@ -72,10 +73,11 @@ class Settings(object):
         self.ciclo_mes_inicio = min(12, max(1, int(raw["LC_CICLO_MES_INICIO"])))
         self.aviso_regla = str(raw["LC_AVISO_REGLA"]).strip().lower()
         self.ventana_dias_habiles = max(1, int(raw["LC_VENTANA_DIAS_HABILES"]))
-        self.festivos = _parse_dates(raw["LC_FESTIVOS"])
         self.tz = str(raw["LC_TZ"])
         self.lock_ttl_horas = float(raw["LC_LOCK_TTL_HORAS"])
         self.webapp_url = str(raw["LC_WEBAPP_URL"])
+        self.api_key_secret = str(raw["LC_API_KEY_SECRET"]).strip()
+        self.dss_url = str(raw["LC_DSS_URL"]).strip()
         self.migrar_historical = str(raw["LC_MIGRAR_HISTORICAL"]).strip().lower() not in ("0", "false", "no")
         self.scenario_respaldo = str(raw["LC_SCENARIO_RESPALDO"]).strip()
         self.grupos_respaldo = {g.strip() for g in str(raw["LC_GRUPOS_RESPALDO"]).split(",") if g.strip()}
@@ -85,25 +87,6 @@ class Settings(object):
         if isinstance(servers, str) and servers.strip():
             servers = json.loads(servers)
         self.servers = servers if isinstance(servers, dict) and servers else DEFAULT_SERVERS
-
-
-def _parse_dates(value):
-    from datetime import date
-    if isinstance(value, (list, tuple)):
-        items = value
-    else:
-        items = [x for x in str(value or "").replace(";", ",").split(",")]
-    out = set()
-    for item in items:
-        item = str(item).strip()
-        if not item:
-            continue
-        try:
-            y, m, d = (int(p) for p in item[:10].split("-"))
-            out.add(date(y, m, d))
-        except ValueError:
-            continue
-    return out
 
 
 def current_hostname():

@@ -17,8 +17,10 @@ from . import inventory, retention
 from .state import StateReadError
 
 # fecha_creacion: la del bundle. fecha_depuracion: cuándo corrió la depuración.
+# ejecutado_por: usuario de DSS que oprimió "Eliminar", o AUTOMATIC.
 REPORT_COLUMNS = ["id", "s3_path", "proyecto", "bundle_name", "fecha_creacion", "fecha_depuracion",
-                  "size_mb", "resultado"]
+                  "size_mb", "ejecutado_por", "resultado"]
+AUTOMATIC = "Automática"
 
 
 WEBAPP_NAME = "Backup S3 Management"
@@ -126,7 +128,7 @@ def run(folder, state, settings, server, log=print, now=None):
     if cal.notice_due(today, settings, cycle.get("last_cycle_id")):
         return _notice(folder, state, settings, cycle, now, outcome, log)
 
-    nxt = cal.next_notice(today, settings)
+    nxt = cal.next_notice(today, settings, cycle.get("last_cycle_id"))
     if not cal.is_cycle_month(today, settings):
         reason = "este mes no es de ciclo (LC_CICLO_MESES=%d)" % settings.ciclo_meses
     elif cal.cycle_id(today) == cycle.get("last_cycle_id"):
@@ -172,7 +174,7 @@ def _notice(folder, state, settings, cycle, now, outcome, log, cid=None):
                 pass
         rec["size_mb"] = round(total / (1024.0 * 1024.0), 2)
 
-    deadline = cal.add_business_days(now.date(), settings.ventana_dias_habiles, settings.festivos)
+    deadline = cal.add_business_days(now.date(), settings.ventana_dias_habiles)
     items = [inventory.public(r) for r in candidates]
     cycle.update({
         "status": "pending", "cycle_id": cid,
@@ -194,8 +196,9 @@ def _notice(folder, state, settings, cycle, now, outcome, log, cid=None):
     return outcome
 
 
-def _delete_items(folder, state, settings, items, cid, now):
-    """Borra de S3 los bundles de `items` que nadie conservó ni liberó."""
+def _delete_items(folder, state, settings, items, cid, now, user="", failed=()):
+    """Borra de S3 los bundles de `items` que nadie conservó ni liberó y que no
+    están en `failed` (su último respaldo falló)."""
     conserved = state.conserved()
     released = state.released_in(cid)
     deleted = state.deleted()
@@ -207,13 +210,15 @@ def _delete_items(folder, state, settings, items, cid, now):
     # vuelve a subir lo que ya se borró. Al final se retiran los que siguen en S3.
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
     for item in items:
-        if item["id"] in current and item["id"] not in conserved and item["id"] not in released:
+        if item["id"] in current and item["id"] not in conserved \
+                and item["id"] not in released and item["id"] not in failed:
             deleted[item["id"]] = {"s3_path": item["s3_path"], "proyecto": item["proyecto"],
                                    "ciclo": cid, "fecha": stamp}
     state.save_deleted(deleted)
 
     for item in items:
-        row = dict(item, fecha_creacion=item["fecha"], fecha_depuracion=stamp)
+        row = dict(item, fecha_creacion=item["fecha"], fecha_depuracion=stamp,
+                   ejecutado_por=user or AUTOMATIC)
         rec = current.get(item["id"])
         if item["id"] in conserved:
             row["resultado"] = "Conservado"
@@ -224,8 +229,9 @@ def _delete_items(folder, state, settings, items, cid, now):
             row["resultado"] = "Eliminado"  # en una corrida anterior que se interrumpió
             row["fecha_depuracion"] = deleted[item["id"]].get("fecha") or stamp
             stats["eliminados"] += 1
-        elif item["id"] in released:
-            row["resultado"] = "Liberado: pasa al siguiente aviso"
+        elif item["id"] in released or (rec is not None and item["id"] in failed):
+            row["resultado"] = ("Liberado" if item["id"] in released else "Último respaldo fallido") \
+                + ": pasa al siguiente aviso"
             stats["pospuestos"] += 1
             if rec is not None:
                 deleted.pop(item["id"], None)
@@ -259,14 +265,15 @@ def _save_excel(state, rows, log):
 
 
 def run_now(folder, state, settings, server, request, log=print, now=None):
-    """"Eliminar ahora" de la webapp: depura sin aviso previo. Solo borra lo que
+    """"Eliminar ahora" de la webapp. Con un ciclo en curso, adelanta su
+    depuración y lo cierra. Sin ciclo, depura sin aviso previo: solo borra lo que
     el usuario confirmó y que en este momento sigue cumpliendo la regla. La
     última versión de un proyecto solo se borra si la eligió (`ultimas`)."""
     now = now or cal.now_local(settings.tz)
     seed_conserved_from_historical(state, settings, log)
     cycle = state.cycle()
     if cycle.get("status") == "pending":
-        raise RuntimeError("Hay un ciclo en curso; se depura al vencer su plazo.")
+        return _purge_early(folder, state, settings, server, cycle, request, now, log)
     candidates, protected = retention.classify(
         inventory.scan(folder, state.scope), now, settings, state.conserved(), state.backups())
     latest = set(request.get("ultimas") or [])
@@ -275,7 +282,7 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
     chosen += [r for r, reason in protected if reason == "ultima_version" and r["id"] in latest]
     items = [inventory.public(r) for r in chosen]
     cid = "manual_%s" % request["id"]
-    rows, stats = _delete_items(folder, state, settings, items, cid, now)
+    rows, stats = _delete_items(folder, state, settings, items, cid, now, request.get("usuario"))
     stats["omitidos"] = len(wanted) - len(items)  # ya no existen o ya no cumplen la regla
     report = state.save_report("Reporte_Limpieza_%s_manual.csv" % request["id"], rows, REPORT_COLUMNS)
     # No toca last_cycle_id: el aviso trimestral sigue su calendario.
@@ -295,16 +302,47 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
     }
 
 
-def _purge(folder, state, settings, cycle, now, outcome, log):
-    rows, stats = _delete_items(folder, state, settings, cycle.get("items", []),
-                                cycle.get("cycle_id"), now)
-    report = state.save_report("Reporte_Limpieza_%s.csv" % now.strftime("%Y-%m-%d"),
+def _purge_early(folder, state, settings, server, cycle, request, now, log):
+    """Depura la lista avisada antes de que venza el plazo, a petición del usuario."""
+    if not cycle.get("notice_sent_at"):
+        raise RuntimeError("El aviso del ciclo no se ha confirmado; no se borra nada.")
+    if request.get("ultimas"):
+        raise RuntimeError("Con un ciclo en curso no se eliminan últimas versiones; no se borra nada.")
+    if deletable_ids(state, cycle) - set(request["ids"]):
+        raise RuntimeError("La lista del ciclo cambió después de confirmarla; no se borra nada.")
+    outcome = {"lc_enviar_aviso": "false", "lc_servidor": server_name(server), "lc_scope": state.scope}
+    return _purge(folder, state, settings, cycle, now, outcome, log, request)
+
+
+def failed_backup_ids(state, items):
+    """Bundles avisados cuyo proyecto ya no tiene un último respaldo correcto:
+    falló después del aviso. No se eliminan en este ciclo."""
+    backups = state.backups()
+    return {i["id"] for i in items if retention.last_backup_failed(backups.get(i["proyecto"]))}
+
+
+def deletable_ids(state, cycle):
+    """Bundles de la lista congelada que se eliminarían en este momento."""
+    keep = (set(state.conserved()) | state.released_in(cycle.get("cycle_id"))
+            | failed_backup_ids(state, cycle.get("items", [])))
+    return {i["id"] for i in cycle.get("items", [])} - keep
+
+
+def _purge(folder, state, settings, cycle, now, outcome, log, request=None):
+    """`request`: solicitud de la webapp, si un usuario adelantó la depuración."""
+    items = cycle.get("items", [])
+    rows, stats = _delete_items(folder, state, settings, items, cycle.get("cycle_id"), now,
+                                (request or {}).get("usuario"), failed_backup_ids(state, items))
+    report = state.save_report("Reporte_Limpieza_%s.csv" % now.strftime("%Y-%m-%d_%H%M%S"),
                                rows, REPORT_COLUMNS)
     cycle.update({
         "status": "idle", "last_cycle_id": cycle.get("cycle_id"),
         "last_result": dict(stats, ciclo=cycle.get("cycle_id"), fecha=_fmt(now), reporte=report),
         "items": [],
     })
+    if request:
+        cycle["last_result"].update(solicitud=request["id"], usuario=request.get("usuario", ""))
+        outcome["lc_usuario"] = request.get("usuario", "")
     state.save_cycle(cycle)
     log("Depuración %s: %s" % (cycle.get("cycle_id"), stats))
     _save_excel(state, rows, log)

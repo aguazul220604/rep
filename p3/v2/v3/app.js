@@ -251,6 +251,8 @@ window.AppState = {
     this.cycle = status.cycle || {};
     this.conservedCount = status.conserved_count || 0;
     this.mode = bundles.mode;
+    // Las últimas versiones no venían en el aviso: no se eligen con un ciclo en curso.
+    if (this.mode === "pending") this.latestToDelete.clear();
     this.deadline = bundles.deadline || "";
     this.bundles = bundles.bundles || [];
     this.recent = bundles.recent || [];
@@ -672,7 +674,7 @@ function renderCycleBanner() {
   if (app.mode === "pending") {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")} en curso</p>
-      <p class="state-sub">Los bundles con estado <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, se usa el botón <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}
+      <p class="state-sub">Los bundles con estado <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, se usa el botón <strong>Conservar</strong>. Al terminar la revisión, el botón <strong>Eliminar</strong> los borra en ese momento y cierra el ciclo. Si no se realiza ninguna acción, la depuración automática procede.</p>${role}
     </div>`;
   }
   return `<div class="state-block cycle-banner">
@@ -720,12 +722,13 @@ function stateLabel(b) {
 function keptAction(b) {
   const app = window.AppState;
   if (b.razon !== "ultima_version" || b.conservado) return "—";
-  const off = app.purgeBlockReason || app.busy || app.purgeJob.active ? " disabled" : "";
+  const block = app.purgeBlockReason || (app.mode === "pending" ? "Con un ciclo en curso no se eliminan las versiones más recientes" : "");
+  const off = block || app.busy || app.purgeJob.active ? " disabled" : "";
   const chosen = app.latestToDelete.has(b.id);
   const label = chosen ? "Conservar" : "Descartar";
   const tip = chosen
     ? "Deja de estar elegida para «Eliminación inmediata»"
-    : app.purgeBlockReason || "La elige para «Eliminación inmediata»; no se borra hasta ejecutarla";
+    : block || "La elige para «Eliminación inmediata»; no se borra hasta ejecutarla";
   return `<button class="status-toggle-btn${chosen ? "" : " is-danger"}" type="button" data-latest="${escAttr(b.id)}"${off} title="${escAttr(tip)}" aria-label="${label}: ${escAttr(b.bundle_name)}, versión más reciente">${label}</button>`;
 }
 
@@ -735,7 +738,7 @@ function renderPurgeJob() {
   const reason = app.purgeBlockReason;
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
   return `<h3 class="field-label">Eliminación inmediata</h3>
-    <div class="backup-head"><p class="state-sub">Depuración bajo demanda de respaldos en S3 con estado <strong>Se eliminará</strong>, sin esperar al próximo ciclo. Esta acción es irreversible.</p>
+    <div class="backup-head"><p class="state-sub">Depuración bajo demanda de respaldos en S3 con estado <strong>Se eliminará</strong>, ${app.mode === "pending" ? "sin esperar a la fecha límite. Cierra el ciclo en curso" : "sin esperar al próximo ciclo"}. Esta acción es irreversible.</p>
     <button class="btn btn-danger" type="button" id="btn-purge"${off}>Eliminar (${n})</button></div>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
@@ -1018,7 +1021,7 @@ function renderRespaldos() {
 function renderLastPurge() {
   const lr = (window.AppState.cycle || {}).last_result || {};
   return lr.ciclo
-    ? `<div class="amount-foot">${kv("Ciclo", lr.ciclo)}${kv("Fecha", lr.fecha)}${kv("Eliminados", lr.eliminados ?? 0)}${kv(
+    ? `<div class="amount-foot">${kv("Ciclo", lr.ciclo)}${kv("Fecha", lr.fecha)}${kv("Ejecutada por", lr.usuario || "Automática")}${kv("Eliminados", lr.eliminados ?? 0)}${kv(
         "Conservados",
         lr.conservados ?? 0,
       )}${kv("Pospuestos", lr.pospuestos ?? 0)}${kv("Errores", lr.errores ?? 0)}</div>`
@@ -1450,11 +1453,13 @@ async function followPurge(requestId) {
 }
 
 /* Una idea por párrafo; las advertencias solo aparecen cuando aplican. */
-function purgeMessage(total, latest, empty) {
+function purgeMessage(total, latest, empty, pending) {
   const names = empty.slice(0, 5).join(", ") + (empty.length > 5 ? ` y ${empty.length - 5} más` : "");
   return [
     total === 1 ? "Se eliminará 1 bundle almacenado en S3." : `Se eliminarán ${total} bundles almacenados en S3.`,
-    "Esta acción es irreversible y se realiza sin aviso previo a los usuarios.",
+    pending
+      ? "Esta acción es irreversible y cierra el ciclo en curso, sin esperar a la fecha límite."
+      : "Esta acción es irreversible y se realiza sin aviso previo a los usuarios.",
     latest ? `Incluye la última versión de ${plural(latest, "proyecto", "proyectos")}.` : "",
     empty.length ? `${empty.length === 1 ? "Quedará" : "Quedarán"} sin respaldo en S3: ${names}.` : "",
   ].filter(Boolean).join("\n\n");
@@ -1468,7 +1473,7 @@ async function startPurge() {
   const latest = targets.filter(isLatest).length;
   const ok = await window.confirmAction({
     title: "Eliminación inmediata",
-    message: purgeMessage(targets.length, latest, projectsLeftEmpty()),
+    message: purgeMessage(targets.length, latest, projectsLeftEmpty(), app.mode === "pending"),
     confirmLabel: "Eliminar",
   });
   if (!ok || app.purgeJob.active) return;

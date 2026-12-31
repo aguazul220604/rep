@@ -1492,7 +1492,7 @@
                 <p class="state-sub">
                   <strong>Conservar</strong> protege una versión y la pasa a
                   <strong>Versiones conservadas</strong>. Con un ciclo en curso, debe hacerse
-                  antes de que venza la ventana (<span id="guide-ventana">1 día hábil</span>).
+                  antes de que venza la ventana (<span id="guide-ventana">2 días hábiles</span>).
                 </p>
                 <p class="state-sub">
                   <strong>Liberar</strong> quita esa protección; si la versión está en el ciclo
@@ -1500,21 +1500,22 @@
                 </p>
                 <p class="state-sub">
                   <strong>Conservar todos</strong> y <strong>Liberar todas</strong> aplican el cambio en
-                  bloque, con confirmación.
+                  bloque, con confirmación. Estas acciones requieren pertenecer a un grupo
+                  autorizado para respaldar o eliminar.
                 </p>
               </section>
               <section class="state-block">
                 <h3 class="field-label">4 · Depuración</h3>
                 <p class="state-sub">
-                  <strong>Automática:</strong> Al vencer la ventana, el scenario AVISO_DEPURACION
+                  <strong>Automática:</strong> Si nadie los elimina antes, al vencer la ventana el scenario AVISO_DEPURACION
                   elimina los bundles con estado <strong>Se eliminará</strong> y genera un
-                  reporte, aunque no se realice ninguna acción.
+                  reporte.
                 </p>
                 <p class="state-sub">
-                  <strong>Inmediata:</strong> Sin ciclo en curso, los usuarios autorizados pueden
-                  eliminarlos con el botón <strong>Eliminar</strong>. Para incluir la versión más
-                  reciente de un proyecto, primero se elige con
-                  <strong>Descartar</strong>.
+                  <strong>Inmediata:</strong> Los usuarios autorizados pueden eliminarlos con el
+                  botón <strong>Eliminar</strong>. Con un ciclo en curso, no se espera a la fecha
+                  límite y el ciclo se cierra. Sin ciclo en curso, también puede incluirse la
+                  versión más reciente de un proyecto si se elige con <strong>Descartar</strong>.
                 </p>
               </section>
             </div>

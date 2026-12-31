@@ -11,6 +11,14 @@ from collections import defaultdict
 from datetime import timedelta
 
 
+def last_backup_failed(info):
+    """`info`: entrada del proyecto en backups.json. Con "aviso" solo se subió la
+    exportación del proyecto, sin los datos ni modelos que sí puede traer un
+    bundle: los anteriores se protegen igual."""
+    info = info or {}
+    return info.get("last_status") == "error" or bool(info.get("aviso"))
+
+
 def classify(records, now, settings, conserved, backups=None):
     """Devuelve (candidatos, protegidos) con el motivo de cada protección."""
     cutoff = now - timedelta(days=settings.retencion_dias)
@@ -22,10 +30,7 @@ def classify(records, now, settings, conserved, backups=None):
     candidates, protected = [], []
     for proyecto, items in by_project.items():
         items.sort(key=lambda r: (r["fecha"], r["bundle_name"]), reverse=True)
-        last = backups.get(proyecto) or {}
-        # Con "aviso" solo se subió la exportación del proyecto, sin los datos ni
-        # modelos que sí puede traer un bundle: los anteriores se protegen igual.
-        failed = last.get("last_status") == "error" or bool(last.get("aviso"))
+        failed = last_backup_failed(backups.get(proyecto))
         for idx, rec in enumerate(items):
             if idx == 0:
                 protected.append((rec, "ultima_version"))

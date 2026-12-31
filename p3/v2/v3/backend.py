@@ -21,6 +21,7 @@ from flask import jsonify, request, send_file
 from bundle_lifecycle import calendar_rules as cal
 from bundle_lifecycle import inventory, report, retention
 from bundle_lifecycle.config import Settings, detect_server
+from bundle_lifecycle.cycle import deletable_ids, failed_backup_ids
 from bundle_lifecycle.state import StateReadError, open_state
 
 SCAN_TTL_S = 300
@@ -59,10 +60,6 @@ def _auth():
         return dataiku.api_client().get_auth_info_from_browser_headers(dict(request.headers)) or {}
     except Exception:
         return {}
-
-
-def _user():
-    return _auth().get("authIdentifier") or "desconocido"
 
 
 def _revision(state):
@@ -104,7 +101,19 @@ def _invalidate():
     _CACHE.update({"key": None, "records": None})
 
 
+def _edit_block_reason(settings, server, auth):
+    """Motivo por el que no se puede conservar ni liberar, o "" si se puede."""
+    if not server.get("known"):
+        return "Servidor fuera del mapa de servidores vigentes: solo consulta."
+    if not auth.get("authIdentifier"):
+        return "No fue posible identificar al usuario: solo consulta."
+    if not (settings.grupos_respaldo | settings.grupos_depuracion) & set(auth.get("groups") or []):
+        return "El usuario no pertenece a los grupos autorizados para conservar o liberar bundles: solo consulta."
+    return ""
+
+
 def _server_payload(settings, server):
+    reason = _edit_block_reason(settings, server, _auth())
     out = {
         "hostname": server.get("hostname"),
         "known": server.get("known"),
@@ -115,15 +124,14 @@ def _server_payload(settings, server):
         "cleanup": bool(server.get("cleanup")),
         "shared_pool": server.get("scope") == "LEGACY",
         "folder": settings.folder,
-        "can_edit": bool(server.get("known")),
-        "block_reason": "" if server.get("known") else
-        "Servidor fuera del mapa de servidores vigentes: solo consulta.",
+        "can_edit": not reason,
+        "block_reason": reason,
     }
     return out
 
 
-def _settings_payload(settings, today):
-    nxt = cal.next_notice(today, settings)
+def _settings_payload(settings, today, cycle=None):
+    nxt = cal.next_notice(today, settings, (cycle or {}).get("last_cycle_id"))
     return {
         "retencion_dias": settings.retencion_dias,
         "ciclo_meses": settings.ciclo_meses,
@@ -185,6 +193,7 @@ def api_status():
     if state is None:
         return jsonify(payload)
     cycle = state.cycle()
+    payload["settings"] = _settings_payload(settings, today, cycle)
     payload["cycle"] = {k: cycle.get(k) for k in
                         ("status", "cycle_id", "notice_at", "notice_sent_at", "deadline", "last_cycle_id", "last_result")}
     payload["last_backup"] = state.last_backup()
@@ -218,12 +227,13 @@ def api_bundles():
 
     if cycle.get("status") == "pending":
         mode = "pending"
-        released = state.released_in(cycle.get("cycle_id"))
+        # Liberados, o de un proyecto cuyo respaldo falló después del aviso.
+        postponed = state.released_in(cycle.get("cycle_id")) | failed_backup_ids(state, cycle.get("items", []))
         items = []
         for it in cycle.get("items", []):
             row = dict(it)
             row["conservado"] = it["id"] in conserved
-            row["pospuesto"] = it["id"] in released
+            row["pospuesto"] = it["id"] in postponed
             items.append(row)
     else:
         mode = "preview"
@@ -255,7 +265,7 @@ def api_bundles():
         "sizes_pending": sizes_pending,
         "sizes_approx": any(r.get("size_approx") for r in records),
         "server": _server_payload(settings, server),
-        "settings": _settings_payload(settings, now.date()),
+        "settings": _settings_payload(settings, now.date(), cycle),
     })
 
 
@@ -292,6 +302,10 @@ def api_conserve():
     settings, server, folder, state = _context()
     if state is None:
         return _err("Servidor no identificado: solo consulta.", 409)
+    auth = _auth()
+    reason = _edit_block_reason(settings, server, auth)
+    if reason:
+        return _err(reason, 403)
     ids, motivo = _ids_from_body()
     if ids is None:
         return _err("Se requiere una lista 'ids'.")
@@ -307,7 +321,7 @@ def api_conserve():
                     409, ids=missing[:20])
 
     marks = {}
-    user = _user()
+    user = auth["authIdentifier"]
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     for bid in ids:
         rec = known[bid]
@@ -327,10 +341,14 @@ def api_release():
     settings, server, folder, state = _context()
     if state is None:
         return _err("Servidor no identificado: solo consulta.", 409)
+    auth = _auth()
+    reason = _edit_block_reason(settings, server, auth)
+    if reason:
+        return _err(reason, 403)
     ids, _motivo = _ids_from_body()
     if ids is None:
         return _err("Se requiere una lista 'ids'.")
-    released = state.release(server["nickname"], ids, _user(), state.cycle())
+    released = state.release(server["nickname"], ids, auth["authIdentifier"], state.cycle())
     return jsonify({"status": "success", "liberados": len(released)})
 
 
@@ -476,7 +494,8 @@ def api_backup_run():
 
 
 # --------------------------------------------------------------------------
-# "Eliminación inmediata": lanza AVISO_DEPURACION sin esperar al aviso
+# "Eliminación inmediata": lanza AVISO_DEPURACION sin esperar al aviso o, con
+# un ciclo en curso, sin esperar a que venza el plazo
 # --------------------------------------------------------------------------
 def _purge_block_reason(settings, server, auth, cycle):
     """Motivo por el que no se puede usar el botón, o "" si se puede."""
@@ -484,8 +503,8 @@ def _purge_block_reason(settings, server, auth, cycle):
         return "Servidor fuera del mapa de servidores vigentes."
     if not server.get("cleanup"):
         return "Este servidor no depura su pool; la depuración la ejecuta PROD."
-    if cycle.get("status") == "pending":
-        return "Existe un ciclo en curso: se respeta el plazo notificado a los usuarios."
+    if cycle.get("status") == "pending" and not cycle.get("notice_sent_at"):
+        return "El aviso del ciclo en curso no se ha confirmado: aún no se puede eliminar."
     if not auth.get("authIdentifier"):
         return "No fue posible identificar al usuario."
     if not settings.grupos_depuracion & set(auth.get("groups") or []):
@@ -528,14 +547,19 @@ def api_purge_run():
         return _err("Se requiere una lista 'ids' o 'ultimas'.")
 
     now = cal.now_local(settings.tz)
-    try:
-        records, _, _ = _records(folder, server["scope"], force=True)
-    except Exception as e:
-        return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
-    conserved = state.conserved()
-    candidates, protected = retention.classify(records, now, settings, conserved, state.backups())
-    allowed_latest = {r["id"] for r, why in protected if why == "ultima_version" and r["id"] not in conserved}
-    if set(ids) - {r["id"] for r in candidates} or set(latest) - allowed_latest:
+    if cycle.get("status") == "pending":
+        # Se cierra el ciclo completo: el usuario debe haber visto la lista vigente.
+        changed = bool(latest) or set(ids) != deletable_ids(state, cycle)
+    else:
+        try:
+            records, _, _ = _records(folder, server["scope"], force=True)
+        except Exception as e:
+            return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
+        conserved = state.conserved()
+        candidates, protected = retention.classify(records, now, settings, conserved, state.backups())
+        allowed_latest = {r["id"] for r, why in protected if why == "ultima_version" and r["id"] not in conserved}
+        changed = bool(set(ids) - {r["id"] for r in candidates} or set(latest) - allowed_latest)
+    if changed:
         return _err("La lista cambió desde que se cargó la página. Se requiere actualizarla y revisarla nuevamente.", 409)
     try:
         scenario = _purge_scenario(settings)

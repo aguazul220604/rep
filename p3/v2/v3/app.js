@@ -518,18 +518,11 @@ function groupByProject(items) {
   return groups;
 }
 
-const NEXT_CYCLE_NOTE = "En el siguiente ciclo de depuración";
-
-/* Liberado durante un ciclo en curso: no se elimina en él, sino en el siguiente. */
-function cycleNote(b) {
-  if (b.razon === "ultima_version") return "Versión más reciente";
-  return b.pospuesto && !b.conservado ? NEXT_CYCLE_NOTE : "";
-}
-
-function actionBtn(b, action = b.conservado ? "release" : "conserve") {
+/* El botón dice lo que hace; lo que pasará con la versión está en "Estado". */
+function actionBtn(b, action) {
   const disabled = window.AppState.canEdit && !window.AppState.busy ? "" : " disabled";
-  const label = b.conservado ? "Conservar" : "Se eliminará";
-  return `<button class="status-toggle-btn ${b.conservado ? "conservado" : "descartado"}" type="button" data-action="${action}" data-id="${escAttr(b.id)}"${disabled} aria-label="${label}: ${escAttr(b.bundle_name)}"><span class="icon" aria-hidden="true">${b.conservado ? "✔" : "✖"}</span><span>${label}</span></button>`;
+  const label = action === "release" ? "Liberar" : "Conservar";
+  return `<button class="status-toggle-btn" type="button" data-action="${action}" data-id="${escAttr(b.id)}"${disabled} aria-label="${label}: ${escAttr(b.bundle_name)}">${label}</button>`;
 }
 
 /* Qué pasa si se elimina un bundle. Solo informa: la depuración no lo usa. */
@@ -613,7 +606,7 @@ function openBundleInfo(id, opener) {
     ? "Conservado: no se eliminará"
     : b.pospuesto
       ? "Pasa al siguiente ciclo de depuración"
-      : "Se eliminará si no se marca como Conservar";
+      : "Se eliminará si no se conserva";
   const facts = [
     ["Proyecto", b.proyecto],
     ["Creación", b.fecha],
@@ -669,18 +662,18 @@ function renderCycleBanner() {
   if (app.mode === "pending" && !app.cycle.notice_sent_at) {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")}: aviso sin confirmar</p>
-      <p class="state-sub">El envío del correo está pendiente de confirmación. Mientras no se confirme, no se elimina ningún bundle; el siguiente día hábil se reenvía con un nuevo plazo. Los bundles pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}
+      <p class="state-sub">El envío del correo está pendiente de confirmación. Mientras no se confirme, no se elimina ningún bundle; el siguiente día hábil se reenvía con un nuevo plazo. Los bundles pueden protegerse con el botón <strong>Conservar</strong> desde este momento.</p>${role}
     </div>`;
   }
   if (app.mode === "pending") {
     return `<div class="state-block cycle-banner is-pending">
       <p class="state-word">Ciclo ${escHtml(app.cycle.cycle_id || "")} en curso</p>
-      <p class="state-sub">Los bundles marcados <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, deben marcarse como <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}
+      <p class="state-sub">Los bundles con estado <strong>Se eliminará</strong> se borrarán automáticamente el <strong>${escHtml(app.deadline)}</strong> a las 09:00. Para evitarlo, se usa el botón <strong>Conservar</strong>. Si no se realiza ninguna acción, la depuración procede.</p>${role}
     </div>`;
   }
   return `<div class="state-block cycle-banner">
     <p class="state-word">Sin ciclo en curso</p>
-    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Estos bundles se incluirían en ese ciclo; pueden marcarse como <strong>Conservar</strong> desde este momento.</p>${role}
+    <p class="state-sub">Próximo aviso: <strong>${escHtml(s.proximo_aviso || "—")}</strong>. Estos bundles se incluirían en ese ciclo; pueden protegerse con el botón <strong>Conservar</strong> desde este momento.</p>${role}
   </div>`;
 }
 
@@ -706,20 +699,30 @@ function projectsLeftEmpty() {
   return [...new Set(targets.filter((b) => remainingVersions(b).length === 0).map((b) => b.proyecto))];
 }
 
-/* La última versión se conserva salvo que el usuario la elija para "Eliminación inmediata". */
+/* Columna "Estado": qué pasará con la versión. Solo informa. */
+function stateLabel(b) {
+  const badge = (cls, icon, text, note = "") =>
+    `<span class="state-badge ${cls}">${icon ? `<span aria-hidden="true">${icon}</span> ` : ""}${escHtml(text)}</span>${note ? `<span class="latest-note">${escHtml(note)}</span>` : ""}`;
+  if (window.AppState.latestToDelete.has(b.id)) return badge("is-delete", "✖", "Se eliminará", "Con «Eliminación inmediata»");
+  if (b.razon === "ultima_version") return badge("is-safe", "✔", b.conservado ? "Conservada" : "Protegida", "Versión más reciente");
+  if (b.razon) return badge("is-safe", "✔", b.conservado ? "Conservada" : "Protegida", b.motivo);
+  if (b.conservado) return badge("is-safe", "✔", "Conservada");
+  if (b.pospuesto) return badge("is-later", "", "Siguiente ciclo");
+  return badge("is-delete", "✖", "Se eliminará");
+}
+
+/* La última versión no se elimina salvo que el usuario la elija para "Eliminación
+   inmediata". Si además está conservada, se libera en "Versiones conservadas". */
 function keptAction(b) {
   const app = window.AppState;
-  // Si además está conservada, su botón está en "Versiones conservadas".
-  if (b.razon === "ultima_version" && b.conservado) {
-    return `<span class="kept-badge"><span aria-hidden="true">✔</span> Conservada</span>`;
-  }
-  if (b.razon !== "ultima_version") {
-    return `<span class="kept-badge"><span aria-hidden="true">✔</span> ${escHtml(b.motivo)}${b.conservado ? " · Conservada" : ""}</span>`;
-  }
+  if (b.razon !== "ultima_version" || b.conservado) return "—";
   const off = app.purgeBlockReason || app.busy || app.purgeJob.active ? " disabled" : "";
   const chosen = app.latestToDelete.has(b.id);
-  const label = chosen ? "Se eliminará" : "Conservar";
-  return `<button class="status-toggle-btn ${chosen ? "descartado" : "conservado"}" type="button" data-latest="${escAttr(b.id)}"${off} aria-label="${label}: ${escAttr(b.bundle_name)}, versión más reciente"><span class="icon" aria-hidden="true">${chosen ? "✖" : "✔"}</span><span>${label}</span></button>`;
+  const label = chosen ? "Conservar" : "Eliminar…";
+  const tip = chosen
+    ? "Deja de estar elegida para «Eliminación inmediata»"
+    : app.purgeBlockReason || "La elige para «Eliminación inmediata»; no se borra hasta ejecutarla";
+  return `<button class="status-toggle-btn${chosen ? "" : " is-danger"}" type="button" data-latest="${escAttr(b.id)}"${off} title="${escAttr(tip)}" aria-label="${label}: ${escAttr(b.bundle_name)}, versión más reciente">${label}</button>`;
 }
 
 function renderPurgeJob() {
@@ -728,7 +731,7 @@ function renderPurgeJob() {
   const reason = app.purgeBlockReason;
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
   return `<h3 class="field-label">Eliminación inmediata</h3>
-    <div class="backup-head"><p class="state-sub">Depuración bajo demanda de respaldos en S3 marcados como <strong>Se eliminará</strong>, sin esperar al próximo ciclo. Esta acción es irreversible.</p>
+    <div class="backup-head"><p class="state-sub">Depuración bajo demanda de respaldos en S3 con estado <strong>Se eliminará</strong>, sin esperar al próximo ciclo. Esta acción es irreversible.</p>
     <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `Eliminar (${n})`}</button></div>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
@@ -763,14 +766,14 @@ function cycleRows() {
 /* Botón y nota de una versión en la columna "Versiones conservadas". */
 function conservedAction(b) {
   const app = window.AppState;
-  const kept = { ...b, conservado: true };
   const exists = existsInS3(b);
-  if (!app.released.has(b.id)) return { button: actionBtn(kept), note: exists ? "" : "Ya no existe en S3" };
+  if (!app.released.has(b.id)) return { button: actionBtn(b, "release"), note: exists ? "" : "Ya no existe en S3" };
   if (!exists) return { button: "", note: "Liberada · ya no existe en S3" };
   const other = app.recent.find((x) => x.id === b.id);
-  if (!other) return { button: actionBtn(b), note: app.mode === "pending" ? NEXT_CYCLE_NOTE : "" };
-  const note = other.razon === "reciente" ? "Liberada · aún no cumple la antigüedad mínima" : other.motivo;
-  return { button: actionBtn(kept, "conserve"), note };
+  let note = "Liberada";
+  if (other) note += ` · ${other.razon === "reciente" ? "aún no cumple la antigüedad mínima" : other.motivo}`;
+  else if (app.mode === "pending") note += " · pasa al siguiente ciclo";
+  return { button: actionBtn(b, "conserve"), note };
 }
 
 function renderConservedCell(versions, rowspan) {
@@ -784,13 +787,30 @@ function renderConservedCell(versions, rowspan) {
   return `<td class="conserved-cell" rowspan="${rowspan}">${entries ? `<ul class="conserved-list">${entries}</ul>` : "—"}</td>`;
 }
 
-/* Liberadas en esta sesión que el check global puede volver a conservar. */
+/* Liberadas en esta sesión que se pueden volver a conservar juntas. */
 function releasedToRestore() {
   return [...window.AppState.released.values()].filter(existsInS3);
 }
 
-function selectAllCheck(scope, label, checked, disabled) {
-  return `<label class="select-all"><input type="checkbox" class="select-all-check" data-scope="${scope}"${checked ? " checked" : ""}${disabled ? " disabled" : ""} aria-label="${label}" title="${label}"><span class="visually-hidden">${label}</span></label>`;
+/* Botones en bloque de los encabezados: sobre qué versiones actúa cada uno. */
+const BULK = {
+  cycle: { action: "conserve", label: "Conservar todos", none: "No hay candidatos por conservar", list: () => window.AppState.bundles.filter((b) => !b.conservado) },
+  conserved: { action: "release", label: "Liberar todas", none: "No hay versiones conservadas", list: () => window.AppState.conserved },
+  restore: { action: "conserve", label: "Volver a conservar", none: "No hay versiones liberadas", list: releasedToRestore },
+};
+
+function bulkBtn(scope) {
+  const app = window.AppState;
+  const { label, none, list } = BULK[scope];
+  const n = list().length;
+  const reason = !app.canEdit
+    ? app.server.block_reason || "Este servidor es solo de consulta."
+    : app.busy
+      ? "Se está guardando un cambio"
+      : n
+        ? ""
+        : none;
+  return `<button class="status-toggle-btn" type="button" data-bulk="${scope}"${reason ? ` disabled title="${escAttr(reason)}"` : ""}>${label} (${n})</button>`;
 }
 
 function renderCiclo() {
@@ -802,7 +822,7 @@ function renderCiclo() {
   const projects = [...new Set([...leftGroups.keys(), ...rightGroups.keys()])].sort((a, b) => a.localeCompare(b));
   let rows = "";
   if (items.length === 0) {
-    rows = `<tr><td colspan="6">${escHtml(
+    rows = `<tr><td colspan="7">${escHtml(
       app.mode === "pending"
         ? "No hay bundles en el ciclo en curso."
         : "No hay bundles que cumplan la regla de retención en este momento.",
@@ -815,21 +835,18 @@ function renderCiclo() {
       const span = Math.max(1, versions.length);
       const projectCell = `<td class="project-cell" rowspan="${span}">${escHtml(proyecto)}</td>`;
       const conservedCell = renderConservedCell(rightGroups.get(proyecto) || [], span);
-      if (!versions.length) return `<tr class="project-start">${projectCell}<td>—</td><td>—</td><td class="cell-size">—</td><td>—</td>${conservedCell}</tr>`;
+      if (!versions.length) return `<tr class="project-start">${projectCell}<td>—</td><td>—</td><td class="cell-size">—</td><td>—</td><td>—</td>${conservedCell}</tr>`;
       return versions
         .map((b, idx) => {
           const isKept = keptIds.has(b.id);
           const green = isKept && !app.latestToDelete.has(b.id);
           const cls = [idx === 0 ? "project-start" : "", green ? "is-kept" : ""].join(" ").trim();
-          const action = isKept ? keptAction(b) : actionBtn(b);
-          return `<tr class="${cls}">${idx === 0 ? projectCell : ""}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div>${cycleNote(b) ? `<span class="latest-note">${cycleNote(b)}</span>` : ""}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td>${action}</td>${idx === 0 ? conservedCell : ""}</tr>`;
+          const action = isKept ? keptAction(b) : actionBtn(b, b.conservado ? "release" : "conserve");
+          return `<tr class="${cls}">${idx === 0 ? projectCell : ""}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td class="state-cell">${stateLabel(b)}</td><td>${action}</td>${idx === 0 ? conservedCell : ""}</tr>`;
         })
         .join("");
     })
     .join("");
-  const locked = !app.canEdit || app.busy;
-  const allConserved = items.length > 0 && items.every((b) => b.conservado);
-  const restorable = releasedToRestore().length;
   const title = app.mode === "pending" ? "Ciclo de depuración en curso" : "Vista previa del próximo ciclo de depuración";
   const toDelete = bundlesToDelete().length;
   const candidates = items.filter((b) => !b.conservado).length;
@@ -837,7 +854,7 @@ function renderCiclo() {
     ${renderDepuracionHead()}
     ${renderCycleBanner()}
     <div class="table-wrap list-scroll"><table class="table cycle-table" aria-label="${escAttr(title)}">
-      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col" class="status-col-head">${selectAllCheck("cycle", "Conservar todos", allConserved, locked || !items.length)}<span class="status-col-label">Acción</span></th><th scope="col">${selectAllCheck("conserved", "Mantener todas las versiones conservadas", app.conserved.length > 0 && !restorable, locked || !(app.conserved.length + restorable))}<span class="status-col-label">Versiones conservadas (${app.conserved.length})</span></th></tr></thead>
+      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col">Tamaño</th><th scope="col">Estado</th><th scope="col">Acción<div class="bulk-actions">${bulkBtn("cycle")}</div></th><th scope="col">Versiones conservadas<div class="bulk-actions">${bulkBtn("conserved")}${releasedToRestore().length ? bulkBtn("restore") : ""}</div></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
     ${slipClose(`${plural(candidates, "candidato", "candidatos")} · ${toDelete} se ${toDelete === 1 ? "eliminará" : "eliminarán"} · ${plural(app.conserved.length, "conservado", "conservados")} · en verde, lo que no se elimina`)}`;
@@ -1116,29 +1133,43 @@ function setBusy(busy) {
   }
 }
 
-/* `bulk`: viene del check global de "Versiones conservadas". */
-async function changeConserved(action, ids, bulk = false) {
+/* Los cambios en bloque se confirman; los de una sola versión son reversibles y no. */
+function bulkConfirm(scope, n) {
+  if (scope === "cycle") {
+    return {
+      title: "Conservar todos",
+      message: `${n === 1 ? "Se conservará 1 versión y no se eliminará" : `Se conservarán ${n} versiones y no se eliminarán`} hasta que alguien ${n === 1 ? "la" : "las"} libere.`,
+      confirmLabel: "Conservar",
+    };
+  }
+  return {
+    title: "Liberar todas",
+    message: `${n === 1 ? "1 versión dejará de estar protegida y podrá eliminarse" : `${n} versiones dejarán de estar protegidas y podrán eliminarse`} en un ciclo posterior o con «Eliminación inmediata».\n\nIncluye las que conservaron otros usuarios.`,
+    confirmLabel: "Liberar",
+  };
+}
+
+async function changeBulk(scope) {
+  const app = window.AppState;
+  const { action, list } = BULK[scope];
+  const ids = list().map((b) => b.id);
+  if (app.busy || !app.canEdit || !ids.length) return;
+  // "Volver a conservar" solo deshace una liberación: no se confirma.
+  if (scope !== "restore" && !(await window.confirmAction(bulkConfirm(scope, ids.length)))) return;
+  await changeConserved(action, ids);
+}
+
+async function changeConserved(action, ids) {
   const app = window.AppState;
   if (app.busy || !ids.length) return;
   if (!app.canEdit) {
     showError(app.server.block_reason || "Este servidor es solo de consulta.");
     return;
   }
-  // Liberar uno es reversible y no se confirma; solo al desmarcar "Conservar todos".
-  if (action === "release" && ids.length > 1) {
-    const ok = await window.confirmAction({
-      title: "Liberar bundles",
-      message: `${ids.length} bundles dejarán de estar protegidos y podrán eliminarse en el siguiente ciclo de depuración.`,
-      confirmLabel: "Liberar",
-    });
-    if (!ok) {
-      renderMain(); // regresa la casilla a su estado anterior
-      return;
-    }
-  }
   hideError();
   try {
     setBusy(true);
+    renderMain(); // deshabilita los botones mientras se guarda
     await postJson(action === "release" ? API.release : API.conserve, { ids });
     app.changes += 1;
     const set = new Set(ids);
@@ -1146,11 +1177,6 @@ async function changeConserved(action, ids, bulk = false) {
       for (const b of app.conserved) if (set.has(b.id)) app.released.set(b.id, b);
     }
     for (const b of app.recent) if (set.has(b.id)) b.conservado = action === "conserve";
-    // Al liberar la versión más reciente queda elegida: solo así puede eliminarse.
-    // Con el check global no: un clic elegiría la de muchos proyectos.
-    if (action === "release" && !bulk && !app.purgeBlockReason) {
-      for (const b of app.recent) if (set.has(b.id) && b.razon === "ultima_version") app.latestToDelete.add(b.id);
-    }
     // Una versión conservada no puede seguir elegida para "Eliminación inmediata".
     if (action === "conserve") for (const id of ids) app.latestToDelete.delete(id);
     for (const b of app.bundles) {
@@ -1494,6 +1520,11 @@ document.addEventListener("click", (e) => {
     openBundleInfo(info.dataset.info, info);
     return;
   }
+  const bulk = e.target?.closest?.("[data-bulk]");
+  if (bulk && !bulk.disabled) {
+    changeBulk(bulk.dataset.bulk);
+    return;
+  }
   const btn = e.target?.closest?.("[data-action]");
   if (btn && btn.dataset.id && !btn.disabled) {
     changeConserved(btn.dataset.action, [btn.dataset.id]);
@@ -1509,16 +1540,6 @@ document.addEventListener("change", (e) => {
     $("#backup-show-deleted")?.focus({ preventScroll: true });
     return;
   }
-  if (!e.target?.classList?.contains("select-all-check")) return;
-  const app = window.AppState;
-  const conserve = e.target.checked;
-  if (e.target.dataset.scope === "conserved") {
-    const list = conserve ? releasedToRestore() : app.conserved;
-    changeConserved(conserve ? "conserve" : "release", list.map((b) => b.id), true);
-    return;
-  }
-  const ids = app.bundles.filter((b) => Boolean(b.conservado) !== conserve).map((b) => b.id);
-  changeConserved(conserve ? "conserve" : "release", ids);
 });
 
 document.addEventListener("DOMContentLoaded", () => {

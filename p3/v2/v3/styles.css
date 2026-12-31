@@ -1196,49 +1196,14 @@ footer.masthead .masthead-sub {
   transform: translateY(-1px);
   border-color: var(--ink);
 }
-.status-toggle-btn .icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--c-blanco);
-  font-size: 12px;
-  flex: none;
-}
-.status-toggle-btn.conservado .icon {
-  background-color: var(--ok-deep);
-}
-.status-toggle-btn.descartado {
+.status-toggle-btn.is-danger {
   border-color: var(--signal);
 }
-.status-toggle-btn.descartado .icon {
-  background-color: var(--signal-deep);
-}
-
-.status-col-head {
-  white-space: nowrap;
-}
-.select-all {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
-  margin-right: var(--s2);
-  cursor: pointer;
-}
-.select-all-check {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--signal-deep);
-  cursor: pointer;
-}
-.select-all-check:disabled {
-  cursor: not-allowed;
-}
-.status-col-label {
-  vertical-align: middle;
+.bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s2);
 }
 
 .table-container {
@@ -1653,20 +1618,28 @@ footer.masthead .masthead-sub {
 #main-content-container .table tbody tr.is-kept td:not(.project-cell):not(.conserved-cell) {
   background: color-mix(in srgb, var(--ok) 14%, transparent);
 }
-.kept-badge {
-  color: var(--c-verde-claro);
+.state-badge {
   font-size: var(--t-label);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+.state-badge.is-safe {
+  color: var(--c-verde-claro);
+}
+.state-badge.is-delete {
+  color: var(--signal);
+}
+.state-cell .latest-note {
+  color: var(--ink-soft);
+}
 
 /* Versiones conservadas: una celda por proyecto con su propia lista */
 .cycle-table {
-  min-width: 1080px;
+  min-width: 1240px;
 }
 #main-content-container .table .conserved-cell {
-  width: 32%;
+  width: 28%;
   border-left: 1px solid var(--rule-light);
 }
 .conserved-list {

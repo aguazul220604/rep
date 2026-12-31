@@ -372,12 +372,15 @@ async function postJson(path, body) {
 function renderPreloader(text) {
   const node = $("#preloader");
   if (!node) return;
-  const visible = Boolean(window.AppState.isLoading);
+  const purging = window.AppState.purgeJob.active;
+  const visible = Boolean(window.AppState.isLoading || purging);
   if (visible && text) {
     const txt = $("#preloader-text");
     if (txt) txt.textContent = text;
   }
   node.hidden = !visible;
+  // Durante la eliminación, lo que queda detrás tampoco se usa con el teclado.
+  for (const block of $$(".topband, .page")) block.inert = purging;
 }
 
 /* Bloques fijos de index.html: el resumen es de Depuración; los recientes, de Respaldos. */
@@ -733,7 +736,7 @@ function renderPurgeJob() {
   const off = reason || app.purgeJob.active || app.busy || !n ? " disabled" : "";
   return `<h3 class="field-label">Eliminación inmediata</h3>
     <div class="backup-head"><p class="state-sub">Depuración bajo demanda de respaldos en S3 con estado <strong>Se eliminará</strong>, sin esperar al próximo ciclo. Esta acción es irreversible.</p>
-    <button class="btn btn-danger" type="button" id="btn-purge"${off}>${app.purgeJob.active ? "En curso…" : `Eliminar (${n})`}</button></div>
+    <button class="btn btn-danger" type="button" id="btn-purge"${off}>Eliminar (${n})</button></div>
     ${reason ? `<p class="guard-note">${escHtml(reason)}</p>` : ""}
     ${app.purgeJob.message ? `<p class="guard-note">${escHtml(app.purgeJob.message)}</p>` : ""}`;
 }
@@ -1471,6 +1474,9 @@ async function startPurge() {
   if (!ok || app.purgeJob.active) return;
   hideError();
   app.purgeJob = { active: true, message: "" };
+  renderPreloader(
+    `Eliminando ${plural(targets.length, "bundle", "bundles")} de S3… Puede tardar varios minutos. El proceso continúa aunque se cierre esta página.`,
+  );
   renderAll();
   let message = "";
   try {
@@ -1482,6 +1488,7 @@ async function startPurge() {
     message = await followPurge(res.solicitud);
   } catch (error) {
     app.purgeJob = { active: false, message: "" };
+    renderPreloader();
     renderAll();
     showError(`No fue posible iniciar la eliminación: ${error.message || error}`, true);
     return;

@@ -1,5 +1,6 @@
 # Scenario RESPALDO  ·  paso "Execute Python code"
-# Trigger sugerido: semanal (domingo 02:00, America/Mexico_City).
+# Trigger: lunes 10:00 (America/Mexico_City). No a las 09:00: a esa hora corre
+# AVISO_DEPURACION y uno de los dos fallaría por el candado.
 # Respalda siempre todos los proyectos, hayan cambiado o no: por horario, a mano
 # en DSS o con el botón "Ejecutar respaldo" de la webapp, que manda por
 # parámetros del trigger: origen y usuario.

@@ -3,7 +3,7 @@
 # cleanup=True (AFU8 para el pool LEGACY; EILW, COXA, G004 y TUZR para el suyo).
 #
 # Pasos siguientes del scenario (configurados en la UI):
-#   2. "Send message" (aviso, plantilla emails/aviso.html)
+#   2. "Send message" llamado ENVIAR_AVISO (plantilla emails/aviso.html)
 #        Run condition: variable lc_enviar_aviso == "true"
 #   3. "Execute Python code" con confirmar_aviso.py
 #        "If no prior step failed", y el paso 2 con "Fail on send failure".

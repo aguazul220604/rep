@@ -2,14 +2,16 @@
 
 Cambios respecto a s3.py:
   - LEGACY no vuelve a subir un bundle que la depuración ya borró
-    (consulta _lifecycle/LEGACY/deleted.json, compartido por PROD y COB).
+    (consulta lifecycle/LEGACY/deleted.json, compartido por PROD y COB).
   - NEW solo respalda proyectos que cambiaron desde su último respaldo o cuyo
     último respaldo ya no está en S3 (se eliminó desde la webapp), salvo con
-    force=True (botón "Respaldar ahora"), que los respalda todos.
+    force=True, que los respalda todos. El scenario RESPALDO siempre usa force=True.
   - NEW: si el bundle de un proyecto no se puede generar (p. ej. incluye un
     modelo guardado que ya se borró), se sube la exportación del proyecto con
     el mismo nombre {fecha}.zip, sin modificar el proyecto. Queda como aviso, no error.
-  - Sin API key en el código: usa dataiku.api_client() (usuario del scenario).
+  - Sin API key en el código. NEW lista y exporta los proyectos con la API key
+    guardada como secreto del usuario de Run as (LC_API_KEY_SECRET), o con los
+    permisos de ese usuario si la variable está vacía.
   - Un host fuera del mapa de servidores no hace nada.
 """
 import os
@@ -84,8 +86,26 @@ def _exists_with_prefix(s3_path, existing):
 # --------------------------------------------------------------------------
 # NEW (EILW / COXA / G004 / TUZR): exporta por API -> dataiku/{ENV}/{NICK}/
 # --------------------------------------------------------------------------
-def _client():
+def _secret(name):
+    """Secreto del usuario con el que corre el scenario (Run as)."""
+    import dataiku
+    info = dataiku.api_client().get_auth_info(with_secrets=True) or {}
+    for secret in info.get("secrets") or []:
+        if secret.get("key") == name:
+            return str(secret.get("value") or "").strip()
+    return ""
+
+
+def _client(settings, server):
     host, key = os.environ.get("DSS_HOST"), os.environ.get("DSS_API_KEY")
+    if settings.api_key_secret:
+        host = settings.dss_url or "http://%s:11000" % server["hostname"]
+        key = _secret(settings.api_key_secret)
+        if not key:
+            # Seguir con los permisos del usuario respaldaría solo los proyectos
+            # que él ve, sin marcar error.
+            raise RuntimeError("El usuario de Run as no tiene el secreto '%s' (LC_API_KEY_SECRET); "
+                               "no se respalda nada." % settings.api_key_secret)
     if host and key:
         import dataikuapi
         client = dataikuapi.DSSClient(host, key)
@@ -131,7 +151,7 @@ def _project_export(project, cause):
 
 
 def run_new(folder, state, settings, server, log=print, force=False, on_progress=None):
-    client = _client()
+    client = _client(settings, server)
     backups = state.backups()
     stats = {"subidos": 0, "sin_cambios": 0, "alternos": 0, "errores": 0}
     errors = []
@@ -143,6 +163,8 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
 
     existing = {_strip_dataiku(p) for p in folder.list_paths_in_partition() or []}
     projects = sorted((p for p in projects if p.get("projectKey")), key=lambda p: p["projectKey"])
+    log("Proyectos visibles: %d (%s)" % (
+        len(projects), "API key" if settings.api_key_secret else "permisos del usuario de Run as"))
     for idx, info in enumerate(projects):
         pkey = info["projectKey"]
         if on_progress:

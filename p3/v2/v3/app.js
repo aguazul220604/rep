@@ -499,12 +499,12 @@ function renderMain() {
     return;
   }
   // Al volver a dibujar la misma sección, cada tabla conserva su desplazamiento.
-  const scrolls = host.dataset.shown === app.section ? $$(".table-wrap", host).map((n) => n.scrollTop) : [];
+  const scrolls = host.dataset.shown === app.section ? $$(".table-wrap", host).map((n) => [n.scrollTop, n.scrollLeft]) : [];
   if (app.section === "RESPALDOS") host.innerHTML = renderRespaldos();
   else host.innerHTML = renderCiclo();
   host.dataset.shown = app.section;
   $$(".table-wrap", host).forEach((n, i) => {
-    if (scrolls[i]) n.scrollTop = scrolls[i];
+    if (scrolls[i]) [n.scrollTop, n.scrollLeft] = scrolls[i];
   });
 }
 
@@ -718,7 +718,7 @@ function keptAction(b) {
   if (b.razon !== "ultima_version" || b.conservado) return "—";
   const off = app.purgeBlockReason || app.busy || app.purgeJob.active ? " disabled" : "";
   const chosen = app.latestToDelete.has(b.id);
-  const label = chosen ? "Conservar" : "Eliminar…";
+  const label = chosen ? "Conservar" : "Descartar";
   const tip = chosen
     ? "Deja de estar elegida para «Eliminación inmediata»"
     : app.purgeBlockReason || "La elige para «Eliminación inmediata»; no se borra hasta ejecutarla";
@@ -781,7 +781,7 @@ function renderConservedCell(versions, rowspan) {
     .map((b) => {
       const { button, note } = conservedAction(b);
       const tip = `Fecha del bundle: ${fmtText(b.fecha)}\nFecha de marca: ${fmtText(b.fecha_marca)}\n${b.s3_path || ""}`;
-      return `<li title="${escAttr(tip)}"><div class="conserved-info"><span>${escHtml(fmtText(b.bundle_name))}</span><span class="conserved-by">Marcado por ${escHtml(fmtText(b.por))}</span>${note ? `<span class="latest-note">${escHtml(note)}</span>` : ""}</div>${button}</li>`;
+      return `<li data-move="R:${escAttr(b.id)}" title="${escAttr(tip)}"><div class="conserved-info"><span>${escHtml(fmtText(b.bundle_name))}</span><span class="conserved-by">Marcado por ${escHtml(fmtText(b.por))}</span>${note ? `<span class="latest-note">${escHtml(note)}</span>` : ""}</div>${button}</li>`;
     })
     .join("");
   return `<td class="conserved-cell" rowspan="${rowspan}">${entries ? `<ul class="conserved-list">${entries}</ul>` : "—"}</td>`;
@@ -833,7 +833,7 @@ function renderCiclo() {
     .map((proyecto) => {
       const versions = leftGroups.get(proyecto) || [];
       const span = Math.max(1, versions.length);
-      const projectCell = `<td class="project-cell" rowspan="${span}">${escHtml(proyecto)}</td>`;
+      const projectCell = `<td class="project-cell" data-move="P:${escAttr(proyecto)}" rowspan="${span}">${escHtml(proyecto)}</td>`;
       const conservedCell = renderConservedCell(rightGroups.get(proyecto) || [], span);
       if (!versions.length) return `<tr class="project-start">${projectCell}<td>—</td><td>—</td><td class="cell-size">—</td><td>—</td><td>—</td>${conservedCell}</tr>`;
       return versions
@@ -842,7 +842,7 @@ function renderCiclo() {
           const green = isKept && !app.latestToDelete.has(b.id);
           const cls = [idx === 0 ? "project-start" : "", green ? "is-kept" : ""].join(" ").trim();
           const action = isKept ? keptAction(b) : actionBtn(b, b.conservado ? "release" : "conserve");
-          return `<tr class="${cls}">${idx === 0 ? projectCell : ""}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td class="state-cell">${stateLabel(b)}</td><td>${action}</td>${idx === 0 ? conservedCell : ""}</tr>`;
+          return `<tr class="${cls}" data-move="L:${escAttr(b.id)}">${idx === 0 ? projectCell : ""}<td title="${escAttr(b.s3_path)}"><div class="version-cell"><span>${escHtml(b.bundle_name)}</span>${green ? "" : infoBtn(b)}</div></td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td class="state-cell">${stateLabel(b)}</td><td>${action}</td>${idx === 0 ? conservedCell : ""}</tr>`;
         })
         .join("");
     })
@@ -1156,10 +1156,105 @@ async function changeBulk(scope) {
   if (app.busy || !app.canEdit || !ids.length) return;
   // "Volver a conservar" solo deshace una liberación: no se confirma.
   if (scope !== "restore" && !(await window.confirmAction(bulkConfirm(scope, ids.length)))) return;
-  await changeConserved(action, ids);
+  await changeConserved(action, ids, scope);
 }
 
-async function changeConserved(action, ids) {
+/* ---- Transición entre "Acción" y "Versiones conservadas" ----------------
+   La tabla se dibuja de nuevo con cada cambio: se comparan las posiciones de
+   antes y después para que las versiones se deslicen en lugar de saltar.
+   data-move: "L:" fila de la izquierda, "R:" versión conservada, "P:" proyecto. */
+const MOVE_MS = 320;
+const FLASH_MS = 1200;
+
+/* Celdas propias de la fila, sin las que comparte todo el proyecto. */
+function ownCells(row) {
+  return [...row.cells].filter((c) => !c.matches(".project-cell, .conserved-cell"));
+}
+
+function movePositions() {
+  const nodes = new Map();
+  for (const node of $$(".cycle-table [data-move]")) {
+    const box = (node.tagName === "TR" ? ownCells(node)[0] : node).getBoundingClientRect();
+    nodes.set(node.dataset.move, { node, left: box.left, top: box.top, bottom: box.bottom });
+  }
+  return nodes;
+}
+
+function animateMoves(before, ids, action) {
+  const wrap = $(".cycle-table")?.closest(".table-wrap");
+  if (!wrap || !wrap.animate) return;
+  const after = movePositions(); // todas las lecturas antes de animar
+  const view = wrap.getBoundingClientRect();
+  const visible = (p) => p.bottom > Math.max(0, view.top) && p.top < Math.min(innerHeight, view.bottom);
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const slide = (node, dx, dy) =>
+    node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: MOVE_MS, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+  const cellsOf = (node) => (node.tagName === "TR" ? ownCells(node) : [node]);
+
+  if (!still && ids.length === 1) {
+    const shift = (key) => (before.has(key) && after.has(key) ? before.get(key).top - after.get(key).top : 0);
+    for (const [key, now] of after) {
+      const old = before.get(key);
+      if (!old || !(visible(now) || visible(old))) continue;
+      const side = key.slice(0, 2);
+      const dy = old.top - now.top;
+      if (side === "P:") {
+        // Sin versiones a la izquierda la fila no tiene "L:": se mueve completa.
+        const row = now.node.parentElement;
+        if (dy) for (const cell of row.querySelectorAll(row.dataset.move ? ".project-cell, .conserved-cell" : "td")) slide(cell, 0, dy);
+      } else if (side === "L:") {
+        if (dy) for (const cell of ownCells(now.node)) slide(cell, 0, dy);
+      } else {
+        // Su celda ya se desliza con el proyecto: solo falta la diferencia.
+        const own = dy - shift(now.node.closest("tr").querySelector(".project-cell").dataset.move);
+        if (own) slide(now.node, 0, own);
+      }
+    }
+    // La versión que cambió de columna parte de donde estaba.
+    const [from, to] = action === "conserve" ? ["L:", "R:"] : ["R:", "L:"];
+    const origin = before.get(from + ids[0]);
+    const target = after.get(to + ids[0]);
+    if (origin && target && !before.has(to + ids[0])) {
+      const [first, ...rest] = cellsOf(target.node);
+      slide(first.querySelector(".version-cell") || first, origin.left - target.left, origin.top - target.top);
+      for (const cell of rest) cell.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOVE_MS });
+    }
+  }
+
+  const color = `color-mix(in srgb, var(${action === "conserve" ? "--ok" : "--ink"}) 32%, transparent)`;
+  for (const id of ids) {
+    const target = action === "conserve" ? after.get(`R:${id}`) : after.get(`L:${id}`) || after.get(`R:${id}`);
+    if (!target || !visible(target)) continue;
+    for (const cell of cellsOf(target.node)) cell.animate([{ backgroundColor: color, offset: 0 }], { duration: FLASH_MS, easing: "ease-out" });
+  }
+}
+
+/* Deshabilita los botones sin redibujar la tabla e indica cuál se está guardando. */
+function showSaving(selector) {
+  const host = $("#main-content-container");
+  for (const btn of $$(".status-toggle-btn, #btn-purge", host)) btn.disabled = true;
+  const pressed = $(selector, host);
+  if (!pressed) return;
+  pressed.style.minWidth = `${pressed.offsetWidth}px`;
+  pressed.textContent = "Guardando…";
+}
+
+/* Al redibujar se pierde el foco: vuelve al botón de la versión que cambió. */
+function restoreFocus(ids, scope) {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const id = CSS.escape(ids[0]);
+  const options = scope ? [`[data-bulk="${scope}"]`, "[data-bulk]"] : [`[data-action][data-id="${id}"]`, `[data-latest="${id}"]`];
+  for (const sel of options) {
+    const btn = $$(sel).find((b) => !b.disabled);
+    if (btn) {
+      btn.focus({ preventScroll: true });
+      return;
+    }
+  }
+}
+
+/* `scope`: el botón en bloque que originó el cambio, si fue uno. */
+async function changeConserved(action, ids, scope = "") {
   const app = window.AppState;
   if (app.busy || !ids.length) return;
   if (!app.canEdit) {
@@ -1167,10 +1262,12 @@ async function changeConserved(action, ids) {
     return;
   }
   hideError();
+  let saved = false;
   try {
     setBusy(true);
-    renderMain(); // deshabilita los botones mientras se guarda
+    showSaving(scope ? `[data-bulk="${scope}"]` : `[data-action][data-id="${CSS.escape(ids[0])}"]`);
     await postJson(action === "release" ? API.release : API.conserve, { ids });
+    saved = true;
     app.changes += 1;
     const set = new Set(ids);
     if (action === "release") {
@@ -1202,7 +1299,10 @@ async function changeConserved(action, ids) {
     showError(`No fue posible guardar el cambio: ${error.message || error}`);
   } finally {
     setBusy(false);
+    const before = movePositions();
     renderAll();
+    if (saved) animateMoves(before, ids, action);
+    restoreFocus(ids, scope);
   }
 }
 

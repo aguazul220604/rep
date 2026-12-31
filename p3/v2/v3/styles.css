@@ -1188,7 +1188,8 @@ footer.masthead .masthead-sub {
   transition:
     border-color var(--t-state) ease,
     background-color var(--t-state) ease,
-    transform var(--t-state) var(--ease);
+    transform var(--t-state) var(--ease),
+    opacity 0.25s ease;
   white-space: nowrap;
   flex: none;
 }

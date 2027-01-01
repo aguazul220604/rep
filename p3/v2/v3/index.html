@@ -1686,6 +1686,27 @@
       </div>
     </div>
 
+    <div class="confirm" id="table-modal" hidden>
+      <div class="confirm-backdrop" data-table-close aria-hidden="true"></div>
+      <div
+        class="confirm-dialog table-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="table-modal-title"
+      >
+        <div class="backup-head">
+          <h2 class="table-dialog-title" id="table-modal-title">—</h2>
+          <div class="backup-tools">
+            <button class="btn btn-secondary" type="button" data-backup-sort></button>
+            <button class="btn btn-secondary" type="button" data-table-close>
+              Cerrar
+            </button>
+          </div>
+        </div>
+        <div class="table-dialog-body" id="table-modal-body"></div>
+      </div>
+    </div>
+
     <script src="app.js"></script>
   </body>
 </html>

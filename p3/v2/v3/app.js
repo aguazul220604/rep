@@ -193,6 +193,7 @@ window.AppState = {
   backupShowDeleted: false,
   purgeBlockReason: "",
   purgeJob: { active: false, message: "" },
+  openDetails: new Set(), // colapsables abiertos: se conservan al volver a dibujar
   latestToDelete: new Set(), // últimas versiones elegidas; no se guarda, solo aplica al botón
   conservedCount: 0,
   mode: "preview",
@@ -512,6 +513,7 @@ function renderMain() {
   $$(".table-wrap", host).forEach((n, i) => {
     if (scrolls[i]) [n.scrollTop, n.scrollLeft] = scrolls[i];
   });
+  renderBackupTableModal();
 }
 
 function groupByProject(items) {
@@ -522,6 +524,19 @@ function groupByProject(items) {
     groups.get(key).push(b);
   }
   return groups;
+}
+
+/* El proyecto ya no existe en Dataiku, según el último respaldo con API key. */
+function isInactive(proyecto) {
+  return window.AppState.projects[proyecto]?.existe === false;
+}
+
+/* Colapsable de proyectos no vigentes, cerrado por defecto. */
+function inactiveDetails(key, count, meta, note, content) {
+  if (!count) return "";
+  return `<section class="state-block"><details class="recent-details" data-keep="${key}"${window.AppState.openDetails.has(key) ? " open" : ""}>
+    <summary class="recent-summary"><h3 class="field-label inactive-title">Proyectos no vigentes en Dataiku (${count})</h3><span class="recent-summary-meta">${escHtml(meta)}</span></summary>
+    <div class="recent-body"><p class="recent-note">${note}</p>${content}</div></details></section>`;
 }
 
 /* El botón dice lo que hace; lo que pasará con la versión está en "Estado". */
@@ -567,7 +582,7 @@ function deleteImpact(b) {
   const created = parseDate(b.fecha);
   const newer = left.filter((v) => parseDate(v.fecha) >= created);
   if (info.existe === false) {
-    return { level: "alto", left, reason: "El proyecto no aparece en Dataiku (fue eliminado o la webapp no tiene acceso), por lo que es posible que no se pueda generar otro respaldo." };
+    return { level: "alto", left, reason: "El proyecto no está vigente en Dataiku, por lo que es posible que no se pueda generar otro respaldo." };
   }
   if (left.length === 0) {
     return { level: "alto", left, reason: "Si se elimina, no quedará ningún respaldo del proyecto en S3." };
@@ -767,7 +782,57 @@ function cycleRows() {
   const leftIds = new Set(left.map((b) => b.id));
   // Un liberado que no aparece a la izquierda (p. ej. uno reciente) sigue en su columna.
   const right = [...app.conserved, ...[...app.released.values()].filter((b) => !leftIds.has(b.id))];
-  return { left: left.sort(byProjectNewest), right: right.sort(byProjectNewest) };
+  const current = (b) => !isInactive(b.proyecto); // los demás van en su propio colapsable
+  return { left: left.filter(current).sort(byProjectNewest), right: right.filter(current).sort(byProjectNewest) };
+}
+
+/* Todas las versiones en S3 de los proyectos no vigentes, también las recientes. */
+function inactiveVersions() {
+  const app = window.AppState;
+  const known = new Map([...app.recent, ...app.bundles].map((b) => [b.id, b]));
+  return Object.entries(app.projects)
+    .filter(([, info]) => info.existe === false)
+    .flatMap(([proyecto, info]) =>
+      info.versiones.map((v) => ({ conservado: v.motivo === "Conservado", ...v, proyecto, ...known.get(v.id), listed: known.has(v.id) })),
+    )
+    .sort(byProjectNewest);
+}
+
+/* Motivo por el que no se puede eliminar un bundle no vigente, o "". */
+function inactiveBlockReason(b) {
+  const app = window.AppState;
+  if (app.purgeBlockReason) return app.purgeBlockReason;
+  if (app.mode === "pending") return "Con un ciclo en curso no se eliminan bundles de proyectos no vigentes";
+  if (b.conservado) return "El bundle está conservado: se requiere liberarlo antes";
+  return app.busy || app.purgeJob.active ? "Existe una operación en curso" : "";
+}
+
+function renderInactiveVersions() {
+  const items = inactiveVersions();
+  const groups = groupByProject(items);
+  const leaving = new Set(bundlesToDelete().map((b) => b.id));
+  const n = items.filter((b) => leaving.has(b.id)).length;
+  const rows = [...groups.entries()]
+    .map(([proyecto, versions]) =>
+      versions
+        .map((b, idx) => {
+          const cell = idx === 0 ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}<span class="project-count">${plural(versions.length, "versión", "versiones")}</span></td>` : "";
+          const reason = inactiveBlockReason(b);
+          const state = b.listed || b.conservado ? stateLabel(b) : `<span class="state-badge">Siguiente ciclo</span>`;
+          return `<tr class="${idx === 0 ? "project-start" : ""}">${cell}<td title="${escAttr(b.s3_path || "")}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td class="state-cell">${state}</td><td><div class="inactive-actions">${actionBtn(b, b.conservado ? "release" : "conserve")}<button class="status-toggle-btn is-danger" type="button" data-inactive="${escAttr(b.id)}"${reason ? ` disabled title="${escAttr(reason)}"` : ""} aria-label="Eliminar: ${escAttr(b.bundle_name)}">Eliminar</button></div></td></tr>`;
+        })
+        .join(""),
+    )
+    .join("");
+  return inactiveDetails(
+    "inactive-cycle",
+    groups.size,
+    `${plural(items.length, "versión", "versiones")}${n ? ` · ${n} se ${n === 1 ? "eliminará" : "eliminarán"} en el ciclo` : ""}`,
+    "Proyectos eliminados de Dataiku, o creados de nuevo con otra clave, que aún tienen respaldos en S3. La depuración automática les aplica la misma regla y conserva su última versión. El botón <strong>Eliminar</strong> borra un solo bundle de inmediato.",
+    `<div class="table-wrap"><table class="table" aria-label="Versiones de proyectos no vigentes">
+      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col" class="cell-size">Tamaño</th><th scope="col">Estado</th><th scope="col">Acción</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`,
+  );
 }
 
 /* Botón y nota de una versión en la columna "Versiones conservadas". */
@@ -828,7 +893,7 @@ function renderCiclo() {
   const rightGroups = groupByProject(right);
   const projects = [...new Set([...leftGroups.keys(), ...rightGroups.keys()])].sort((a, b) => a.localeCompare(b));
   let rows = "";
-  if (items.length === 0) {
+  if (!items.some((b) => !isInactive(b.proyecto))) {
     rows = `<tr><td colspan="7">${escHtml(
       app.mode === "pending"
         ? "No hay bundles en el ciclo en curso."
@@ -865,6 +930,7 @@ function renderCiclo() {
       <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col" class="cell-size">Tamaño</th><th scope="col">Estado</th><th scope="col">Acción<div class="bulk-actions">${bulkBtn("cycle")}</div></th><th scope="col">Versiones conservadas<div class="bulk-actions">${bulkBtn("conserved")}${releasedToRestore().length ? bulkBtn("restore") : ""}</div></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
+    ${renderInactiveVersions()}
     ${slipClose(`${plural(candidates, "candidato", "candidatos")} · ${toDelete} se ${toDelete === 1 ? "eliminará" : "eliminarán"} · ${plural(app.conserved.length, "conservado", "conservados")} · en verde, lo que no se elimina${app.scanTs ? ` · escaneo de S3: ${app.scanTs}` : ""}`)}`;
 }
 
@@ -972,7 +1038,9 @@ function renderBackupProjects(projects) {
     .map(
       (p) =>
         `<tr><td class="project-cell">${escHtml(p.proyecto)}</td><td class="cell-date">${escHtml(fmtText(p.fecha))}</td><td class="cell-size">${ago(p.dias)}</td><td class="cell-size">${p.versiones}</td><td class="cell-id" title="${escAttr(p.s3_path || "")}">${escHtml(fmtText(p.bundle_name))}</td><td class="state-cell">${
-          p.error
+          p.vigente === false
+            ? state("", "", "Proyecto no vigente")
+            : p.error
             ? state("is-delete", "✖", "Error en el último intento", p.error)
             : p.aviso
               ? state("is-warn", "⚠", "Respaldado como exportación de proyecto", `No se pudo generar el bundle: ${p.aviso}`)
@@ -980,9 +1048,69 @@ function renderBackupProjects(projects) {
         }</td></tr>`,
     )
     .join("");
-  return `<div class="table-wrap backup-scroll"><table class="table" aria-label="Último respaldo por proyecto">
+  return `<div class="table-wrap backup-scroll" tabindex="0"><table class="table" aria-label="Último respaldo por proyecto">
     <thead><tr><th scope="col">Proyecto</th><th scope="col">Último respaldo</th><th scope="col" class="cell-size">Antigüedad</th><th scope="col" class="cell-size">Versiones en S3</th><th scope="col">Bundle</th><th scope="col">Estado</th></tr></thead>
     <tbody>${rows || `<tr><td colspan="6">No hay respaldos en S3.</td></tr>`}</tbody></table></div>`;
+}
+
+/* Los proyectos no vigentes van en su propio colapsable. */
+function currentBackups() {
+  return (window.AppState.backups.projects || []).filter((p) => p.vigente !== false);
+}
+
+function backupSortLabel() {
+  return window.AppState.backupSort === "age" ? "Ordenar por proyecto" : "Ordenar por antigüedad";
+}
+
+function backupTableTitle() {
+  return `Último respaldo por proyecto (${currentBackups().length})`;
+}
+
+const EXPAND_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>`;
+
+/* Contenido del modal. Los botones no se redibujan, para no perder el foco. */
+function renderBackupTableModal() {
+  const modal = $("#table-modal");
+  if (!modal || modal.hidden) return;
+  const top = $(".table-wrap", modal)?.scrollTop || 0;
+  $("#table-modal-title").textContent = backupTableTitle();
+  $("[data-backup-sort]", modal).textContent = backupSortLabel();
+  $("#table-modal-body").innerHTML = renderBackupProjects(currentBackups());
+  $(".table-wrap", modal).scrollTop = top;
+}
+
+function openBackupTable() {
+  const modal = $("#table-modal");
+  if (!modal || !modal.hidden) return;
+  const closeBtn = $("button[data-table-close]", modal);
+  function close() {
+    modal.hidden = true;
+    $("#table-modal-body").innerHTML = "";
+    document.body.classList.remove("confirm-open");
+    modal.removeEventListener("click", onClick);
+    document.removeEventListener("keydown", onKeyDown);
+    // La página pudo redibujarse: se busca el botón actual.
+    $("#btn-backup-expand")?.focus({ preventScroll: true });
+  }
+  function onClick(event) {
+    if (event.target.closest("[data-table-close]")) close();
+  }
+  function onKeyDown(event) {
+    if (event.key === "Escape") close();
+    if (event.key === "Tab") {
+      // El foco circula entre los controles del modal.
+      const stops = [...$$("button", modal), $(".table-wrap", modal)];
+      const step = event.shiftKey ? -1 : 1;
+      event.preventDefault();
+      stops[(stops.indexOf(document.activeElement) + step + stops.length) % stops.length].focus();
+    }
+  }
+  modal.hidden = false;
+  document.body.classList.add("confirm-open");
+  renderBackupTableModal();
+  modal.addEventListener("click", onClick);
+  document.addEventListener("keydown", onKeyDown);
+  closeBtn.focus();
 }
 
 function runDetail(r) {
@@ -1009,11 +1137,20 @@ function renderBackupRuns(runs) {
 function renderRespaldos() {
   const app = window.AppState;
   const b = app.backups || {};
+  const inactive = (b.projects || []).filter((p) => p.vigente === false);
   return `${slipOpen("GESTIÓN DE CREACIÓN DE RESPALDOS")}
     <section class="state-block" id="backup-job" aria-live="polite">${renderBackupJob()}</section>
     <section class="state-block">${renderBackupChartHead()}</section>
-    <section class="state-block"><div class="backup-head"><h3 class="field-label">Último respaldo por proyecto (${(b.projects || []).length})</h3>
-      <button class="btn btn-secondary" type="button" id="btn-backup-sort">${app.backupSort === "age" ? "Ordenar por proyecto" : "Ordenar por antigüedad"}</button></div>${renderBackupProjects(b.projects || [])}</section>
+    <section class="state-block"><div class="backup-head"><h3 class="field-label">${backupTableTitle()}</h3>
+      <div class="backup-tools"><button class="btn btn-secondary" type="button" data-backup-sort>${backupSortLabel()}</button>
+      <button class="btn btn-secondary btn-icon" type="button" id="btn-backup-expand" aria-haspopup="dialog" title="Ampliar tabla" aria-label="Ampliar tabla">${EXPAND_ICON}</button></div></div>${renderBackupProjects(currentBackups())}</section>
+    ${inactiveDetails(
+      "inactive-backups",
+      inactive.length,
+      plural(inactive.reduce((n, p) => n + p.versiones, 0), "versión en S3", "versiones en S3"),
+      "Proyectos eliminados de Dataiku, o creados de nuevo con otra clave, que aún tienen respaldos en S3. Ya no se generan respaldos nuevos de ellos. Sus bundles se administran en la sección de depuración.",
+      renderBackupProjects(inactive),
+    )}
     <section class="state-block"><h3 class="field-label">Historial de ejecuciones (últimas 30)</h3>${renderBackupRuns(b.runs || [])}</section>
     </article>`;
 }
@@ -1073,7 +1210,7 @@ function renderRecentSection() {
   if (sortBtn) {
     sortBtn.textContent = app.recentSort === "proximity" ? "Ordenar por proyecto" : "Ordenar por proximidad";
   }
-  const items = app.recent.filter((b) => b.razon === "reciente");
+  const items = app.recent.filter((b) => b.razon === "reciente" && !isInactive(b.proyecto));
   if (countEl) countEl.textContent = app.isLoading ? "Cargando…" : `${items.length} bundles`;
   if (!contentEl) return;
   if (app.isLoading) {
@@ -1435,6 +1572,7 @@ async function followPurge(requestId) {
         if (r.errores) parts.push(`${r.errores} con error`);
         return `Eliminación terminada: ${parts.join(" · ")}. El detalle está disponible en «Reporte de la última depuración».`;
       }
+      if (st.failed?.solicitud === requestId) return `No se eliminó ningún bundle: ${st.failed.motivo}`;
       if (st.running) {
         seenRunning = true;
         idle = 0;
@@ -1477,19 +1615,44 @@ async function startPurge() {
     confirmLabel: "Eliminar",
   });
   if (!ok || app.purgeJob.active) return;
+  await runPurge(targets.length, {
+    ids: targets.filter((b) => !isLatest(b)).map((b) => b.id),
+    ultimas: targets.filter(isLatest).map((b) => b.id),
+  });
+}
+
+/* Un bundle de un proyecto no vigente: una confirmación por cada uno. */
+async function startInactivePurge(id) {
+  const app = window.AppState;
+  const b = inactiveVersions().find((x) => x.id === id);
+  if (!b || inactiveBlockReason(b)) return;
+  const left = app.projects[b.proyecto].versiones.length - 1;
+  const ok = await window.confirmAction({
+    title: "Eliminar bundle de un proyecto no vigente",
+    message: [
+      `Proyecto: ${b.proyecto}\nBundle: ${b.bundle_name}\nFecha: ${fmtText(b.fecha)}\nTamaño: ${fmtSize(b.size_mb)}`,
+      left
+        ? `${left === 1 ? "Quedará" : "Quedarán"} ${plural(left, "versión", "versiones")} del proyecto en S3.`
+        : "Es el único respaldo del proyecto en S3. Como ya no existe en Dataiku, no se podrá generar otro.",
+      "Esta acción es irreversible.",
+    ].join("\n\n"),
+    confirmLabel: "Eliminar",
+  });
+  if (!ok || inactiveBlockReason(b)) return;
+  await runPurge(1, { no_vigente: id });
+}
+
+async function runPurge(count, body) {
+  const app = window.AppState;
   hideError();
   app.purgeJob = { active: true, message: "" };
   renderPreloader(
-    `Eliminando ${plural(targets.length, "bundle", "bundles")} de S3… Puede tardar varios minutos. El proceso continúa aunque se cierre esta página.`,
+    `Eliminando ${plural(count, "bundle", "bundles")} de S3… Puede tardar varios minutos. El proceso continúa aunque se cierre esta página.`,
   );
   renderAll();
   let message = "";
   try {
-    const res = await postJson(API.purgeRun, {
-      confirm: true,
-      ids: targets.filter((b) => !isLatest(b)).map((b) => b.id),
-      ultimas: targets.filter(isLatest).map((b) => b.id),
-    });
+    const res = await postJson(API.purgeRun, { confirm: true, ...body });
     message = await followPurge(res.solicitud);
   } catch (error) {
     app.purgeJob = { active: false, message: "" };
@@ -1599,10 +1762,17 @@ document.addEventListener("click", (e) => {
     startPurge();
     return;
   }
-  if (e.target?.closest?.("#btn-backup-sort")) {
+  if (e.target?.closest?.("#btn-backup-expand")) {
+    openBackupTable();
+    return;
+  }
+  const sort = e.target?.closest?.("[data-backup-sort]");
+  if (sort) {
     const app = window.AppState;
     app.backupSort = app.backupSort === "age" ? "project" : "age";
     renderMain();
+    // El botón del modal no se redibuja; el de la página sí.
+    if (!sort.isConnected) $("#main-content-container [data-backup-sort]")?.focus({ preventScroll: true });
     return;
   }
   const latest = e.target?.closest?.("[data-latest]");
@@ -1613,6 +1783,11 @@ document.addEventListener("click", (e) => {
     renderMain();
     renderSummary();
     $(`[data-latest="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  const inactive = e.target?.closest?.("[data-inactive]");
+  if (inactive && !inactive.disabled) {
+    startInactivePurge(inactive.dataset.inactive);
     return;
   }
   const info = e.target?.closest?.("[data-info]");
@@ -1630,6 +1805,16 @@ document.addEventListener("click", (e) => {
     changeConserved(btn.dataset.action, [btn.dataset.id]);
   }
 });
+
+// "toggle" no burbujea: se escucha en la fase de captura.
+document.addEventListener(
+  "toggle",
+  (e) => {
+    const key = e.target?.dataset?.keep;
+    if (key) window.AppState.openDetails[e.target.open ? "add" : "delete"](key);
+  },
+  true,
+);
 
 document.addEventListener("change", (e) => {
   if (e.target?.id === "backup-show-deleted") {

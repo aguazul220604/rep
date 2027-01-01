@@ -42,7 +42,7 @@ DEFAULTS = {
     "LC_TZ": "America/Mexico_City",
     "LC_LOCK_TTL_HORAS": 6,
     "LC_WEBAPP_URL": "",
-    "LC_API_KEY_SECRET": "",   # NOMBRE del secreto (no la key) con la API key que usa RESPALDO
+    "LC_API_KEY_SECRET": "",   # NOMBRE del secreto (no la key) con la API key que usa RESPALDO; vacío: DSS_API_KEY del entorno
     "LC_DSS_URL": "",          # URL de DSS para esa API key; vacía: http://{hostname}:11000
     "LC_MIGRAR_HISTORICAL": "true",              # false: no hay nada que migrar de la webapp anterior
     "LC_SCENARIO_RESPALDO": "RESPALDO",          # id del scenario que lanza el botón

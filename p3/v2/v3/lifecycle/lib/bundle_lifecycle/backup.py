@@ -101,6 +101,10 @@ def _env_api_key():
     return os.environ.get("DSS_API_KEY", "").strip()
 
 
+def _uses_api_key(settings):
+    return bool(settings.api_key_secret or _env_api_key())
+
+
 def _auth_source(settings):
     if settings.api_key_secret:
         return "API key"
@@ -130,6 +134,31 @@ def _client(settings, server):
         return client
     import dataiku
     return dataiku.api_client()
+
+
+def listed_projects(settings, server):
+    """Claves de los proyectos que existen ahora en DSS. Exige una API key: los
+    permisos de Run as solo muestran una parte y los demás parecerían no existir."""
+    if not _uses_api_key(settings):
+        raise RuntimeError("Se requiere la API key (LC_API_KEY_SECRET) para comprobar qué proyectos "
+                           "existen en Dataiku.")
+    keys = set(_client(settings, server).list_project_keys() or [])
+    if not keys:
+        raise RuntimeError("DSS no devolvió ningún proyecto; no se puede comprobar cuáles existen.")
+    return keys
+
+
+def _save_projects(state, settings, keys):
+    """Lista con la que la webapp distingue los proyectos no vigentes. Sin API key
+    no se ven todos: solo se agregan los nuevos a una lista ya confiable."""
+    if not keys:
+        return
+    if _uses_api_key(settings):
+        state.save_projects(keys)
+        return
+    known = state.projects()
+    if known is not None and keys - known:
+        state.save_projects(keys | known)
 
 
 def _last_modified(project_info):
@@ -179,6 +208,7 @@ def run_new(folder, state, settings, server, log=print, force=False, on_progress
     projects = sorted((p for p in projects if p.get("projectKey")), key=lambda p: p["projectKey"])
     log("Proyectos visibles: %d (%s)" % (
         len(projects), _auth_source(settings)))
+    _save_projects(state, settings, {p["projectKey"] for p in projects})
     for idx, info in enumerate(projects):
         pkey = info["projectKey"]
         if on_progress:

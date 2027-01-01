@@ -155,26 +155,21 @@ def _state_read_error(e):
 # --------------------------------------------------------------------------
 # Lectura
 # --------------------------------------------------------------------------
-def _visible_projects(server):
-    """Proyectos que ve el usuario del backend, o None si no se puede saber.
+def _existing_projects(server, state):
+    """Proyectos que existen en DSS, según el último RESPALDO con API key, o None
+    si no se sabe. No se usan los permisos del backend: pueden ser parciales.
     El pool de PROD y COB mezcla proyectos de dos servidores: no se evalúa."""
-    if server["scope"] == "LEGACY":
-        return None
-    try:
-        return set(dataiku.api_client().list_project_keys()) or None
-    except Exception:
-        return None
+    return None if server["scope"] == "LEGACY" else state.projects()
 
 
-def _project_info(records, conserved, protected, server):
+def _project_info(records, conserved, protected, existing):
     """Versiones en S3 de cada proyecto, para el detalle de cada bundle.
-    Es informativo: la depuración no lo usa."""
+    `existe` es False en los proyectos no vigentes: la webapp los separa."""
     reasons = {rec["id"]: REASON_LABELS.get(reason, reason) for rec, reason in protected}
-    visible = _visible_projects(server)
     out = {}
     for rec in sorted(records, key=lambda r: (r["fecha"], r["bundle_name"]), reverse=True):
         pkey = rec["proyecto"]
-        info = out.setdefault(pkey, {"existe": None if visible is None else pkey in visible,
+        info = out.setdefault(pkey, {"existe": None if existing is None else pkey in existing,
                                      "versiones": []})
         info["versiones"].append({
             "id": rec["id"], "bundle_name": rec["bundle_name"],
@@ -258,7 +253,7 @@ def api_bundles():
 
     return jsonify({
         "status": "success", "mode": mode, "bundles": items, "recent": recent,
-        "projects": _project_info(records, conserved, protected, server),
+        "projects": _project_info(records, conserved, protected, _existing_projects(server, state)),
         "purge_block_reason": _purge_block_reason(settings, server, _auth(), cycle),
         "deadline": cycle.get("deadline") if mode == "pending" else "",
         "scan_ts": scan_ts, "cache_hit": cache_hit, "revision": revision,
@@ -438,10 +433,14 @@ def api_backups():
         elif info.get("aviso") and pkey in projects:
             projects[pkey]["aviso"] = info["aviso"]
 
+    existing = _existing_projects(server, state)
     rows = []
     for pkey, row in projects.items():
         fecha = row["fecha"]
-        rows.append(dict(row, proyecto=pkey,
+        vigente = None if existing is None else pkey in existing
+        if vigente is False and not row["versiones"]:
+            continue  # ya no existe ni en DSS ni en S3
+        rows.append(dict(row, proyecto=pkey, vigente=vigente,
                          fecha=fecha.strftime("%Y-%m-%d %H:%M:%S") if fecha else "",
                          dias=max(0, (now.date() - fecha.date()).days) if fecha else None))
     rows.sort(key=lambda r: r["proyecto"])
@@ -526,7 +525,9 @@ def api_purge_status():
     except Exception as e:
         return _err("No fue posible consultar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
     result = state.cycle().get("last_result") or {}
-    return jsonify({"status": "success", "running": running, "last_result": result})
+    req = state.purge_request()
+    return jsonify({"status": "success", "running": running, "last_result": result,
+                    "failed": {"solicitud": req.get("id"), "motivo": req["fallo"]} if req.get("fallo") else {}})
 
 
 @app.route("/purge/run", methods=["POST"])
@@ -542,6 +543,14 @@ def api_purge_run():
         return _err("Se requiere confirmar la eliminación.")
     # `ultimas`: últimas versiones que el usuario eligió eliminar de forma expresa.
     ids, latest = data.get("ids") or [], data.get("ultimas") or []
+    # `no_vigente`: un solo bundle de un proyecto que ya no existe en Dataiku.
+    inactive = data.get("no_vigente") or ""
+    if inactive:
+        if not isinstance(inactive, str) or ids or latest:
+            return _err("'no_vigente' debe ser un solo id, sin 'ids' ni 'ultimas'.")
+        if cycle.get("status") == "pending":
+            return _err("Con un ciclo en curso no se eliminan bundles de proyectos no vigentes.", 409)
+        return _launch_inactive(settings, server, folder, state, auth, inactive)
     if not all(isinstance(x, list) and all(isinstance(i, str) for i in x) for x in (ids, latest)) \
             or not ids + latest:
         return _err("Se requiere una lista 'ids' o 'ultimas'.")
@@ -561,6 +570,24 @@ def api_purge_run():
         changed = bool(set(ids) - {r["id"] for r in candidates} or set(latest) - allowed_latest)
     if changed:
         return _err("La lista cambió desde que se cargó la página. Se requiere actualizarla y revisarla nuevamente.", 409)
+    return _launch_purge(settings, state, now, {"ids": ids, "ultimas": latest, "usuario": auth["authIdentifier"]})
+
+
+def _launch_inactive(settings, server, folder, state, auth, bundle):
+    """El scenario vuelve a comprobar en DSS que el proyecto no existe."""
+    try:
+        records, _, _ = _records(folder, server["scope"], force=True)
+    except Exception as e:
+        return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
+    rec = next((r for r in records if r["id"] == bundle), None)
+    existing = _existing_projects(server, state)
+    if rec is None or existing is None or rec["proyecto"] in existing or bundle in state.conserved():
+        return _err("El bundle ya no existe, está conservado o su proyecto está vigente. Se requiere actualizar la página.", 409)
+    return _launch_purge(settings, state, cal.now_local(settings.tz),
+                         {"ids": [], "ultimas": [], "no_vigente": bundle, "usuario": auth["authIdentifier"]})
+
+
+def _launch_purge(settings, state, now, body):
     try:
         scenario = _purge_scenario(settings)
         if scenario.get_current_run() is not None:
@@ -568,7 +595,7 @@ def api_purge_run():
         if any(state.current_lock("RESPALDO@" + n, settings.lock_ttl_horas) for n in state.nicks):
             return _err("Existe un respaldo en curso. Se debe reintentar cuando finalice.", 409)
         request_id = now.strftime("%Y-%m-%d_%H%M%S")
-        state.save_purge_request({"id": request_id, "ids": ids, "ultimas": latest, "usuario": auth["authIdentifier"]})
+        state.save_purge_request(dict(body, id=request_id))
         scenario.run({"accion": "depurar_ahora", "solicitud": request_id})
     except Exception as e:
         app.logger.exception("No fue posible lanzar la depuración")

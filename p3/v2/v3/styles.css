@@ -26,6 +26,8 @@
   --panel: #082c36;
   --panel-raised: #0b3541;
   --panel-inset: #06252e;
+  --panel-focus: #104655;
+  --panel-focus-head: #17596b;
   --panel-ink: #f3fbfc;
   --panel-ink-mid: #c9e5ea;
   --panel-ink-soft: #a3c6ce;
@@ -635,24 +637,31 @@ body.confirm-open {
    color oscuro y rompe el contraste sobre el fondo petróleo del slip. Se fuerza
    el color claro con mayor especificidad. */
 #main-content-container .table,
+#table-modal .table,
 #main-content-container .table th,
-#main-content-container .table td {
+#table-modal .table th,
+#main-content-container .table td,
+#table-modal .table td {
   color: var(--ink) !important;
 }
-#main-content-container .table thead th {
+#main-content-container .table thead th,
+#table-modal .table thead th {
   color: var(--ink) !important;
   background: var(--paper-inset);
   border-bottom: none;
 }
-#main-content-container .table tbody tr {
+#main-content-container .table tbody tr,
+#table-modal .table tbody tr {
   background: transparent;
 }
-#main-content-container .table .project-cell {
+#main-content-container .table .project-cell,
+#table-modal .table .project-cell {
   color: var(--ink);
   font-weight: 700;
   border-right: 1px solid var(--rule-light);
 }
-#main-content-container .table tbody tr.project-start td {
+#main-content-container .table tbody tr.project-start td,
+#table-modal .table tbody tr.project-start td {
   border-top: none;
   box-shadow: inset 0 1px 0 var(--ink);
 }
@@ -789,6 +798,17 @@ body.confirm-open {
   flex-wrap: wrap;
   margin-bottom: var(--s3);
 }
+.inactive-title {
+  margin: 0;
+}
+.recent-details:not([open]) .recent-summary:has(.inactive-title) {
+  margin-bottom: 0;
+}
+.inactive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
 .recent-note {
   font-family: var(--font-display);
   font-size: var(--t-small);
@@ -805,7 +825,8 @@ body.confirm-open {
   padding: var(--s2) 0 0;
 }
 .state-block > .field-label,
-.backup-head > .field-label {
+.backup-head > .field-label,
+.recent-summary > .field-label {
   font-size: 1.125rem;
   color: var(--ink);
 }
@@ -1324,6 +1345,17 @@ footer.masthead .masthead-sub {
   gap: var(--s4);
   flex-wrap: wrap;
 }
+.backup-tools {
+  display: flex;
+  align-items: stretch;
+  gap: var(--s2);
+}
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: var(--s3);
+}
 /* Lista de Depuración: el encabezado y el botón Eliminar quedan a la mano */
 .list-scroll {
   max-height: calc(70vh / var(--escala));
@@ -1529,6 +1561,35 @@ footer.masthead .masthead-sub {
 .info-dialog .field-label {
   color: var(--panel-ink-soft);
 }
+/* Tabla ampliada: está fuera de .slip, así que define aquí los colores del panel. */
+.table-dialog {
+  --ink: var(--panel-ink);
+  --ink-mid: var(--panel-ink-mid);
+  --ink-soft: var(--panel-ink-soft);
+  --rule: var(--panel-rule);
+  --rule-strong: var(--panel-rule-strong);
+  --rule-light: var(--panel-rule-light);
+  --paper-raised: var(--panel-raised);
+  --paper-inset: var(--panel-inset);
+  display: flex;
+  flex-direction: column;
+  width: min(calc(1600px / var(--escala)), 100%);
+  max-height: calc(100vh / var(--escala) - 2 * var(--s6));
+  padding-bottom: var(--s6);
+}
+.table-dialog-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-heading);
+}
+.table-dialog-body {
+  display: flex;
+  min-height: 0;
+}
+.table-dialog .backup-scroll {
+  flex: 1;
+  max-height: none;
+}
 .info-summary {
   padding: var(--s3) var(--s4);
   border: 1px solid var(--panel-rule);
@@ -1596,8 +1657,16 @@ footer.masthead .masthead-sub {
 }
 
 /* Versiones conservadas: una celda por proyecto con su propia lista */
+/* Tabla principal de Depuración: más clara que el panel para que destaque. */
 .cycle-table {
+  background: var(--panel-focus);
   min-width: 1120px;
+}
+#main-content-container .cycle-table thead th {
+  background: var(--panel-focus-head);
+}
+.cycle-table .state-cell .latest-note {
+  color: var(--ink-mid);
 }
 .cycle-table .state-badge {
   white-space: nowrap;

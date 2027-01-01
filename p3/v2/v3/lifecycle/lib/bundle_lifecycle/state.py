@@ -12,6 +12,8 @@ que comparten el pool LEGACY, la carpeta de estado debe apuntar a la misma ruta
                                       de cada servidor (gana la marca más reciente)
   lifecycle/{scope}/deleted.json     registro de borrados (evita re-subidas)
   lifecycle/{scope}/backups.json     último respaldo por proyecto (flujo NEW)
+  lifecycle/{scope}/projects.json    proyectos que existen en DSS según el último RESPALDO
+                                      con API key (flujo NEW)
   lifecycle/{scope}/last_backup.json resumen de la última corrida de RESPALDO
   lifecycle/{scope}/progress.json    avance de la corrida de RESPALDO en curso
   lifecycle/{scope}/runs/*.json      historial: un archivo por corrida de RESPALDO
@@ -273,6 +275,15 @@ class State(object):
 
     def save_backups(self, value):
         self.write("backups", value)
+
+    def projects(self):
+        """Claves de los proyectos que existen en DSS, o None si no hay una lista confiable."""
+        keys = self.read_strict("projects", {}).get("claves")
+        return set(keys) if keys else None
+
+    def save_projects(self, keys):
+        self.write("projects", {"fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "claves": sorted(keys)})
 
     def save_last_backup(self, value):
         self.write("last_backup", value)

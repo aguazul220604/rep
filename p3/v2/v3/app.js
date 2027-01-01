@@ -119,12 +119,12 @@ function confirmAction(options = {}) {
   if (confirmBtn) confirmBtn.textContent = options.confirmLabel || "Confirmar";
 
   modal.hidden = false;
-  document.body.classList.add("confirm-open");
+  syncModalLock();
 
   return new Promise((resolve) => {
     function finish(result) {
       modal.hidden = true;
-      document.body.classList.remove("confirm-open");
+      syncModalLock();
       modal.removeEventListener("keydown", onKeyDown);
       confirmBtn?.removeEventListener("click", onConfirm);
       cancelEls.forEach((el) => el.removeEventListener("click", onCancel));
@@ -513,7 +513,7 @@ function renderMain() {
   $$(".table-wrap", host).forEach((n, i) => {
     if (scrolls[i]) [n.scrollTop, n.scrollLeft] = scrolls[i];
   });
-  renderBackupTableModal();
+  renderTableModal();
 }
 
 function groupByProject(items) {
@@ -650,7 +650,7 @@ function openBundleInfo(id, opener) {
   const closeBtn = modal.querySelector("button[data-info-close]");
   function close() {
     modal.hidden = true;
-    document.body.classList.remove("confirm-open");
+    syncModalLock();
     modal.removeEventListener("click", onClick);
     document.removeEventListener("keydown", onKeyDown);
     opener?.focus?.();
@@ -667,7 +667,7 @@ function openBundleInfo(id, opener) {
     }
   }
   modal.hidden = false;
-  document.body.classList.add("confirm-open");
+  syncModalLock();
   modal.addEventListener("click", onClick);
   document.addEventListener("keydown", onKeyDown);
   closeBtn.focus();
@@ -798,15 +798,6 @@ function inactiveVersions() {
     .sort(byProjectNewest);
 }
 
-/* Motivo por el que no se puede eliminar un bundle no vigente, o "". */
-function inactiveBlockReason(b) {
-  const app = window.AppState;
-  if (app.purgeBlockReason) return app.purgeBlockReason;
-  if (app.mode === "pending") return "Con un ciclo en curso no se eliminan bundles de proyectos no vigentes";
-  if (b.conservado) return "El bundle está conservado: se requiere liberarlo antes";
-  return app.busy || app.purgeJob.active ? "Existe una operación en curso" : "";
-}
-
 function renderInactiveVersions() {
   const items = inactiveVersions();
   const groups = groupByProject(items);
@@ -817,9 +808,10 @@ function renderInactiveVersions() {
       versions
         .map((b, idx) => {
           const cell = idx === 0 ? `<td class="project-cell" rowspan="${versions.length}">${escHtml(proyecto)}<span class="project-count">${plural(versions.length, "versión", "versiones")}</span></td>` : "";
-          const reason = inactiveBlockReason(b);
+          // La más reciente ya está protegida: solo se puede descartar o, si está conservada, liberar.
+          const action = b.razon === "ultima_version" && !b.conservado ? keptAction(b) : actionBtn(b, b.conservado ? "release" : "conserve");
           const state = b.listed || b.conservado ? stateLabel(b) : `<span class="state-badge">Siguiente ciclo</span>`;
-          return `<tr class="${idx === 0 ? "project-start" : ""}">${cell}<td title="${escAttr(b.s3_path || "")}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td class="state-cell">${state}</td><td><div class="inactive-actions">${actionBtn(b, b.conservado ? "release" : "conserve")}<button class="status-toggle-btn is-danger" type="button" data-inactive="${escAttr(b.id)}"${reason ? ` disabled title="${escAttr(reason)}"` : ""} aria-label="Eliminar: ${escAttr(b.bundle_name)}">Eliminar</button></div></td></tr>`;
+          return `<tr class="${idx === 0 ? "project-start" : ""}">${cell}<td title="${escAttr(b.s3_path || "")}">${escHtml(b.bundle_name)}</td><td class="cell-date">${escHtml(fmtText(b.fecha))}</td><td class="cell-size">${escHtml(fmtSize(b.size_mb))}</td><td class="state-cell">${state}</td><td>${action}</td></tr>`;
         })
         .join(""),
     )
@@ -827,8 +819,8 @@ function renderInactiveVersions() {
   return inactiveDetails(
     "inactive-cycle",
     groups.size,
-    `${plural(items.length, "versión", "versiones")}${n ? ` · ${n} se ${n === 1 ? "eliminará" : "eliminarán"} en el ciclo` : ""}`,
-    "Proyectos eliminados de Dataiku, o creados de nuevo con otra clave, que aún tienen respaldos en S3. La depuración automática les aplica la misma regla y conserva su última versión. El botón <strong>Eliminar</strong> borra un solo bundle de inmediato.",
+    `${plural(items.length, "versión", "versiones")}${n ? ` · ${n} se ${n === 1 ? "eliminará" : "eliminarán"}` : ""}`,
+    "Proyectos eliminados de Dataiku, o creados de nuevo con otra clave, que aún tienen respaldos en S3. La depuración automática les aplica la misma regla y conserva su última versión. Para borrarla, se usa <strong>Descartar</strong> y después <strong>Eliminación inmediata</strong>.",
     `<div class="table-wrap"><table class="table" aria-label="Versiones de proyectos no vigentes">
       <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col" class="cell-size">Tamaño</th><th scope="col">Estado</th><th scope="col">Acción</th></tr></thead>
       <tbody>${rows}</tbody></table></div>`,
@@ -885,7 +877,13 @@ function bulkBtn(scope) {
   return `<button class="status-toggle-btn" type="button" data-bulk="${scope}"${reason ? ` disabled title="${escAttr(reason)}"` : ""}>${label} (${n})</button>`;
 }
 
-function renderCiclo() {
+function cycleTableTitle() {
+  const { left, right } = cycleRows();
+  return `Versiones por proyecto (${new Set([...left, ...right].map((b) => b.proyecto)).size})`;
+}
+
+/* Tabla de los proyectos vigentes: se usa en la página y en el modal. */
+function renderCycleTable() {
   const app = window.AppState;
   const items = app.bundles || [];
   const { left, right } = cycleRows();
@@ -919,17 +917,23 @@ function renderCiclo() {
         .join("");
     })
     .join("");
-  const title = "PROCESO DE DEPURACIÓN DE RESPALDOS";
+  return `<div class="table-wrap list-scroll" tabindex="0"><table class="table cycle-table" aria-label="Versiones por proyecto">
+      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col" class="cell-size">Tamaño</th><th scope="col">Estado</th><th scope="col">Acción<div class="bulk-actions">${bulkBtn("cycle")}</div></th><th scope="col">Versiones conservadas<div class="bulk-actions">${bulkBtn("conserved")}${releasedToRestore().length ? bulkBtn("restore") : ""}</div></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+}
+
+function renderCiclo() {
+  const app = window.AppState;
+  const items = app.bundles || [];
   const toDelete = bundlesToDelete().length;
   const candidates = items.filter((b) => !b.conservado).length;
-  return `${slipOpen(title)}
+  return `${slipOpen("PROCESO DE DEPURACIÓN DE RESPALDOS")}
     ${renderCycleBanner()}
     ${renderCycleStats()}
     <section class="state-block" id="purge-job" aria-label="Eliminación inmediata" aria-live="polite">${renderPurgeJob()}</section>
-    <div class="table-wrap list-scroll"><table class="table cycle-table" aria-label="${escAttr(title)}">
-      <thead><tr><th scope="col">Proyecto</th><th scope="col">Versión</th><th scope="col">Fecha del bundle</th><th scope="col" class="cell-size">Tamaño</th><th scope="col">Estado</th><th scope="col">Acción<div class="bulk-actions">${bulkBtn("cycle")}</div></th><th scope="col">Versiones conservadas<div class="bulk-actions">${bulkBtn("conserved")}${releasedToRestore().length ? bulkBtn("restore") : ""}</div></th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table></div>
+    <div class="backup-head"><h3 class="field-label">${cycleTableTitle()}</h3>${expandBtn("cycle")}</div>
+    ${renderCycleTable()}
     ${renderInactiveVersions()}
     ${slipClose(`${plural(candidates, "candidato", "candidatos")} · ${toDelete} se ${toDelete === 1 ? "eliminará" : "eliminarán"} · ${plural(app.conserved.length, "conservado", "conservados")} · en verde, lo que no se elimina${app.scanTs ? ` · escaneo de S3: ${app.scanTs}` : ""}`)}`;
 }
@@ -1068,46 +1072,81 @@ function backupTableTitle() {
 
 const EXPAND_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>`;
 
-/* Contenido del modal. Los botones no se redibujan, para no perder el foco. */
-function renderBackupTableModal() {
-  const modal = $("#table-modal");
-  if (!modal || modal.hidden) return;
-  const top = $(".table-wrap", modal)?.scrollTop || 0;
-  $("#table-modal-title").textContent = backupTableTitle();
-  $("[data-backup-sort]", modal).textContent = backupSortLabel();
-  $("#table-modal-body").innerHTML = renderBackupProjects(currentBackups());
-  $(".table-wrap", modal).scrollTop = top;
+/* Tablas que se pueden ampliar; todas comparten el mismo modal. */
+const TABLE_MODALS = {
+  backups: { title: backupTableTitle, body: () => renderBackupProjects(currentBackups()) },
+  cycle: { title: cycleTableTitle, body: renderCycleTable },
+};
+
+function expandBtn(kind) {
+  return `<button class="btn btn-secondary btn-icon" type="button" data-expand="${kind}" aria-haspopup="dialog" title="Ampliar tabla" aria-label="Ampliar tabla">${EXPAND_ICON}</button>`;
 }
 
-function openBackupTable() {
+/* Dónde está la tabla que se ve: el modal, si está abierto, o la página. */
+function activeTableRoot() {
+  return $("#table-modal:not([hidden])") || $("#main-content-container");
+}
+
+/* La página no se desplaza mientras quede algún modal abierto. */
+function syncModalLock() {
+  document.body.classList.toggle("confirm-open", Boolean($(".confirm:not([hidden])")));
+}
+
+/* Contenido del modal. Los botones del encabezado no se redibujan, para no perder el foco. */
+function renderTableModal() {
+  const modal = $("#table-modal");
+  if (!modal || modal.hidden) return;
+  const { title, body } = TABLE_MODALS[modal.dataset.kind];
+  const old = $(".table-wrap", modal);
+  const [top, left] = old ? [old.scrollTop, old.scrollLeft] : [0, 0];
+  $("#table-modal-title").textContent = title();
+  const sort = $("[data-backup-sort]", modal);
+  sort.hidden = modal.dataset.kind !== "backups";
+  sort.textContent = backupSortLabel();
+  $("#table-modal-body").innerHTML = body();
+  const wrap = $(".table-wrap", modal);
+  [wrap.scrollTop, wrap.scrollLeft] = [top, left];
+}
+
+function openTableModal(kind) {
   const modal = $("#table-modal");
   if (!modal || !modal.hidden) return;
   const closeBtn = $("button[data-table-close]", modal);
+  // El aviso de error se muestra dentro del modal: en la página quedaría tapado.
+  const alertBox = $("#app-alert");
+  const alertHome = document.createComment("app-alert");
+  alertBox?.replaceWith(alertHome);
+  if (alertBox) $("#table-modal-body").before(alertBox);
   function close() {
     modal.hidden = true;
     $("#table-modal-body").innerHTML = "";
-    document.body.classList.remove("confirm-open");
+    if (alertBox) alertHome.replaceWith(alertBox);
+    syncModalLock();
     modal.removeEventListener("click", onClick);
     document.removeEventListener("keydown", onKeyDown);
     // La página pudo redibujarse: se busca el botón actual.
-    $("#btn-backup-expand")?.focus({ preventScroll: true });
+    $(`[data-expand="${kind}"]`)?.focus({ preventScroll: true });
   }
   function onClick(event) {
     if (event.target.closest("[data-table-close]")) close();
   }
   function onKeyDown(event) {
+    // Con el detalle o una confirmación encima, el teclado es de ese modal.
+    if (event.defaultPrevented || $(".confirm:not([hidden]):not(#table-modal)")) return;
     if (event.key === "Escape") close();
     if (event.key === "Tab") {
       // El foco circula entre los controles del modal.
-      const stops = [...$$("button", modal), $(".table-wrap", modal)];
-      const step = event.shiftKey ? -1 : 1;
+      const stops = $$("button, .table-wrap", modal).filter((n) => !n.disabled && n.offsetParent);
+      const at = stops.indexOf(document.activeElement);
+      const next = at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + stops.length) % stops.length;
       event.preventDefault();
-      stops[(stops.indexOf(document.activeElement) + step + stops.length) % stops.length].focus();
+      stops[next].focus();
     }
   }
+  modal.dataset.kind = kind;
   modal.hidden = false;
-  document.body.classList.add("confirm-open");
-  renderBackupTableModal();
+  syncModalLock();
+  renderTableModal();
   modal.addEventListener("click", onClick);
   document.addEventListener("keydown", onKeyDown);
   closeBtn.focus();
@@ -1143,7 +1182,7 @@ function renderRespaldos() {
     <section class="state-block">${renderBackupChartHead()}</section>
     <section class="state-block"><div class="backup-head"><h3 class="field-label">${backupTableTitle()}</h3>
       <div class="backup-tools"><button class="btn btn-secondary" type="button" data-backup-sort>${backupSortLabel()}</button>
-      <button class="btn btn-secondary btn-icon" type="button" id="btn-backup-expand" aria-haspopup="dialog" title="Ampliar tabla" aria-label="Ampliar tabla">${EXPAND_ICON}</button></div></div>${renderBackupProjects(currentBackups())}</section>
+      ${expandBtn("backups")}</div></div>${renderBackupProjects(currentBackups())}</section>
     ${inactiveDetails(
       "inactive-backups",
       inactive.length,
@@ -1304,7 +1343,7 @@ function ownCells(row) {
 
 function movePositions() {
   const nodes = new Map();
-  for (const node of $$(".cycle-table [data-move]")) {
+  for (const node of $$(".cycle-table [data-move]", activeTableRoot())) {
     const box = (node.tagName === "TR" ? ownCells(node)[0] : node).getBoundingClientRect();
     nodes.set(node.dataset.move, { node, left: box.left, top: box.top, bottom: box.bottom });
   }
@@ -1312,7 +1351,7 @@ function movePositions() {
 }
 
 function animateMoves(before, ids, action) {
-  const wrap = $(".cycle-table")?.closest(".table-wrap");
+  const wrap = $(".cycle-table", activeTableRoot())?.closest(".table-wrap");
   if (!wrap || !wrap.animate) return;
   const after = movePositions(); // todas las lecturas antes de animar
   const view = wrap.getBoundingClientRect();
@@ -1362,9 +1401,8 @@ function animateMoves(before, ids, action) {
 
 /* Deshabilita los botones sin redibujar la tabla e indica cuál se está guardando. */
 function showSaving(selector) {
-  const host = $("#main-content-container");
-  for (const btn of $$(".status-toggle-btn, #btn-purge", host)) btn.disabled = true;
-  const pressed = $(selector, host);
+  for (const btn of $$(".status-toggle-btn, #btn-purge")) btn.disabled = true;
+  const pressed = $(selector, activeTableRoot());
   if (!pressed) return;
   pressed.style.minWidth = `${pressed.offsetWidth}px`;
   pressed.textContent = "Guardando…";
@@ -1376,7 +1414,7 @@ function restoreFocus(ids, scope) {
   const id = CSS.escape(ids[0]);
   const options = scope ? [`[data-bulk="${scope}"]`, "[data-bulk]"] : [`[data-action][data-id="${id}"]`, `[data-latest="${id}"]`];
   for (const sel of options) {
-    const btn = $$(sel).find((b) => !b.disabled);
+    const btn = $$(sel, activeTableRoot()).find((b) => !b.disabled);
     if (btn) {
       btn.focus({ preventScroll: true });
       return;
@@ -1572,7 +1610,6 @@ async function followPurge(requestId) {
         if (r.errores) parts.push(`${r.errores} con error`);
         return `Eliminación terminada: ${parts.join(" · ")}. El detalle está disponible en «Reporte de la última depuración».`;
       }
-      if (st.failed?.solicitud === requestId) return `No se eliminó ningún bundle: ${st.failed.motivo}`;
       if (st.running) {
         seenRunning = true;
         idle = 0;
@@ -1619,27 +1656,6 @@ async function startPurge() {
     ids: targets.filter((b) => !isLatest(b)).map((b) => b.id),
     ultimas: targets.filter(isLatest).map((b) => b.id),
   });
-}
-
-/* Un bundle de un proyecto no vigente: una confirmación por cada uno. */
-async function startInactivePurge(id) {
-  const app = window.AppState;
-  const b = inactiveVersions().find((x) => x.id === id);
-  if (!b || inactiveBlockReason(b)) return;
-  const left = app.projects[b.proyecto].versiones.length - 1;
-  const ok = await window.confirmAction({
-    title: "Eliminar bundle de un proyecto no vigente",
-    message: [
-      `Proyecto: ${b.proyecto}\nBundle: ${b.bundle_name}\nFecha: ${fmtText(b.fecha)}\nTamaño: ${fmtSize(b.size_mb)}`,
-      left
-        ? `${left === 1 ? "Quedará" : "Quedarán"} ${plural(left, "versión", "versiones")} del proyecto en S3.`
-        : "Es el único respaldo del proyecto en S3. Como ya no existe en Dataiku, no se podrá generar otro.",
-      "Esta acción es irreversible.",
-    ].join("\n\n"),
-    confirmLabel: "Eliminar",
-  });
-  if (!ok || inactiveBlockReason(b)) return;
-  await runPurge(1, { no_vigente: id });
 }
 
 async function runPurge(count, body) {
@@ -1762,8 +1778,9 @@ document.addEventListener("click", (e) => {
     startPurge();
     return;
   }
-  if (e.target?.closest?.("#btn-backup-expand")) {
-    openBackupTable();
+  const expand = e.target?.closest?.("[data-expand]");
+  if (expand) {
+    openTableModal(expand.dataset.expand);
     return;
   }
   const sort = e.target?.closest?.("[data-backup-sort]");
@@ -1782,12 +1799,7 @@ document.addEventListener("click", (e) => {
     if (!chosen.delete(id)) chosen.add(id);
     renderMain();
     renderSummary();
-    $(`[data-latest="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
-    return;
-  }
-  const inactive = e.target?.closest?.("[data-inactive]");
-  if (inactive && !inactive.disabled) {
-    startInactivePurge(inactive.dataset.inactive);
+    $(`[data-latest="${CSS.escape(id)}"]`, activeTableRoot())?.focus({ preventScroll: true });
     return;
   }
   const info = e.target?.closest?.("[data-info]");

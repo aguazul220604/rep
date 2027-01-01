@@ -252,7 +252,7 @@ Cada servidor guarda en `lifecycle/{scope}/` de la carpeta `Backup_Lifecycle_Sta
 | Estado | `backups.json`: último intento de cada proyecto; cada intento sobrescribe el anterior |
 | Resultado (historial) | `runs/*.json`: un archivo por corrida; se muestran las últimas 30 |
 
-La tabla principal muestra los proyectos vigentes. Un proyecto borrado o recreado con otra clave aparece en el colapsable «Proyectos no vigentes en Dataiku» mientras queden sus archivos en S3 (en TUZR, `INCIDENTREPORTINGPROJECT` y `Library_Editor_Monitoring`: 19 claves en S3 con 17 proyectos). La vigencia sale de `projects.json`, que RESPALDO guarda solo si usa una API key; sin ese archivo, o en PROD y COB, todos aparecen en la tabla principal. En Depuración, sus bundles se pueden eliminar uno por uno (ver README).
+La tabla principal muestra los proyectos vigentes. Un proyecto borrado o recreado con otra clave aparece en el colapsable «Proyectos no vigentes en Dataiku» mientras queden sus archivos en S3 (en TUZR, `INCIDENTREPORTINGPROJECT` y `Library_Editor_Monitoring`: 19 claves en S3 con 17 proyectos). La vigencia sale de `projects.json`, que RESPALDO guarda solo si usa una API key; sin ese archivo, o en PROD y COB, todos aparecen en la tabla principal. En Depuración, sus bundles se pueden conservar o liberar, y la última versión se puede descartar para «Eliminación inmediata» (ver README).
 
 ### Restaurar un respaldo en el flujo NEW
 

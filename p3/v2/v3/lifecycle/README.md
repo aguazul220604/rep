@@ -186,9 +186,8 @@ estiman con una muestra de 5 y la página muestra una nota bajo el resumen. Se g
 | `GET /last-report?format=csv\|xlsx` | Reporte de la última depuración |
 | `GET /backups` | Último respaldo por proyecto (archivos en S3 y `backups.json`), respaldos por mes e historial de ejecuciones (`runs/`) |
 | `GET /backup/status` | Avance de la corrida en curso y resultado de la última |
-| `GET /purge/status` | Si la depuración está en curso, resultado de la última y, en `failed`, por qué se rechazó un bundle no vigente |
+| `GET /purge/status` | Si la depuración está en curso y resultado de la última |
 | `POST /purge/run` | `{"confirm": true, "ids": [...]}`. Lanza AVISO_DEPURACION para esos bundles; con un ciclo en curso, `ids` debe ser la lista vigente completa |
-| `POST /purge/run` | `{"confirm": true, "no_vigente": "id"}`. Un solo bundle de un proyecto no vigente, sin `ids` ni `ultimas` y sin ciclo en curso |
 | `POST /backup/run` | `{"confirm": true}`. Lanza el scenario RESPALDO |
 
 ### Proyectos no vigentes en Dataiku (NEW)
@@ -198,12 +197,9 @@ y en Depuración aparecen en un colapsable cerrado, fuera de la tabla principal.
 
 - **Origen:** `projects.json`, que RESPALDO guarda cuando usa una API key. Sin key no ve todos los proyectos, así que no
   crea ni reduce la lista. Sin lista, la webapp no clasifica ninguno. La key debe ver **todos** los proyectos.
-- **Depuración automática:** sin cambios; conserva siempre la última versión.
-- **Botón «Eliminar»:** borra un solo bundle, con confirmación, aunque sea reciente o el último. AVISO_DEPURACION comprueba
-  antes en DSS que el proyecto no existe, y se detiene si existe, si el bundle está conservado o si hay un ciclo en curso.
-  Queda en el reporte, pero no envía correo.
-- **Requisito del botón:** AVISO_DEPURACION también necesita la API key, con el mismo *Run as* y `LC_API_KEY_SECRET`. No
-  basta con definirla en el paso Python de RESPALDO.
+- **Depuración:** la misma regla que los demás proyectos.
+- **Acciones:** Conservar y Liberar. La última versión tiene «Descartar», como en la tabla principal: la marca para
+  «Eliminación inmediata», que es la que borra. No disponible con un ciclo en curso.
 - **PROD y COB:** no se evalúa, porque comparten la carpeta.
 
 ### Detalle de un bundle

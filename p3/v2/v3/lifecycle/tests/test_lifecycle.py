@@ -535,54 +535,6 @@ class ScenarioTest(Base):
         self.assertFalse(any(self.in_s3(b) for b in (B1, B2, B3)))
         self.assertEqual((SCENARIO_VARS["lc_enviar_resultado"], SCENARIO_VARS["lc_usuario"]), ("true", "ana"))
 
-    def purge_inactive(self, existing=("R",), variables=None, prepare=None):
-        """Q tiene dos versiones recientes y ya no existe en DSS. Pide eliminar la última."""
-        paths = ["/dataiku/UAT/SEGU/Q/2026-12-%d_010101.zip" % d for d in (27, 28)]
-        for p in paths + ["/dataiku/UAT/SEGU/R/2026-12-28_010101.zip"]:
-            self.folder.data[p] = b"x"
-        DATAIKU.variables = {"LC_API_KEY_SECRET": "respaldo"} if variables is None else variables
-        state = State(self.meta, "UAT/SEGU")
-        state.register_server("SEGU")
-        target = next(r for r in inventory.scan(self.folder, "UAT/SEGU") if "12-28" in r["bundle_name"]
-                      and r["proyecto"] == "Q")
-        state.save_purge_request({"id": "r1", "ids": [], "no_vigente": target["id"], "usuario": "ana"})
-        if prepare:
-            prepare(state, target["id"])
-        TRIGGER_PARAMS.update({"accion": "depurar_ahora", "solicitud": "r1"})
-        client = types.SimpleNamespace(list_project_keys=lambda: list(existing))
-        env = {k: v for k, v in os.environ.items() if k != "DSS_API_KEY"}
-        error = ""
-        with mock.patch.object(backup, "_client", return_value=client), mock.patch.dict(os.environ, env, clear=True):
-            try:
-                self.run_script("aviso_depuracion.py", "sd-4c64-tuzr")
-            except RuntimeError as e:
-                error = str(e)
-        self.assertFalse([p for p in self.meta.data if "/lock_" in p])
-        return state, [p in self.folder.data for p in paths], error
-
-    def test_eliminar_no_vigente_borra_solo_ese_y_sin_correo(self):
-        state, left, error = self.purge_inactive()
-        self.assertEqual((left, error), ([True, False], ""))
-        self.assertIn("/dataiku/UAT/SEGU/R/2026-12-28_010101.zip", self.folder.data)
-        result = state.cycle()["last_result"]
-        self.assertEqual((result["eliminados"], result["solicitud"], result["usuario"]), (1, "r1", "ana"))
-        self.assertEqual(len(state.deleted()), 1)
-        self.assertEqual((SCENARIO_VARS["lc_enviar_aviso"], SCENARIO_VARS["lc_enviar_resultado"]), ("false", "false"))
-        self.assertTrue([p for p in self.meta.data if "Reporte_Limpieza_r1_manual.csv" in p])
-
-    def test_eliminar_no_vigente_se_detiene(self):
-        pending = lambda s, _id: s.save_cycle({"status": "pending", "notice_sent_at": "x", "items": []})
-        cases = [({"existing": ("Q", "R")}, "existe en Dataiku"), ({"existing": ()}, "ningún proyecto"),
-                 ({"variables": {}}, "API key"), ({"prepare": pending}, "ciclo en curso"),
-                 ({"prepare": lambda s, i: s.conserve("SEGU", {i: {}})}, "conservado")]
-        for kwargs, reason in cases:
-            with self.subTest(reason):
-                self.setUp()
-                state, left, error = self.purge_inactive(**kwargs)
-                self.assertEqual(left, [True, True])
-                self.assertIn(reason, error)
-                self.assertEqual((state.purge_request()["fallo"], state.deleted()), (error, {}))
-
     def test_lista_de_proyectos_solo_con_api_key(self):
         secrets = [{"key": "respaldo", "value": "k"}]
         _, _, state = self.backup_with_secret({}, [])  # sin key solo ve A
@@ -1031,42 +983,6 @@ class WebappTest(Base):
         self.state.save_projects(["OTRO"])
         self.assertIsNone(self.http.get("/bundles").get_json()["projects"]["P"]["existe"])
         self.assertIsNone(self.http.get("/backups").get_json()["projects"][0]["vigente"])
-        self.client({"authIdentifier": "ana", "groups": ["administrators"]})
-        response = self.http.post("/purge/run", json={"confirm": True, "no_vigente": ID1})
-        self.assertEqual(response.status_code, 409)
-
-    def test_boton_eliminar_no_vigente(self):
-        for k in "QR":
-            self.folder.data["/dataiku/UAT/SEGU/%s/2026-12-28_192425.zip" % k] = b"x"
-        ids = {r["proyecto"]: r["id"] for r in inventory.scan(self.folder, "UAT/SEGU")}
-        state = State(self.meta, "UAT/SEGU")
-        auth = {"authIdentifier": "ana", "groups": ["lectores"]}
-        launched = self.client(auth)
-        post = lambda bid, **kw: self.http.post(
-            "/purge/run", json=dict({"no_vigente": bid, "confirm": True}, **kw)).status_code
-        with mock.patch("bundle_lifecycle.config.current_hostname", return_value="sd-4c64-tuzr"):
-            self.assertEqual(post(ids["Q"]), 403)
-            auth["groups"] = ["administrators"]
-            self.assertEqual(post(ids["Q"]), 409)  # sin lista confiable
-            state.save_projects(["R"])
-            self.assertEqual(post(ids["R"]), 409)  # vigente
-            self.assertEqual(post("nope"), 409)
-            self.assertEqual(post([ids["Q"]]), 400)
-            self.assertEqual(post(ids["Q"], ids=[ids["R"]]), 400)
-            state.conserve("SEGU", {ids["Q"]: {}})
-            self.assertEqual(post(ids["Q"]), 409)
-            state.release("SEGU", [ids["Q"]])
-            state.save_cycle({"status": "pending", "notice_sent_at": "x", "items": []})
-            self.assertEqual(post(ids["Q"]), 409)
-            state.save_cycle({"status": "idle"})
-            self.assertEqual(launched, [])
-            self.assertEqual(post(ids["Q"]), 202)
-            request = state.purge_request()
-            self.assertEqual((request["no_vigente"], request["ids"], request["usuario"]), (ids["Q"], [], "ana"))
-            self.assertEqual(self.http.get("/purge/status").get_json()["failed"], {})
-            state.save_purge_request(dict(request, fallo="sin key"))
-            self.assertEqual(self.http.get("/purge/status").get_json()["failed"],
-                             {"solicitud": request["id"], "motivo": "sin key"})
 
     def test_boton_eliminar_ahora(self):
         launched = []

@@ -136,18 +136,6 @@ def _client(settings, server):
     return dataiku.api_client()
 
 
-def listed_projects(settings, server):
-    """Claves de los proyectos que existen ahora en DSS. Exige una API key: los
-    permisos de Run as solo muestran una parte y los demás parecerían no existir."""
-    if not _uses_api_key(settings):
-        raise RuntimeError("Se requiere la API key (LC_API_KEY_SECRET) para comprobar qué proyectos "
-                           "existen en Dataiku.")
-    keys = set(_client(settings, server).list_project_keys() or [])
-    if not keys:
-        raise RuntimeError("DSS no devolvió ningún proyecto; no se puede comprobar cuáles existen.")
-    return keys
-
-
 def _save_projects(state, settings, keys):
     """Lista con la que la webapp distingue los proyectos no vigentes. Sin API key
     no se ven todos: solo se agregan los nuevos a una lista ya confiable."""

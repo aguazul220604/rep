@@ -13,7 +13,7 @@ los pasos "Send message" (aviso y resultado).
 from datetime import datetime
 
 from . import calendar_rules as cal
-from . import backup, inventory, retention
+from . import inventory, retention
 from .state import StateReadError
 
 # fecha_creacion: la del bundle. fecha_depuracion: cuándo corrió la depuración.
@@ -272,13 +272,6 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
     now = now or cal.now_local(settings.tz)
     seed_conserved_from_historical(state, settings, log)
     cycle = state.cycle()
-    if request.get("no_vigente"):
-        try:
-            return _delete_inactive(folder, state, settings, server, cycle, request, now, log)
-        except Exception as e:
-            # La webapp muestra el motivo; el scenario también queda en error.
-            state.save_purge_request(dict(request, fallo=str(e)[:300]))
-            raise
     if cycle.get("status") == "pending":
         return _purge_early(folder, state, settings, server, cycle, request, now, log)
     candidates, protected = retention.classify(
@@ -307,36 +300,6 @@ def run_now(folder, state, settings, server, request, log=print, now=None):
         "lc_eliminados": str(stats["eliminados"]), "lc_conservados": str(stats["conservados"]),
         "lc_errores": str(stats["errores"]),
     }
-
-
-def _delete_inactive(folder, state, settings, server, cycle, request, now, log):
-    """Elimina un solo bundle de un proyecto que ya no existe en Dataiku, aunque sea
-    reciente o el último. Antes lo comprueba otra vez en DSS. No envía correo."""
-    if server.get("flow") != "NEW":
-        raise RuntimeError("En este servidor no se evalúa qué proyectos existen; no se borra nada.")
-    if cycle.get("status") == "pending":
-        raise RuntimeError("Existe un ciclo en curso; no se borra nada.")
-    rec = next((r for r in inventory.scan(folder, state.scope) if r["id"] == request["no_vigente"]), None)
-    if rec is None:
-        raise RuntimeError("El bundle ya no existe en S3; no se borra nada.")
-    if rec["id"] in state.conserved():
-        raise RuntimeError("El bundle está conservado; no se borra nada.")
-    if rec["proyecto"] in backup.listed_projects(settings, server):
-        raise RuntimeError("El proyecto %s existe en Dataiku; no se borra nada." % rec["proyecto"])
-    cid = "manual_%s" % request["id"]
-    rows, stats = _delete_items(folder, state, settings, [inventory.public(rec)], cid, now,
-                                request.get("usuario"))
-    report = state.save_report("Reporte_Limpieza_%s_manual.csv" % request["id"], rows, REPORT_COLUMNS)
-    cycle["last_result"] = dict(stats, ciclo="Manual", fecha=_fmt(now), reporte=report,
-                                solicitud=request["id"], usuario=request.get("usuario", ""))
-    state.save_cycle(cycle)
-    log("Proyecto no vigente %s: %s de %s -> %s"
-        % (rec["proyecto"], rec["bundle_name"], request.get("usuario"), stats))
-    return {"lc_accion": "depuracion", "lc_enviar_aviso": "false", "lc_enviar_resultado": "false",
-            "lc_servidor": server_name(server), "lc_scope": state.scope, "lc_ciclo": "Manual",
-            "lc_usuario": request.get("usuario", ""), "lc_reporte": report,
-            "lc_eliminados": str(stats["eliminados"]), "lc_conservados": str(stats["conservados"]),
-            "lc_errores": str(stats["errores"])}
 
 
 def _purge_early(folder, state, settings, server, cycle, request, now, log):

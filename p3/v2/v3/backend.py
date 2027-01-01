@@ -525,9 +525,7 @@ def api_purge_status():
     except Exception as e:
         return _err("No fue posible consultar el scenario %s: %s" % (settings.scenario_depuracion, e), 500)
     result = state.cycle().get("last_result") or {}
-    req = state.purge_request()
-    return jsonify({"status": "success", "running": running, "last_result": result,
-                    "failed": {"solicitud": req.get("id"), "motivo": req["fallo"]} if req.get("fallo") else {}})
+    return jsonify({"status": "success", "running": running, "last_result": result})
 
 
 @app.route("/purge/run", methods=["POST"])
@@ -543,14 +541,6 @@ def api_purge_run():
         return _err("Se requiere confirmar la eliminación.")
     # `ultimas`: últimas versiones que el usuario eligió eliminar de forma expresa.
     ids, latest = data.get("ids") or [], data.get("ultimas") or []
-    # `no_vigente`: un solo bundle de un proyecto que ya no existe en Dataiku.
-    inactive = data.get("no_vigente") or ""
-    if inactive:
-        if not isinstance(inactive, str) or ids or latest:
-            return _err("'no_vigente' debe ser un solo id, sin 'ids' ni 'ultimas'.")
-        if cycle.get("status") == "pending":
-            return _err("Con un ciclo en curso no se eliminan bundles de proyectos no vigentes.", 409)
-        return _launch_inactive(settings, server, folder, state, auth, inactive)
     if not all(isinstance(x, list) and all(isinstance(i, str) for i in x) for x in (ids, latest)) \
             or not ids + latest:
         return _err("Se requiere una lista 'ids' o 'ultimas'.")
@@ -571,20 +561,6 @@ def api_purge_run():
     if changed:
         return _err("La lista cambió desde que se cargó la página. Se requiere actualizarla y revisarla nuevamente.", 409)
     return _launch_purge(settings, state, now, {"ids": ids, "ultimas": latest, "usuario": auth["authIdentifier"]})
-
-
-def _launch_inactive(settings, server, folder, state, auth, bundle):
-    """El scenario vuelve a comprobar en DSS que el proyecto no existe."""
-    try:
-        records, _, _ = _records(folder, server["scope"], force=True)
-    except Exception as e:
-        return _err("No fue posible leer la carpeta %s: %s" % (settings.folder, e), 500)
-    rec = next((r for r in records if r["id"] == bundle), None)
-    existing = _existing_projects(server, state)
-    if rec is None or existing is None or rec["proyecto"] in existing or bundle in state.conserved():
-        return _err("El bundle ya no existe, está conservado o su proyecto está vigente. Se requiere actualizar la página.", 409)
-    return _launch_purge(settings, state, cal.now_local(settings.tz),
-                         {"ids": [], "ultimas": [], "no_vigente": bundle, "usuario": auth["authIdentifier"]})
 
 
 def _launch_purge(settings, state, now, body):

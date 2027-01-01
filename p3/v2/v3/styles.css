@@ -804,11 +804,6 @@ body.confirm-open {
 .recent-details:not([open]) .recent-summary:has(.inactive-title) {
   margin-bottom: 0;
 }
-.inactive-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-}
 .recent-note {
   font-family: var(--font-display);
   font-size: var(--t-small);
@@ -1561,6 +1556,10 @@ footer.masthead .masthead-sub {
 .info-dialog .field-label {
   color: var(--panel-ink-soft);
 }
+/* El detalle y las confirmaciones se abren encima de la tabla ampliada. */
+#table-modal {
+  z-index: 9998;
+}
 /* Tabla ampliada: está fuera de .slip, así que define aquí los colores del panel. */
 .table-dialog {
   --ink: var(--panel-ink);
@@ -1586,7 +1585,7 @@ footer.masthead .masthead-sub {
   display: flex;
   min-height: 0;
 }
-.table-dialog .backup-scroll {
+.table-dialog .table-wrap {
   flex: 1;
   max-height: none;
 }
@@ -1635,7 +1634,8 @@ footer.masthead .masthead-sub {
 }
 
 /* Versiones que no se eliminan, dentro de la lista del ciclo */
-#main-content-container .table tbody tr.is-kept td:not(.project-cell):not(.conserved-cell) {
+#main-content-container .table tbody tr.is-kept td:not(.project-cell):not(.conserved-cell),
+#table-modal .table tbody tr.is-kept td:not(.project-cell):not(.conserved-cell) {
   background: color-mix(in srgb, var(--ok) 14%, transparent);
 }
 .state-badge {
@@ -1662,7 +1662,8 @@ footer.masthead .masthead-sub {
   background: var(--panel-focus);
   min-width: 1120px;
 }
-#main-content-container .cycle-table thead th {
+#main-content-container .cycle-table thead th,
+#table-modal .cycle-table thead th {
   background: var(--panel-focus-head);
 }
 .cycle-table .state-cell .latest-note {
@@ -1671,7 +1672,8 @@ footer.masthead .masthead-sub {
 .cycle-table .state-badge {
   white-space: nowrap;
 }
-#main-content-container .table .conserved-cell {
+#main-content-container .table .conserved-cell,
+#table-modal .table .conserved-cell {
   width: 28%;
   border-left: 1px solid var(--rule-light);
 }
